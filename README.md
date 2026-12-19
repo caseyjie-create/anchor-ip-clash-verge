@@ -6,11 +6,11 @@
 
 **一台电脑，多个固定 IP。** 给 Claude Code、ChatGPT、OpenAI Codex 等 AI 工具指定固定出口，浏览和下载继续沿用原来的代理规则。也可以让不同应用同时使用不同的住宅 IP。
 
-AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。支持自备的静态住宅 IP、SOCKS5 链式代理和可选的 VPS 中转。
+AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。可以用自备的跳板 VPS 和静态住宅代理配置 SOCKS5 链式代理，按需在跳板前增加订阅节点。
 
-**[下载 Windows x64](https://anchor-ip.cc/#get)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/#guide)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
+**[下载 Windows x64](https://anchor-ip.cc/download/)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/guide/)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
 
-Open-source Windows client for per-app fixed IP routing. Use your own residential proxy for Claude Code, ChatGPT or Codex, switch entry nodes by region and verify the exit IP.
+Open-source Windows client for per-app fixed IP routing. Connect your VPS to a residential proxy for Claude Code, ChatGPT or Codex, optionally add an entry node by region and verify the exit IP.
 
 ![AnchorIP 多 IP 演示首页，东京入口连接洛杉矶住宅专线，四个应用各用一个出口](docs/fixed-ip-overview.png)
 
@@ -24,9 +24,9 @@ Open-source Windows client for per-app fixed IP routing. Use your own residentia
 
 ## 只让 Claude、ChatGPT 或 Codex 走固定 IP，其他应用保持原线路
 
-以 Claude Code 和 ChatGPT 共用一个出口为例。你需要一个可用的入口节点和一条自己的静态住宅代理。
+以 Claude Code 和 ChatGPT 共用一个出口为例。你需要一台可用的跳板 VPS 和一条静态住宅代理。
 
-1. **选择出口。** 在固定 IP 向导中设置入口地区和住宅代理。需要中转时再填写 VPS。安装客户端本身不会分配公网 IP。
+1. **设置专线。** 在固定 IP 向导中填写跳板 VPS 和住宅代理信息。本机能直连跳板时，关闭「通过订阅节点中转」。需要先经过订阅节点时，开启此选项并选择入口节点或地区。安装客户端本身不会分配公网 IP。
 2. **按需选择规则。** 在「分流规则」中取消不需要的默认项，搜索下表中的工具，勾选后启用专线并保存。如果只想让部分网站走固定 IP，就不要把整个浏览器进程绑定到专线。
 3. **核对新连接。** 重新发起请求，在「应用调度」查看命中的规则与最后一跳。为专线分配独立端口后，点「检测出口」核对实际采样地址。
 
@@ -55,11 +55,11 @@ Open-source Windows client for per-app fixed IP routing. Use your own residentia
 
 ## 从已有订阅开始
 
-1. 安装后进入订阅页，从本机 Clash Verge 导入，或添加自己的订阅。导入不会改写原版文件。
-2. 在固定 IP 向导中选择入口和出口。需要第三跳时再配置 VPS。**软件不附送订阅、VPS 或固定 IP。**
+1. 需要订阅入口时，进入订阅页，从本机 Clash Verge 导入或添加自己的订阅。导入不会改写原版文件。两跳专线可以跳过这一步。
+2. 在固定 IP 向导中选择线路。**两跳**走「跳板 VPS → 住宅代理」，**三跳**走「订阅节点 → 跳板 VPS → 住宅代理」。软件不附送订阅、VPS 或固定 IP。
 3. 给应用或网站分配专线。先检查实际出口，再启用需要的分流规则。多个客户端同时运行时，请只让一个接管系统代理。
 
-**V1.0.0 是首个正式版。** 0.1.x 测试版需要用同一 Windows 账户手动覆盖安装，安装器会先备份并校验配置。V1.0.0 起支持在软件内检查更新并校验签名。此版本未使用 Windows 发布者证书签名，手动下载请核对[发布页的 SHA-256](https://github.com/caseyjie-create/anchor-ip/releases/tag/v1.0.0)。[隐私说明](PRIVACY.md)
+**从 V1.0.0 起可以在软件内检查更新并校验签名。** 0.1.x 测试版需要用同一 Windows 账户手动覆盖安装。安装器会先备份并校验配置。手动下载最新版时，请核对[最新正式版的 SHA-256](https://github.com/caseyjie-create/anchor-ip/releases/latest)。[隐私说明](PRIVACY.md)
 
 ## 从源码运行
 

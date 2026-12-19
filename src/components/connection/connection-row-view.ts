@@ -1,4 +1,12 @@
-import { isResidentialProxy } from '@/utils/connection-route'
+import { configuredPath } from '@/components/fixed-ip/line-status'
+import type { FixedIpConfig } from '@/services/cmds'
+import {
+  configuredLines,
+  connectionPort,
+  indexLines,
+  isResidentialProxy,
+  residentialLine,
+} from '@/utils/connection-route'
 
 const TRAFFIC_UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB']
 
@@ -50,6 +58,35 @@ export const formatConnectionChains = (chains: string[], type?: string) => {
   return value
 }
 
+export function connectionChainFormatter(config?: FixedIpConfig) {
+  const lines = indexLines(config?.enabled ? configuredLines(config) : [])
+  const paths = new Map(
+    [...lines.values()].map((line) => [
+      line,
+      line.name +
+        ' · 配置 ' +
+        configuredPath(line)
+          .slice(1)
+          .map(([, value]) => value)
+          .join(' → '),
+    ]),
+  )
+  return (row: IConnectionsItem) => {
+    const line = residentialLine(row, lines)
+    const path = line && paths.get(line)
+    const port = connectionPort(row.metadata)
+    return [
+      port && '端口 ' + port,
+      path,
+      formatConnectionChains(row.chains, row.metadata.type),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+}
+
+export type ChainFormatter = ReturnType<typeof connectionChainFormatter>
+
 export const getConnectionDestination = (connection: IConnectionsItem) => {
   const { metadata } = connection
   return metadata.destinationIP
@@ -87,7 +124,10 @@ export const getConnectionTypeLabel = (connection: IConnectionsItem) => {
 export const getConnectionStartTime = (connection: IConnectionsItem) =>
   Date.parse(connection.start || '') || 0
 
-export const createConnectionRowView = (connection: IConnectionsItem) => {
+export const createConnectionRowView = (
+  connection: IConnectionsItem,
+  formatChains?: ChainFormatter,
+) => {
   const uploadSpeed = connection.curUpload ?? 0
   const downloadSpeed = connection.curDownload ?? 0
 
@@ -97,7 +137,9 @@ export const createConnectionRowView = (connection: IConnectionsItem) => {
     process: getConnectionProcess(connection),
     network: connection.metadata.network,
     type: connection.metadata.type,
-    chains: formatConnectionChains(connection.chains, connection.metadata.type),
+    chains:
+      formatChains?.(connection) ??
+      formatConnectionChains(connection.chains, connection.metadata.type),
     rule: getConnectionRule(connection),
     time: connection.start,
     source: getConnectionSource(connection),

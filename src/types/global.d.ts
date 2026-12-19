@@ -152,6 +152,7 @@ interface IConnectionsItem {
   metadata: {
     network: string
     type: string
+    inboundName?: string
     host: string
     sourceIP: string
     sourcePort: string

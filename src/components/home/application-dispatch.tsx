@@ -31,17 +31,22 @@ import {
   type ConnectionDetailRef,
 } from '@/components/connection/connection-detail'
 import { ConnectionRoute } from '@/components/connection/connection-route'
+import { configuredPath } from '@/components/fixed-ip/line-status'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { type FixedIpRouteProfile, getFixedIpConfig } from '@/services/cmds'
 import {
   configuredLines,
+  connectionPort,
+  endpointAddress,
   indexLines,
+  residentialLine,
   routeForConnection,
 } from '@/utils/connection-route'
 import parseTraffic from '@/utils/parse-traffic'
 import { regionLabel } from '@/utils/proxy-region'
 
 import type { RouteDemo } from './route-demo'
+import { RouteTrack } from './route-track'
 
 import './application-dispatch.scss'
 
@@ -87,7 +92,7 @@ interface Application {
   name: string
   active: IConnectionsItem[]
   closed: IConnectionsItem[]
-  bindings: string[]
+  bindings: FixedIpRouteProfile[]
 }
 
 function AppTraffic({ app }: { app: Application }) {
@@ -214,8 +219,7 @@ function DispatchPanel({
   const [connection, setConnection] = useState('')
   const groups = useMemo(() => {
     const all = new Map<string, Application>()
-    function add(name: string, inner = false) {
-      const key = inner ? '内核中转' : keyOf(name)
+    function add(name: string, key = keyOf(name)) {
       let app = all.get(key)
       if (!app) {
         app = { name: basename(name), active: [], closed: [], bindings: [] }
@@ -223,18 +227,23 @@ function DispatchPanel({
       }
       return app
     }
-    const forRow = (row: IConnectionsItem) =>
-      row.metadata.type === 'Inner'
-        ? add('', true)
-        : add(row.metadata.process || row.metadata.processPath || '')
+    const forRow = ({ metadata }: IConnectionsItem) => {
+      if (metadata.type === 'Inner') return add('', '内核中转')
+      const process = metadata.process || metadata.processPath
+      const port = connectionPort(metadata)
+      return process
+        ? add(process)
+        : port
+          ? add('', '独立端口 ' + port)
+          : add('')
+    }
     for (const row of data.activeConnections) forRow(row).active.push(row)
     for (const row of data.closedConnections.slice().reverse())
       forRow(row).closed.push(row)
     for (const line of lines)
       for (const name of line.processNames) {
         if (!keyOf(name)) continue
-        const paused = !enabled || !line.enabled
-        add(name).bindings.push(line.name + (paused ? '（已暂停）' : ''))
+        add(name).bindings.push(line)
       }
     const inner = all.get('内核中转')
     if (inner) {
@@ -242,28 +251,77 @@ function DispatchPanel({
       all.set('内核中转', inner)
     }
     return all
-  }, [data.activeConnections, data.closedConnections, lines, enabled])
+  }, [data.activeConnections, data.closedConnections, lines])
+  const byLeaf = useMemo(
+    () => indexLines(enabled && !demo ? lines : []),
+    [enabled, demo, lines],
+  )
+  const bindingName = (line: FixedIpRouteProfile) =>
+    line.name + (!enabled || !line.enabled ? '（已暂停）' : '')
   const term = query.trim().toLowerCase()
-  const matches = (row: IConnectionsItem) =>
-    [
-      destination(row),
-      row.metadata.destinationIP,
-      row.metadata.remoteDestination,
-    ].some((v) => v?.toLowerCase().includes(term))
+  const matchingLines = new Set(
+    term
+      ? lines.filter((line) =>
+          [line.name, ...configuredPath(line).flat()].some((value) =>
+            value.toLowerCase().includes(term),
+          ),
+        )
+      : [],
+  )
+  const lineOf = (r: IConnectionsItem) => residentialLine(r, byLeaf)
+  const exitLabel = (r: IConnectionsItem) => {
+    const outbound = r.chains[0] || '未知出站'
+    if (r.metadata.type === 'Inner') return '内部中转 · ' + outbound
+    const line = lineOf(r)
+    return line
+      ? line.name + ' · ' + endpointAddress(line.residential)
+      : outbound
+  }
+  const matches = (row: IConnectionsItem) => {
+    const line = lineOf(row)
+    return (
+      [
+        destination(row),
+        row.metadata.destinationIP,
+        row.metadata.remoteDestination,
+        connectionPort(row.metadata),
+        ...row.chains,
+      ].some((v) => v?.toLowerCase().includes(term)) ||
+      !!(line && matchingLines.has(line))
+    )
+  }
   const visible = Array.from(groups).filter(
     ([key, app]) =>
       !term ||
       key.includes(term) ||
       app.active.some(matches) ||
-      app.closed.some(matches),
+      app.closed.some(matches) ||
+      app.bindings.some((line) => matchingLines.has(line)),
   )
   const [key, app] = visible.find(([id]) => id === selected) ?? visible[0] ?? []
   const filter = (records: IConnectionsItem[]) =>
     term && !key?.includes(term) ? records.filter(matches) : records
   const active = filter(app?.active ?? [])
   const recent = filter(app?.closed ?? [])
-  const shownActive = active.slice(0, 80)
-  const filtered = [...shownActive, ...recent.slice(0, 40)]
+  const records = active.length ? active : recent
+  const exits = new Map<string, { first: IConnectionsItem; count: number }>()
+  if (!demo)
+    for (const record of records) {
+      const label = exitLabel(record)
+      const entry = exits.get(label)
+      if (entry) entry.count++
+      else exits.set(label, { first: record, count: 1 })
+    }
+  const prioritize = (rows: IConnectionsItem[], limit: number) => {
+    const ordered = [...rows].sort(
+      (a, b) => Number(!!lineOf(b)) - Number(!!lineOf(a)),
+    )
+    const selectedIndex = ordered.findIndex((r) => r.id === connection)
+    if (selectedIndex >= limit) ordered[limit - 1] = ordered[selectedIndex]
+    return ordered.slice(0, limit)
+  }
+  const shownActive = prioritize(active, 80)
+  const filtered = [...shownActive, ...prioritize(recent, 40)]
   const row = filtered.find((r) => r.id === connection) ?? filtered[0]
   const closed = !!row && app.closed.includes(row)
   const leaf = row?.chains[0]
@@ -271,22 +329,8 @@ function DispatchPanel({
   const assigned = demo?.lines.find((line) =>
     line.processNames.some((name) => keyOf(name) === key),
   )
-  const byLeaf = useMemo(
-    () => indexLines(enabled && !demo ? lines : []),
-    [enabled, demo, lines],
-  )
   const route =
     !demo && row ? routeForConnection(row, byLeaf, closed) : undefined
-  const exitLabel = (r: IConnectionsItem, historical: boolean) => {
-    const outbound = r.chains[0] || '未知出站'
-    if (r.metadata.type === 'Inner') return '内部中转 · ' + outbound
-    const line = !historical && byLeaf.get(outbound)
-    return line ? line.name + ' · 住宅代理' : outbound
-  }
-  const hits =
-    !demo && app ? app.active.filter((r) => byLeaf.has(r.chains[0])).length : 0
-  const multipleExits =
-    !demo && app && new Set(app.active.map((r) => r.chains[0])).size > 1
   const edit = (targetId?: string) => {
     if (demo) {
       if (app?.name && targetId) {
@@ -307,7 +351,7 @@ function DispatchPanel({
             type="search"
             size="small"
             fullWidth
-            placeholder="进程、域名或 IP"
+            placeholder="应用、网站、专线或 IP"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
@@ -315,7 +359,7 @@ function DispatchPanel({
               setConnection('')
             }}
             slotProps={{
-              htmlInput: { 'aria-label': '查找进程、网站或目标 IP' },
+              htmlInput: { 'aria-label': '查找应用、网站、专线或 IP' },
               input: {
                 startAdornment: (
                   <InputAdornment position="start">
@@ -326,40 +370,51 @@ function DispatchPanel({
             }}
           />
           <div className="dispatch-list">
-            {visible.map(([id, item]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={id === key}
-                onClick={() => {
-                  setSelected(id)
-                  setConnection('')
-                }}
-              >
-                <DispatchIcon name={item.name} />
-                <span>
-                  <strong title={item.name}>
-                    {item.name.replace(/\.exe$/i, '') || id || '未识别进程'}
-                  </strong>
-                  <small>
-                    {demo && item.active[0]?.chains[0] ? (
-                      item.active[0].chains[0]
-                    ) : (
-                      <>
-                        {item.active.length
-                          ? `${item.active.length} 条活动连接`
-                          : item.closed.length
-                            ? '近期连接'
-                            : '已配置'}
-                        {item.bindings.length
-                          ? ' · ' + item.bindings.join('、')
-                          : ''}
-                      </>
-                    )}
-                  </small>
-                </span>
-              </button>
-            ))}
+            {visible.map(([id, item]) => {
+              const rows = item.active.length ? item.active : item.closed
+              const primary = rows.find(lineOf) ?? rows[0]
+              const summary = primary
+                ? exitLabel(primary)
+                : item.bindings.map(bindingName).join('、')
+              const extra =
+                primary && rows.some((r) => exitLabel(r) !== summary)
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={id === key}
+                  onClick={() => {
+                    setSelected(id)
+                    setConnection('')
+                  }}
+                >
+                  <DispatchIcon name={item.name} />
+                  <span>
+                    <strong title={item.name}>
+                      {item.name.replace(/\.exe$/i, '') || id || '未识别进程'}
+                    </strong>
+                    <small>
+                      {demo && item.active[0]?.chains[0] ? (
+                        item.active[0].chains[0]
+                      ) : (
+                        <>
+                          {item.active.length
+                            ? extra
+                              ? '多出口 · '
+                              : ''
+                            : item.closed.length
+                              ? '近期 · '
+                              : '已绑定 · '}
+                          {primary && lineOf(primary)
+                            ? lineOf(primary)?.residential.server
+                            : summary}
+                        </>
+                      )}
+                    </small>
+                  </span>
+                </button>
+              )
+            })}
             {!visible.length && (
               <small>
                 {term ? '没有匹配的进程或连接' : '暂无连接或应用绑定'}
@@ -392,6 +447,9 @@ function DispatchPanel({
                         disabled={!line.enabled}
                       >
                         {line.name}
+                        {!demo && line.residential.server
+                          ? ' · ' + endpointAddress(line.residential)
+                          : ''}
                         {!line.enabled ? '（已暂停）' : ''}
                       </option>
                     ))}
@@ -405,7 +463,7 @@ function DispatchPanel({
               ) : app.name ? (
                 <small>
                   {app.bindings.length
-                    ? '绑定专线 · ' + app.bindings.join('、')
+                    ? '绑定专线 · ' + app.bindings.map(bindingName).join('、')
                     : '尚未绑定进程'}
                   。选择出口后，请在分流页确认并保存。
                 </small>
@@ -414,13 +472,33 @@ function DispatchPanel({
               ) : (
                 <small>内核未返回进程名，可通过连接详情设置域名规则。</small>
               )}
-              {app.name && multipleExits && (
-                <small>
-                  {hits
-                    ? `${app.active.length} 条活动连接中，${hits} 条命中住宅代理。`
-                    : '该应用同时使用多个出口。'}
-                  下方显示所选目标的路径。
-                </small>
+              {exits.size > 0 && (
+                <div className="dispatch-exits" aria-label="按出口查看连接">
+                  <small>
+                    {active.length ? '活动出口' : '近期记录'} · {records.length}{' '}
+                    条
+                  </small>
+                  {[...exits]
+                    .sort(
+                      (a, b) =>
+                        Number(!!lineOf(b[1].first)) -
+                        Number(!!lineOf(a[1].first)),
+                    )
+                    .map(([label, { first, count }]) => (
+                      <button
+                        type="button"
+                        key={label}
+                        aria-pressed={
+                          row &&
+                          (!closed || !active.length) &&
+                          exitLabel(row) === label
+                        }
+                        onClick={() => setConnection(first.id)}
+                      >
+                        {label} <b>× {count}</b>
+                      </button>
+                    ))}
+                </div>
               )}
               {row ? (
                 <>
@@ -438,7 +516,7 @@ function DispatchPanel({
                             i >= shownActive.length ? '已关闭' : '',
                             destination(r),
                             r.metadata.network.toUpperCase(),
-                            demo ? '' : exitLabel(r, i >= shownActive.length),
+                            demo ? '' : exitLabel(r),
                             amount(bytes(r)),
                           ]
                             .filter(Boolean)
@@ -469,7 +547,7 @@ function DispatchPanel({
                       </Button>
                     )}
                   </div>
-                  {!route?.matched && (
+                  {!route?.matched && !route?.historical && (
                     <ol className="dispatch-path">
                       <li>
                         <span>
@@ -546,7 +624,10 @@ function DispatchPanel({
                   )}
                   {!row.chains.length && <small>内核未提供出站路径</small>}
                   {route && (
-                    <ConnectionRoute route={route} source={row.metadata.type} />
+                    <ConnectionRoute
+                      route={route}
+                      source={app.name || key || row.metadata.type}
+                    />
                   )}
                   <small className="dispatch-match">
                     {row.rule
@@ -557,7 +638,15 @@ function DispatchPanel({
                   </small>
                 </>
               ) : (
-                <p>该应用暂无连接。联网后可查看实际命中的规则与出口。</p>
+                <>
+                  <p>
+                    {term ? '没有匹配的连接。' : '该应用暂无连接。'}
+                    下方仅显示绑定配置，联网后可查看实际路径。
+                  </p>
+                  {app.bindings.map((line) => (
+                    <RouteTrack key={line.id} steps={configuredPath(line)} />
+                  ))}
+                </>
               )}
               {app.active.length > 0 && (
                 <AppTraffic

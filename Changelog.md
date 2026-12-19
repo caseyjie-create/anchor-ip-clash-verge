@@ -21,6 +21,15 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v1.0.1
+
+- 修复应用分流只显示入口或丢失进程名，支持按出口查看同一应用的多条连接
+- 优化专线详情，分别显示内核出站、跳板和住宅代理配置、最近检测的公网 IP
+- 修复更换专线账号后仍显示旧 IP，以及切换专线时意外触发检测
+- 修复同一进程重复绑定、保存时新输入丢失和出口诊断误判
+- 优化服务商推荐，打开目录或配置向导时自动同步后台变更
+- 优化 Windows 更新，官方直连下载失败时尝试同版本 GitHub 安装包
+
 ## v2.6.0
 
 - **Mihomo 内核升级至 v1.19.35**

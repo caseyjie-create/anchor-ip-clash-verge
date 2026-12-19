@@ -48,6 +48,14 @@ snapshots in `%APPDATA%\io.github.caseyjie-create.anchor-ip.upgrade-backups`.
 These can contain credentials and remain after uninstall. Protect backups
 as carefully as the original configuration.
 
+**Application routing.** With an active fixed-IP line, AnchorIP asks the
+local Mihomo core to identify the process behind each connection unless
+the profile already specifies `find-process-mode`. The client uses process
+names and executable paths, when available, to show which app made a
+connection and apply routing rules. Saved process bindings and scenes can
+contain these names or paths. AnchorIP does not include them in catalog
+requests, installation statistics or provider click reports.
+
 ## 3. Network connections the application makes
 
 - **Proxy traffic & subscriptions**: Routed strictly according to the profiles,
@@ -66,10 +74,13 @@ as carefully as the original configuration.
   campaign banner, or copy a coupon in *Resource Center* (and anonymous stats
   are enabled), AnchorIP records the target ID and event type (no user or
   install ID is attached).
-- **Resource Center (`resources.json`) & Cloud Presets (`presets.json`)**:
-  Fetches read-only JSON catalogs (using `ETag` / `304 Not Modified` caching)
-  to hot-update recommended providers, time-limited promotions, and AI/social
-  routing presets. Opening any external link uses your system default browser.
+- **Provider and routing catalogs.** The client checks `resources.json` and
+  `presets.json` shortly after startup and every 10 minutes in the background.
+  Returning to the app can also trigger a check. While the provider list is
+  visible, the client checks `resources.json` about every 15 seconds for
+  changes to providers, promotions and announcements. These requests use
+  HTTP cache validators when available. External links open in your default
+  browser.
 - **Application update check** uses the configured update endpoints on
   `api.anchor-ip.cc` and GitHub. Automatic checks can be disabled separately
   in settings. Installer downloads use `dl.anchor-ip.cc` or GitHub Releases.

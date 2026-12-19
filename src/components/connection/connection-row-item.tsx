@@ -9,6 +9,7 @@ import { RelativeTime } from './connection-relative-time'
 import {
   createConnectionRowView,
   type ConnectionRowView,
+  type ChainFormatter,
 } from './connection-row-view'
 import type { ConnectionRuleKind } from './connection-rule'
 
@@ -101,7 +102,11 @@ const ConnectionRowItem = memo(
                 {row.process}
               </span>
             )}
-            {row.chains && <span style={tagStyle}>{row.chains}</span>}
+            {row.chains && (
+              <span style={tagStyle} title={row.chains}>
+                {row.chains}
+              </span>
+            )}
             <span style={tagStyle}>
               <RelativeTime start={row.time} />
             </span>
@@ -135,8 +140,15 @@ const ConnectionRowItem = memo(
 
 export const VisibleConnectionRowItem = memo(function VisibleConnectionRowItem({
   connection,
+  formatChains,
   ...props
-}: Omit<Props, 'row'> & { connection: IConnectionsItem }) {
-  const row = useMemo(() => createConnectionRowView(connection), [connection])
+}: Omit<Props, 'row'> & {
+  connection: IConnectionsItem
+  formatChains: ChainFormatter
+}) {
+  const row = useMemo(
+    () => createConnectionRowView(connection, formatChains),
+    [connection, formatChains],
+  )
   return <ConnectionRowItem row={row} {...props} />
 })

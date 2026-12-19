@@ -2,6 +2,7 @@ use anyhow::{Context as _, Result, bail};
 use chrono::Local;
 use clash_verge_config_render::{FixedIpConfig, HopEndpoint, HopProxyType};
 use serde::Serialize;
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -309,6 +310,11 @@ fn detect_timezone_mismatch(exit_tz: Option<&str>, local_offset: &str) -> bool {
     is_china_local && !is_asia_shanghai
 }
 
+fn exit_address(json: &serde_json::Value, expected_ip: &str) -> Option<(String, bool)> {
+    let ip = json.get("ip")?.as_str()?.trim().parse::<IpAddr>().ok()?;
+    Some((ip.to_string(), expected_ip.parse::<IpAddr>() == Ok(ip)))
+}
+
 fn classify_purity(
     ip_matched: bool,
     expected_ip: &str,
@@ -317,7 +323,7 @@ fn classify_purity(
 ) -> PurityGrade {
     // Only compare numeric IP literals; domain-based residential endpoints resolve to gateway IPs
     // rather than the final exit IP and must not be falsely flagged as mismatched.
-    if expected_ip.parse::<std::net::IpAddr>().is_ok() && !ip_matched {
+    if expected_ip.parse::<IpAddr>().is_ok() && !ip_matched {
         return PurityGrade::Mismatch;
     }
     if is_datacenter == Some(true) || is_abuser == Some(true) {
@@ -326,11 +332,7 @@ fn classify_purity(
     if is_datacenter == Some(false) {
         return PurityGrade::ResidentialClean;
     }
-    if ip_matched {
-        PurityGrade::ResidentialClean
-    } else {
-        PurityGrade::Unknown
-    }
+    PurityGrade::Unknown
 }
 
 async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<ExitIpIntelligence> {
@@ -348,8 +350,7 @@ async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<E
     if let Ok(resp) = client.get("https://api.ipapi.is/").send().await
         && resp.status().is_success()
         && let Ok(json) = resp.json::<serde_json::Value>().await
-        && let Some(ip) = json.get("ip").and_then(serde_json::Value::as_str).map(str::trim)
-        && !ip.is_empty()
+        && let Some((exit_ip, ip_matched)) = exit_address(&json, expected_ip)
     {
         let country = json
             .pointer("/location/country")
@@ -375,12 +376,11 @@ async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<E
         let is_datacenter = json.get("is_datacenter").and_then(serde_json::Value::as_bool);
         let is_proxy = json.get("is_proxy").and_then(serde_json::Value::as_bool);
         let is_abuser = json.get("is_abuser").and_then(serde_json::Value::as_bool);
-        let ip_matched = !expected_ip.is_empty() && ip == expected_ip;
         let purity_grade = classify_purity(ip_matched, expected_ip, is_datacenter, is_abuser);
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
         return Ok(ExitIpIntelligence {
-            exit_ip: ip.to_owned(),
+            exit_ip,
             expected_ip: expected_ip.to_owned(),
             ip_matched,
             country,
@@ -404,8 +404,7 @@ async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<E
     if let Ok(resp) = client.get("https://ipwho.is/").send().await
         && resp.status().is_success()
         && let Ok(json) = resp.json::<serde_json::Value>().await
-        && let Some(ip) = json.get("ip").and_then(serde_json::Value::as_str).map(str::trim)
-        && !ip.is_empty()
+        && let Some((exit_ip, ip_matched)) = exit_address(&json, expected_ip)
     {
         let country = json
             .get("country")
@@ -425,12 +424,11 @@ async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<E
             .or_else(|| json.pointer("/connection/org"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
-        let ip_matched = !expected_ip.is_empty() && ip == expected_ip;
         let purity_grade = classify_purity(ip_matched, expected_ip, None, None);
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
         return Ok(ExitIpIntelligence {
-            exit_ip: ip.to_owned(),
+            exit_ip,
             expected_ip: expected_ip.to_owned(),
             ip_matched,
             country,
@@ -455,24 +453,20 @@ async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<E
         .get("https://ipinfo.io/json")
         .send()
         .await
-        .context("出口 IP 检测接口全部超时或被阻断")?;
+        .context("出口 IP 检测接口全部超时或被阻断")?
+        .error_for_status()
+        .context("出口 IP 检测接口返回错误")?;
     let json: serde_json::Value = resp.json().await.context("解析 ipinfo.io 响应失败")?;
-    let ip = json
-        .get("ip")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .context("未返回有效出口 IP")?;
+    let (exit_ip, ip_matched) = exit_address(&json, expected_ip).context("未返回有效出口 IP")?;
     let timezone = json
         .get("timezone")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
-    let ip_matched = !expected_ip.is_empty() && ip == expected_ip;
     let purity_grade = classify_purity(ip_matched, expected_ip, None, None);
     let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
     Ok(ExitIpIntelligence {
-        exit_ip: ip.to_owned(),
+        exit_ip,
         expected_ip: expected_ip.to_owned(),
         ip_matched,
         country: json
@@ -506,7 +500,11 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
     }
 
     let stage2 = probe_vps_jump(config, mixed_port).await;
-    let expected_ip = config.residential.server.trim();
+    let expected_ip = if config.is_ready() {
+        config.residential.server.trim()
+    } else {
+        ""
+    };
 
     let exit_port = config.local_port.filter(|_| config.is_ready()).unwrap_or(mixed_port);
     let uses_default = exit_port == mixed_port;
@@ -599,6 +597,17 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_address_rejects_invalid_responses_and_compares_ip_literals() {
+        assert!(exit_address(&serde_json::json!({ "ip": "unknown" }), "").is_none());
+        let json = serde_json::json!({ "ip": "2001:db8:0:0::1" });
+        assert_eq!(
+            exit_address(&json, "2001:db8::1"),
+            Some(("2001:db8::1".to_owned(), true))
+        );
+        assert_eq!(classify_purity(true, "2001:db8::1", None, None), PurityGrade::Unknown);
+    }
 
     #[test]
     fn classify_purity_detects_mismatch_datacenter_and_clean_residential() {

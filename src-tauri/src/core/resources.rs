@@ -7,6 +7,7 @@ use std::time::Duration;
 const EMBEDDED_RESOURCES_JSON: &str = include_str!("../../../docs/resources.sample.json");
 const CACHE_TTL_SECS: i64 = 10 * 60;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const REMOTE_RESOURCE_URLS: &[&str] =
     &["https://raw.githubusercontent.com/caseyjie-create/anchor-ip/main/docs/resources.sample.json"];
@@ -230,7 +231,7 @@ async fn fetch_remote_catalog(etag: Option<&str>) -> Option<FetchOutcome> {
         .collect();
 
     for url in urls {
-        let mut req = client.get(url);
+        let mut req = client.get(url).header(reqwest::header::CACHE_CONTROL, "no-cache");
         if let Some(tag) = etag.filter(|t| !t.is_empty()) {
             req = req.header(reqwest::header::IF_NONE_MATCH, tag);
         }
@@ -278,6 +279,7 @@ async fn fetch_remote_catalog(etag: Option<&str>) -> Option<FetchOutcome> {
 }
 
 pub async fn get_resource_catalog(force_refresh: bool) -> ResourceCatalogResponse {
+    let _guard = REFRESH_LOCK.lock().await;
     let now = Utc::now();
     let cached = read_cache().await;
 
@@ -314,12 +316,14 @@ pub async fn get_resource_catalog(force_refresh: bool) -> ResourceCatalogRespons
         }
         Some(FetchOutcome::NotModified) => {
             if let Some(mut entry) = cached {
-                entry.fetched_at = now;
-                write_cache(&entry).await;
+                if (now - entry.fetched_at).num_seconds() >= CACHE_TTL_SECS {
+                    entry.fetched_at = now;
+                    write_cache(&entry).await;
+                }
                 let (catalog, campaign_active) = sanitize_catalog_for_time(entry.catalog, now);
                 return ResourceCatalogResponse {
-                    source: ResourceSource::Cache,
-                    fetched_at: Some(now.to_rfc3339()),
+                    source: ResourceSource::Remote,
+                    fetched_at: Some(entry.fetched_at.to_rfc3339()),
                     campaign_active,
                     catalog,
                 };
@@ -356,6 +360,7 @@ pub async fn get_resource_catalog(force_refresh: bool) -> ResourceCatalogRespons
 /// Conditional background check using `If-None-Match`. Returns `true` only when
 /// remote catalog content or ETag actually changed and local cache was refreshed.
 pub async fn sync_if_changed() -> bool {
+    let _guard = REFRESH_LOCK.lock().await;
     let now = Utc::now();
     let cached = read_cache().await;
     let etag = cached.as_ref().and_then(|c| c.etag.as_deref());

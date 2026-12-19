@@ -605,6 +605,11 @@ pub fn apply_fixed_ip_chain_with_presets(
         return config;
     }
 
+    // Mihomo's strict default omits the process when no process rule is evaluated.
+    config
+        .entry(Value::from("find-process-mode"))
+        .or_insert_with(|| Value::from("always"));
+
     let fallback_catalog;
     let catalog = match custom_presets {
         Some(presets) if !presets.is_empty() => presets,
@@ -1145,6 +1150,19 @@ rules:
         let original = sample_profile();
         let rendered = apply_fixed_ip_chain(original.clone(), &fixed_ip);
         assert_eq!(rendered, original);
+    }
+
+    #[test]
+    fn active_chain_enables_process_lookup_unless_explicitly_configured() {
+        let fixed_ip = sample_fixed_ip();
+        let rendered = apply_fixed_ip_chain(sample_profile(), &fixed_ip);
+        assert_eq!(rendered["find-process-mode"], "always");
+        for mode in ["strict", "off"] {
+            let mut profile = sample_profile();
+            profile.insert("find-process-mode".into(), mode.into());
+            let rendered = apply_fixed_ip_chain(profile, &fixed_ip);
+            assert_eq!(rendered["find-process-mode"], mode);
+        }
     }
 
     #[test]

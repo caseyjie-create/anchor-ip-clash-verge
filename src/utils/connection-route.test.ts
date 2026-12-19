@@ -7,6 +7,7 @@ import { indexLines, routeForConnection } from './connection-route'
 it('keeps a shared Tokyo dialer separate from each application exit', () => {
   const line = {
     id: 'main',
+    name: 'Main',
     enabled: true,
     useThreeHop: true,
     processNames: ['browser.exe'],
@@ -16,6 +17,7 @@ it('keeps a shared Tokyo dialer separate from each application exit', () => {
   const second = {
     ...line,
     id: 'us',
+    name: 'USA',
     residential: { ...line.residential, server: '198.51.100.2' },
   }
   const lines = indexLines([line, second])
@@ -38,5 +40,15 @@ it('keeps a shared Tokyo dialer separate from each application exit', () => {
   expect(resolve('Tokyo-01', 'Inner').configured).toBeUndefined()
   for (const leaf of ['Tokyo-01', 'DIRECT', 'REJECT'])
     expect(resolve(leaf).matched).toBeUndefined()
-  expect(resolve('Residential_ISP', 'HTTPS', true).matched).toBeUndefined()
+  const closed = resolve('Residential_ISP', 'HTTPS', true)
+  expect(closed.matched).toBeUndefined()
+  expect(closed.historical).toBe(line)
+  expect(resolve('Tokyo-01').configured).toBe(line)
+  const record = {
+    chains: ['Tokyo-01', 'US_VPS_Jump', 'Residential_ISP', '固定住宅IP'],
+    metadata: { type: 'HTTP' } as IConnectionsItem['metadata'],
+  }
+  expect(routeForConnection(record, lines, false).matched).toBe(line)
+  record.chains.unshift('REJECT')
+  expect(routeForConnection(record, lines, false).matched).toBeUndefined()
 })

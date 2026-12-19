@@ -66,7 +66,7 @@ const ResourcesPage = ({
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const { data, isLoading, refresh, hasActiveCampaign, markCampaignSeen } =
-    useResourceCatalog()
+    useResourceCatalog({ live: true })
   const [refreshing, setRefreshing] = useState(false)
   const [preference, setPreference] = useState('')
 
@@ -98,6 +98,12 @@ const ResourcesPage = ({
     setRefreshing(true)
     try {
       const fresh = await refresh()
+      if (fresh.source !== 'remote') {
+        showNotice.warning(
+          `暂时无法同步，继续显示${SOURCE_LABELS[fresh.source]}。`,
+        )
+        return
+      }
       showNotice.success(
         `服务商目录已更新（版本 ${fresh.catalog.version} · ${SOURCE_LABELS[fresh.source]}）`,
       )
@@ -277,7 +283,7 @@ const ResourcesPage = ({
           </span>
           {data && (
             <span>
-              v{data.catalog.version} · {SOURCE_LABELS[data.source]}
+              v{data.catalog.version} · {SOURCE_LABELS[data.source]} · 自动同步
             </span>
           )}
         </div>

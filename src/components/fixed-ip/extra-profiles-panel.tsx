@@ -32,6 +32,7 @@ import type {
 import { showNotice } from '@/services/notice-service'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
+import { processKey } from '@/utils/process-bindings'
 
 interface ExtraProfilesPanelProps {
   view?: ProxyViewV1
@@ -40,6 +41,7 @@ interface ExtraProfilesPanelProps {
   openVps: (id: string, activity: 'deploy' | 'maintain') => void
   presets: PresetCategory[]
   processPresets: string[]
+  updateProcesses: (id: string, names: string[], editing?: boolean) => void
   defaultFirstHop: string
   defaultRegion?: string
   onChange: (next: FixedIpRouteProfile[]) => void
@@ -85,16 +87,18 @@ const createEmptyProfile = (
   }
 }
 
-const ListField = ({
+export const ListField = ({
   label,
   placeholder,
   values,
   update,
+  commit,
 }: {
   label: string
   placeholder: string
   values: string[]
   update: (values: string[]) => void
+  commit?: () => void
 }) => {
   const [editing, setEditing] = useState<string | null>(null)
   return (
@@ -106,7 +110,10 @@ const ListField = ({
       label={label}
       placeholder={placeholder}
       value={editing ?? values.join(', ')}
-      onBlur={() => setEditing(null)}
+      onBlur={() => {
+        if (editing !== null) commit?.()
+        setEditing(null)
+      }}
       onChange={(event) => {
         const raw = event.target.value
         setEditing(raw)
@@ -184,7 +191,9 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
               ? `附加专线 · ${profiles.length}`
               : '添加另一个固定 IP'}
           </strong>
-          <p>为不同应用分配独立出口，也可以为每条专线指定本地端口。</p>
+          <p>
+            每个应用只绑定一条专线。重新分配会移除旧绑定，保存后对新连接生效。
+          </p>
           {props.openPrimary && (
             <p>
               多 IP 需要先配置并启用主专线。
@@ -598,20 +607,19 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                 size="small"
                 value=""
                 label="快捷添加进程"
-                onChange={(event) => {
-                  const name = event.target.value
-                  handleUpdate(idx, (prev) => ({
-                    ...prev,
-                    processNames: [...prev.processNames, name],
-                  }))
-                }}
+                onChange={(event) =>
+                  props.updateProcesses(profile.id, [
+                    ...profile.processNames,
+                    event.target.value,
+                  ])
+                }
               >
                 {props.processPresets.map((name) => (
                   <MenuItem
                     key={name}
                     value={name}
                     disabled={profile.processNames.some(
-                      (p) => p.toLowerCase() === name.toLowerCase(),
+                      (p) => processKey(p) === processKey(name),
                     )}
                   >
                     {name}
@@ -622,8 +630,11 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                 label="绑定进程 / 指纹浏览器（PROCESS-NAME，逗号分隔）"
                 placeholder="例如：BitBrowser.exe, AdsPower Global.exe, Chrome.exe"
                 values={profile.processNames}
-                update={(processNames) =>
-                  handleUpdate(idx, (prev) => ({ ...prev, processNames }))
+                update={(names) =>
+                  props.updateProcesses(profile.id, names, true)
+                }
+                commit={() =>
+                  props.updateProcesses(profile.id, profile.processNames)
                 }
               />
             </Stack>

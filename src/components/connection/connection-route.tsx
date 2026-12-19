@@ -116,19 +116,37 @@ export function ConnectionRoute({
   route: ReturnType<typeof routeForConnection>
   source: string
 }) {
-  const { matched, configured, note } = route
-  if (!matched && !note) return null
-  const steps = matched ? configuredPath(matched) : []
-  if (matched) steps[0] = ['本机', source || '应用连接']
+  const { matched, configured, historical, note } = route
+  const line = matched ?? historical ?? configured
+  if (!line && !note) return null
+  const steps = line ? configuredPath(line) : []
+  if (line && !configured) steps[0] = ['应用', source || '应用连接']
   return (
     <Box sx={{ my: 1, overflowWrap: 'anywhere', color: 'text.primary' }}>
-      {matched && (
+      {note && (
+        <Typography
+          variant="body2"
+          color={configured ? 'warning.main' : 'text.secondary'}
+        >
+          {note}
+        </Typography>
+      )}
+      {line && (
         <>
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            已命中{matched.name}的住宅代理
+            {matched
+              ? '已命中 · '
+              : historical
+                ? '历史住宅代理记录 · '
+                : '配置参考 · '}
+            {line.name}
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            下图为当前专线配置。公网出口 IP 需另行检测。
+            {historical
+              ? '连接已关闭。下方是同名专线的当前配置，历史地址可能不同。'
+              : matched
+                ? '以下各跳取自当前配置，公网出口需单独检测。'
+                : '以下是当前配置，无法确认此连接使用了该出口。'}
           </Typography>
           <Box
             sx={{
@@ -142,25 +160,8 @@ export function ConnectionRoute({
           >
             <RouteTrack steps={steps} />
           </Box>
-          <ExitCheck line={matched} />
+          {matched && <ExitCheck line={matched} />}
         </>
-      )}
-      {note && (
-        <Typography
-          variant="body2"
-          color={configured ? 'warning.main' : 'text.secondary'}
-        >
-          {note}
-        </Typography>
-      )}
-      {configured && (
-        <Typography variant="caption" color="text.secondary">
-          {configured.name}配置（未确认使用） ·{' '}
-          {configuredPath(configured)
-            .slice(1)
-            .map(([label, value]) => label + ' ' + value)
-            .join(' → ')}
-        </Typography>
       )}
     </Box>
   )

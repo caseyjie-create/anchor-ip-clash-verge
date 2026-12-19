@@ -50,7 +50,10 @@ import useSWR from 'swr'
 import { BasePage } from '@/components/base'
 import { BackupBundleModal } from '@/components/fixed-ip/backup-bundle-modal'
 import { ChainDiagnosticPanel } from '@/components/fixed-ip/chain-diagnostic-panel'
-import { ExtraProfilesPanel } from '@/components/fixed-ip/extra-profiles-panel'
+import {
+  ExtraProfilesPanel,
+  ListField,
+} from '@/components/fixed-ip/extra-profiles-panel'
 import { firstHopGroup } from '@/components/fixed-ip/first-hop-options'
 import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
 import { LocalPortField } from '@/components/fixed-ip/local-ports'
@@ -84,6 +87,11 @@ import {
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
+import {
+  editProcessBindings,
+  processKey,
+  resolveProcessBindings,
+} from '@/utils/process-bindings'
 import { regionLabel } from '@/utils/proxy-region'
 
 import ResourcesPage from './resources'
@@ -166,9 +174,6 @@ const FixedIpPage = () => {
   const [localCustomDomainsText, setLocalCustomDomainsText] = useState<
     string | null
   >(null)
-  const [localProcessNamesText, setLocalProcessNamesText] = useState<
-    string | null
-  >(null)
   const [saving, setSaving] = useState(false)
   const [fixingLeak, setFixingLeak] = useState(false)
   const [diagnosing, setDiagnosing] = useState(false)
@@ -249,7 +254,11 @@ const FixedIpPage = () => {
   const [qualityRegion, setQualityRegion] = useState('')
   const hasAirportGroups = proxyView?.groups.some(firstHopGroup)
 
-  const draft = localDraft ?? savedConfig ?? DEFAULT_CONFIG
+  const baseline = useMemo(
+    () => resolveProcessBindings(savedConfig ?? DEFAULT_CONFIG),
+    [savedConfig],
+  )
+  const draft = localDraft ?? baseline
   const configured = !!(
     savedConfig?.vps.server && savedConfig.residential.server
   )
@@ -261,12 +270,7 @@ const FixedIpPage = () => {
     setSearchParams({ step: id }, { replace: true })
   const customDomainsText =
     localCustomDomainsText ?? draft.customDomains.join('\n')
-  const processNamesText =
-    localProcessNamesText ?? draft.processNames.join(', ')
-  const dirty =
-    localDraft !== null ||
-    localCustomDomainsText !== null ||
-    localProcessNamesText !== null
+  const dirty = localDraft !== null || localCustomDomainsText !== null
 
   useEffect(() => {
     let cancelled = false
@@ -285,10 +289,13 @@ const FixedIpPage = () => {
 
   const updateDraft = useCallback(
     (updater: (prev: FixedIpConfig) => FixedIpConfig) => {
-      setLocalDraft((prev) => updater(prev ?? savedConfig ?? DEFAULT_CONFIG))
+      setLocalDraft((prev) => updater(prev ?? baseline))
     },
-    [savedConfig],
+    [baseline],
   )
+
+  const updateProcesses = (id: string, names: string[], editing = false) =>
+    updateDraft((prev) => editProcessBindings(prev, id, names, editing))
 
   const jumpToResource = setResource
   const handleRunDiagnostics = useCallback(async () => {
@@ -369,13 +376,9 @@ const FixedIpPage = () => {
           password: draft.residential.password || undefined,
         },
         customDomains: parseCustomDomainLines(customDomainsText),
-        processNames: processNamesText
-          .split(/[,，\r\n]+/)
-          .map((s) => s.trim())
-          .filter(Boolean),
       }
       const { value: persisted } = await mutate(
-        () => saveFixedIpConfig(payload),
+        () => saveFixedIpConfig(resolveProcessBindings(payload)),
         {
           id: 'save-fixed-ip',
           errorNotice: false,
@@ -383,7 +386,6 @@ const FixedIpPage = () => {
       )
       setLocalDraft(null)
       setLocalCustomDomainsText(null)
-      setLocalProcessNamesText(null)
       setChainReport(null)
       await Promise.all([mutateConfig(persisted, false), mutateDiagnostics()])
       showNotice.success(
@@ -623,6 +625,7 @@ const FixedIpPage = () => {
             control={
               <Switch
                 sx={{ transform: 'scale(.84)' }}
+                disabled={saving}
                 checked={draft.enabled}
                 onChange={(e) =>
                   updateDraft((prev) => ({
@@ -642,6 +645,7 @@ const FixedIpPage = () => {
             variant="outlined"
             size="small"
             startIcon={<ImportExportRounded fontSize="small" />}
+            disabled={saving}
             onClick={() => setBackupModalOpen(true)}
           >
             加密备份
@@ -666,6 +670,8 @@ const FixedIpPage = () => {
     >
       <Stack
         className="line-editor"
+        inert={saving}
+        aria-busy={saving}
         ref={sectionRef}
         spacing={1.5}
         sx={{ pb: 3 }}
@@ -1772,12 +1778,10 @@ const FixedIpPage = () => {
                   : undefined
               }
               config={draft}
+              savedConfig={savedConfig}
               busy={saving}
               dirty={dirty}
-              edit={(next) => {
-                setLocalDraft(next)
-                setLocalProcessNamesText(null)
-              }}
+              updateProcesses={updateProcesses}
               apply={(next) => void handleSave(next)}
             />
             {/* Process / Fingerprint Browser binding (PROCESS-NAME) */}
@@ -1796,7 +1800,7 @@ const FixedIpPage = () => {
                       按进程名分流
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      选择后整个应用走主专线，优先于网站规则。
+                      选择后应用改绑主专线，优先于普通网站规则。省流排除域名仍走订阅节点。
                     </Typography>
                   </Box>
                   <Chip
@@ -1815,7 +1819,7 @@ const FixedIpPage = () => {
                 >
                   {processPresets.map((name) => {
                     const active = draft.processNames.some(
-                      (p) => p.toLowerCase() === name.toLowerCase(),
+                      (p) => processKey(p) === processKey(name),
                     )
                     return (
                       <Chip
@@ -1827,35 +1831,22 @@ const FixedIpPage = () => {
                         onClick={() => {
                           const nextProcs = active
                             ? draft.processNames.filter(
-                                (p) => p.toLowerCase() !== name.toLowerCase(),
+                                (p) => processKey(p) !== processKey(name),
                               )
                             : [...draft.processNames, name]
-                          setLocalProcessNamesText(nextProcs.join(', '))
-                          updateDraft((prev) => ({
-                            ...prev,
-                            processNames: nextProcs,
-                          }))
+                          updateProcesses('main', nextProcs)
                         }}
                       />
                     )
                   })}
                 </Stack>
 
-                <TextField
-                  size="small"
-                  fullWidth
+                <ListField
                   label="自定义绑定进程名（逗号分隔，自动提取可执行文件名）"
                   placeholder="例如：Cursor.exe, AdsPower Global.exe, chrome.exe"
-                  value={processNamesText}
-                  onChange={(e) => {
-                    const raw = e.target.value
-                    setLocalProcessNamesText(raw)
-                    const procs = raw
-                      .split(/[,，\r\n]+/)
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                    updateDraft((prev) => ({ ...prev, processNames: procs }))
-                  }}
+                  values={draft.processNames}
+                  update={(names) => updateProcesses('main', names, true)}
+                  commit={() => updateProcesses('main', draft.processNames)}
                 />
               </CardContent>
             </Card>
@@ -1959,6 +1950,7 @@ const FixedIpPage = () => {
             }}
             presets={presets}
             processPresets={processPresets}
+            updateProcesses={updateProcesses}
             defaultFirstHop={draft.firstHopTarget}
             defaultRegion={draft.useThreeHop ? draft.firstHopRegion : undefined}
             onChange={(extraProfiles) =>
@@ -2063,7 +2055,6 @@ const FixedIpPage = () => {
           onImported={(imported) => {
             setLocalDraft(null)
             setLocalCustomDomainsText(null)
-            setLocalProcessNamesText(null)
             setChainReport(null)
             void mutateConfig(imported, false)
             void mutateDiagnostics()

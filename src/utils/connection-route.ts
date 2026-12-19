@@ -1,9 +1,14 @@
 import type { FixedIpConfig, FixedIpRouteProfile } from '@/services/cmds'
 
+import { processKey, resolveProcessBindings } from './process-bindings'
+
 export function configuredLines(config?: FixedIpConfig): FixedIpRouteProfile[] {
-  return config
-    ? [{ ...config, id: 'main', name: '主专线' }, ...config.extraProfiles]
-    : []
+  if (!config) return []
+  const resolved = resolveProcessBindings(config)
+  return [
+    { ...resolved, id: 'main', name: '主专线' },
+    ...resolved.extraProfiles,
+  ]
 }
 
 export function indexLines(lines: FixedIpRouteProfile[]) {
@@ -31,13 +36,44 @@ export function isResidentialProxy(name?: string) {
   return name === 'Residential_ISP' || !!name?.startsWith('AnchorIP_ISP_')
 }
 
+export function connectionPort({ inboundName }: IConnectionsItem['metadata']) {
+  return /^AnchorIP_In_(\d+)$/.exec(inboundName ?? '')?.[1]
+}
+
+export function endpointAddress({ server, port }: FixedIpRouteProfile['vps']) {
+  const host = server.trim()
+  if (!host) return '待配置'
+  if (!port) return host
+  return (
+    (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) +
+    ':' +
+    port
+  )
+}
+
+type Connection = Pick<IConnectionsItem, 'chains' | 'metadata'>
+type Lines = ReadonlyMap<string, FixedIpRouteProfile>
+
+export function residentialLine(
+  { chains, metadata }: Connection,
+  lines: Lines,
+) {
+  if (
+    metadata.type === 'Inner' ||
+    !lines.size ||
+    chains.some((c) => /^(DIRECT|REJECT(-DROP)?)$/i.test(c))
+  )
+    return
+  const proxy = chains.find(isResidentialProxy)
+  return proxy ? lines.get(proxy) : undefined
+}
+
 export function routeForConnection(
   { chains, metadata }: Pick<IConnectionsItem, 'chains' | 'metadata'>,
-  lines: ReadonlyMap<string, FixedIpRouteProfile>,
+  lines: Lines,
   closed: boolean,
 ) {
   const leaf = chains[0] ?? ''
-  if (closed) return { note: '已关闭连接仅显示当时的内核记录。' }
   if (chains.some((c) => /^REJECT(-DROP)?$/i.test(c)))
     return { note: '连接已拦截，没有出口。' }
   // Mihomo tracks dialer-proxy sockets separately, without a parent connection ID.
@@ -46,7 +82,7 @@ export function routeForConnection(
       metadata.host,
       metadata.destinationIP,
       metadata.remoteDestination,
-    ].filter(Boolean)
+    ].map((s) => (s || '').toLowerCase().replace(/^\[|\]$/g, ''))
     const candidates = Array.from(lines).filter(([name, line]) => {
       const jump =
         name === 'Residential_ISP'
@@ -60,39 +96,59 @@ export function routeForConnection(
             : undefined
       return (
         endpoint &&
-        hosts.includes(endpoint.server) &&
+        hosts.includes(
+          endpoint.server
+            .trim()
+            .toLowerCase()
+            .replace(/^\[|\]$/g, ''),
+        ) &&
         Number(metadata.destinationPort) === endpoint.port
       )
     })
     return {
       configured: candidates.length === 1 ? candidates[0][1] : undefined,
-      note: '这是内核的中转连接。请查看应用访问网站的连接，确认是否命中住宅代理。',
+      note:
+        candidates.length > 1
+          ? '多条专线共用此跳板，无法由中转记录确定应用出口。'
+          : '内核中转记录。请查看应用访问网站的连接，确认是否命中住宅代理。',
     }
   }
-  const matched = lines.get(leaf)
-  if (matched) return { matched }
+  const matched = residentialLine({ chains, metadata }, lines)
+  if (matched) return closed ? { historical: matched } : { matched }
+  if (closed) return { note: '已关闭连接仅显示当时的内核记录。' }
   if (isResidentialProxy(leaf)) {
     return { note: '内核记录了住宅代理，无法唯一对应当前专线。' }
   }
-  const base = (s: string) =>
-    s.trim().replace(/^"|"$/g, '').split(/[\\/]/).pop()?.toLowerCase()
-  const process = base(metadata.process || metadata.processPath || '')
+  const process = processKey(metadata.process || metadata.processPath || '')
   const bound = process
     ? Array.from(lines.values()).filter((l) =>
-        l.processNames.some((name) => base(name) === process),
+        l.processNames.some((name) => processKey(name) === process),
       )
     : []
-  if (
-    bound.length ||
-    chains.some((name) => name === '固定住宅IP' || name.startsWith('固定IP·'))
-  ) {
+  const group = chains.find(
+    (name) => name === '固定住宅IP' || name.startsWith('固定IP·'),
+  )
+  const grouped = group
+    ? Array.from(lines.values()).filter(
+        (line) =>
+          group ===
+          (line.id === 'main' ? '固定住宅IP' : '固定IP·' + line.name.trim()),
+      )
+    : []
+  if (bound.length || group) {
     return {
-      configured: bound.length === 1 ? bound[0] : undefined,
+      configured: group
+        ? grouped.length === 1
+          ? grouped[0]
+          : undefined
+        : bound.length === 1
+          ? bound[0]
+          : undefined,
       note: !leaf
         ? '内核没有返回出站，无法确认固定出口。'
         : leaf.toUpperCase() === 'DIRECT'
           ? '这条连接走了直连，未使用固定出口。'
-          : '这条连接未命中住宅代理，请检查分流规则和策略组选择。',
+          : '未命中住宅代理。请检查规则模式、排除域名和策略组选择，再重新连接。',
     }
   }
   return {}

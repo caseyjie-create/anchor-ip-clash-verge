@@ -185,13 +185,27 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(not(target_os = "windows"))]
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The manifest's URL, then the other mirror, then GitHub itself.
-fn download_sources(url: &tauri::Url) -> Vec<tauri::Url> {
+/// Keep AnchorIP installers on the official download host and GitHub release.
+fn download_sources(url: &tauri::Url, version: &str) -> Vec<tauri::Url> {
+    let mut sources = vec![url.clone()];
+    let filename = format!("AnchorIP_{version}_x64-setup.exe");
+    if url.as_str() == format!("https://dl.anchor-ip.cc/releases/{version}/{filename}")
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part))
+        && let Ok(github) = tauri::Url::parse(&format!(
+            "https://github.com/caseyjie-create/anchor-ip/releases/download/v{version}/{filename}"
+        ))
+    {
+        sources.push(github);
+        return sources;
+    }
+
     let origin = MIRRORS
         .iter()
         .find_map(|mirror| url.as_str().strip_prefix(mirror))
         .unwrap_or(url.as_str());
-    let mut sources = vec![url.clone()];
     if origin.starts_with("https://github.com/") {
         let candidates = MIRRORS.iter().map(|mirror| format!("{mirror}{origin}"));
         for candidate in candidates.chain([origin.to_owned()]) {
@@ -208,7 +222,7 @@ fn download_sources(url: &tauri::Url) -> Vec<tauri::Url> {
 /// Tries every source with a throughput floor, then again stopping only on a stall, so a link
 /// that is slow everywhere still finishes.
 async fn download(update: &Update, on_event: impl Fn(DownloadEvent) + Sync) -> Result<Vec<u8>> {
-    let sources = download_sources(&update.download_url);
+    let sources = download_sources(&update.download_url, &update.version);
     let mut last_error = None;
     for floor in [MIN_PROGRESS, 1] {
         for url in &sources {
@@ -457,7 +471,25 @@ impl SilentUpdater {
 
 #[cfg(test)]
 mod tests {
-    use super::is_build_to_stable;
+    use super::{download_sources, is_build_to_stable};
+
+    #[test]
+    fn only_matching_official_installers_fall_back_to_the_same_github_release() -> anyhow::Result<()> {
+        let direct = tauri::Url::parse("https://dl.anchor-ip.cc/releases/1.0.1/AnchorIP_1.0.1_x64-setup.exe")?;
+        let github = tauri::Url::parse(
+            "https://github.com/caseyjie-create/anchor-ip/releases/download/v1.0.1/AnchorIP_1.0.1_x64-setup.exe",
+        )?;
+        assert_eq!(download_sources(&direct, "1.0.1"), [direct.clone(), github]);
+        assert_eq!(download_sources(&direct, "1.0.2"), [direct.clone()]);
+        for other in [
+            direct.join("AnchorIP_1.0.2_x64-setup.exe")?,
+            direct.join("?source=custom")?,
+            tauri::Url::parse("https://example.org/releases/1.0.1/AnchorIP_1.0.1_x64-setup.exe")?,
+        ] {
+            assert_eq!(download_sources(&other, "1.0.1"), [other]);
+        }
+        Ok(())
+    }
 
     #[test]
     fn is_build_to_stable_matches_build_metadata_to_the_same_base() {

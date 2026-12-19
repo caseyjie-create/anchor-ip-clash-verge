@@ -20,7 +20,7 @@ import {
 } from './connection-column-manager'
 import { RelativeTime } from './connection-relative-time'
 import {
-  formatConnectionChains,
+  type ChainFormatter,
   formatConnectionTraffic,
   getConnectionDestination,
   getConnectionHost,
@@ -146,6 +146,7 @@ const sameTrafficConnection = (
 
 const createTableRowSnapshot = (
   row: IConnectionsItem,
+  formatChains: ChainFormatter,
   previous?: TableRowSnapshot,
 ) => {
   const previousRow = previous?.row
@@ -170,9 +171,7 @@ const createTableRowSnapshot = (
         ? previous.destination
         : getConnectionDestination(row),
     chainsText:
-      sameStatic && previous
-        ? previous.chainsText
-        : formatConnectionChains(row.chains, row.metadata.type),
+      sameStatic && previous ? previous.chainsText : formatChains(row),
     ruleText:
       sameStatic && previous ? previous.ruleText : getConnectionRule(row),
     typeLabel:
@@ -341,6 +340,7 @@ const RowComponent = memo(
           <div
             key={column.field}
             data-connection-field={column.field}
+            title={column.field === 'chains' ? snapshot.chainsText : undefined}
             style={{
               boxSizing: 'border-box',
               flex: `0 0 ${column.size}px`,
@@ -373,6 +373,7 @@ const RowComponent = memo(
 )
 
 interface Props {
+  formatChains: ChainFormatter
   connections: IConnectionsItem[]
   onShowDetail: (id: string, preferredKind?: ConnectionRuleKind) => void
   columnManagerOpen: boolean
@@ -382,6 +383,7 @@ interface Props {
 export const ConnectionTable = (props: Props) => {
   const {
     connections,
+    formatChains,
     onShowDetail: rawOnShowDetail,
     columnManagerOpen,
     onCloseColumnManager,
@@ -536,17 +538,27 @@ export const ConnectionTable = (props: Props) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const resizeCleanupRef = useRef<(() => void) | null>(null)
   useEffect(() => () => resizeCleanupRef.current?.(), [])
-  const rowSnapshotCacheRef = useRef(new Map<string, TableRowSnapshot>())
-  const getRowSnapshot = useCallback((row: IConnectionsItem) => {
-    const cache = rowSnapshotCacheRef.current
-    const snapshot = createTableRowSnapshot(row, cache.get(row.id))
-    cache.set(row.id, snapshot)
-    if (cache.size > MAX_ROW_SNAPSHOT_CACHE_SIZE) {
-      const oldestKey = cache.keys().next().value
-      if (oldestKey && oldestKey !== row.id) cache.delete(oldestKey)
-    }
-    return snapshot
-  }, [])
+  const snapshots = useMemo(
+    () => ({ formatChains, cache: new Map<string, TableRowSnapshot>() }),
+    [formatChains],
+  )
+  const getRowSnapshot = useCallback(
+    (row: IConnectionsItem) => {
+      const { cache } = snapshots
+      const snapshot = createTableRowSnapshot(
+        row,
+        snapshots.formatChains,
+        cache.get(row.id),
+      )
+      cache.set(row.id, snapshot)
+      if (cache.size > MAX_ROW_SNAPSHOT_CACHE_SIZE) {
+        const oldestKey = cache.keys().next().value
+        if (oldestKey && oldestKey !== row.id) cache.delete(oldestKey)
+      }
+      return snapshot
+    },
+    [snapshots],
+  )
   const updateViewport = useCallback((element: HTMLDivElement) => {
     setViewport((current) => {
       const next = {
@@ -597,7 +609,7 @@ export const ConnectionTable = (props: Props) => {
   }, [connections.length])
 
   useEffect(() => {
-    const cache = rowSnapshotCacheRef.current
+    const { cache } = snapshots
     if (cache.size <= connections.length + OVERSCAN_ROWS * 4) return
 
     const activeIds = new Set<string>()
@@ -607,7 +619,7 @@ export const ConnectionTable = (props: Props) => {
     cache.forEach((_, id) => {
       if (!activeIds.has(id)) cache.delete(id)
     })
-  }, [connections])
+  }, [connections, snapshots])
 
   const sortedConnections = useMemo(() => {
     if (!sorting) return connections

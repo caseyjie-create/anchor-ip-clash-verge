@@ -11,16 +11,28 @@ import {
 } from '@mui/material'
 import { useState } from 'react'
 
+import { configuredPath } from '@/components/fixed-ip/line-status'
 import { useConnectionData } from '@/hooks/use-connection-data'
-import type { FixedIpConfig } from '@/services/cmds'
+import type { FixedIpConfig, FixedIpRouteProfile } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
-import { isResidentialProxy } from '@/utils/connection-route'
+import {
+  configuredLines,
+  indexLines,
+  routeForConnection,
+} from '@/utils/connection-route'
+import {
+  processBasename as basename,
+  processKey as normalize,
+  resolveProcessBindings,
+} from '@/utils/process-bindings'
 
 const KEY = 'anchor_ip_routing_scenes_v1'
 const PRIMARY = 'main'
-const basename = (name: string) =>
-  name.trim().replace(/^"|"$/g, '').split(/[\\/]/).pop()?.trim() ?? ''
-const normalize = (name: string) => basename(name).toLowerCase()
+const pathFor = (line: FixedIpRouteProfile) =>
+  configuredPath(line)
+    .slice(1)
+    .map(([label, value]) => label + ' ' + value)
+    .join(' → ')
 
 const routing = (config: FixedIpConfig) => ({
   processNames: config.processNames,
@@ -50,17 +62,19 @@ const readScenes = (): Scene[] => {
 
 export const RoutingScenes = ({
   config,
+  savedConfig,
   initialProcess,
   initialTarget,
-  edit,
+  updateProcesses,
   apply,
   busy,
   dirty,
 }: {
   config: FixedIpConfig
+  savedConfig?: FixedIpConfig
   initialProcess?: string
   initialTarget?: string
-  edit: (config: FixedIpConfig) => void
+  updateProcesses: (id: string, names: string[]) => void
   apply: (config: FixedIpConfig) => void
   busy: boolean
   dirty: boolean
@@ -70,52 +84,43 @@ export const RoutingScenes = ({
   const [target, setTarget] = useState(initialTarget ?? PRIMARY)
   const [name, setName] = useState('')
   const [scenes, setScenes] = useState(readScenes)
-  const live = new Map<string, Set<string>>()
+  const active = new Map<string, string>()
+  const paths = new Set<string>()
+  const selected = normalize(process)
+  const saved = indexLines(
+    configuredLines(savedConfig?.enabled ? savedConfig : undefined),
+  )
   for (const connection of response.data?.activeConnections ?? []) {
     const app = basename(
       connection.metadata.process || connection.metadata.processPath || '',
     )
     if (!app || connection.metadata.type === 'Inner') continue
-    const paths = live.get(app) ?? new Set<string>()
-    const leaf = connection.chains[0]
+    const key = normalize(app)
+    active.set(key, app)
+    if (key !== selected) continue
+    const { matched, note } = routeForConnection(connection, saved, false)
+    const recorded =
+      connection.chains.slice().reverse().join(' → ') || '未知路径'
     paths.add(
-      isResidentialProxy(leaf)
-        ? (connection.chains[1] || leaf) + ' → 住宅代理'
-        : connection.chains.slice().reverse().join(' → ') || '未知路径',
+      matched
+        ? '已命中 ' + matched.name + ' · 配置路径 ' + pathFor(matched)
+        : recorded + (note ? ' · ' + note : ''),
     )
-    live.set(app, paths)
   }
-  const lines = [
-    {
-      id: PRIMARY,
-      name: '主专线',
-      processNames: config.processNames,
-      enabled: true,
-    },
-    ...config.extraProfiles,
-  ]
-  const selectedTarget = lines.some((p) => p.enabled && p.id === target)
+  const lines = configuredLines(config)
+  const selectedTarget = lines.some(
+    (p) => (p.id === PRIMARY || p.enabled) && p.id === target,
+  )
     ? target
     : PRIMARY
-  const assign = (raw: string, id?: string) => {
+  const assign = (raw: string) => {
     const app = basename(raw)
     if (!app || /[,，\r\n]/.test(app) || app.startsWith('#')) {
       showNotice.warning('请输入单个应用的进程名')
       return
     }
-    const update = (list: string[], line: string) => {
-      const next = list.filter((p) => normalize(p) !== normalize(app))
-      if (line === id) next.push(app)
-      return next
-    }
-    edit({
-      ...config,
-      processNames: update(config.processNames, PRIMARY),
-      extraProfiles: config.extraProfiles.map((p) => ({
-        ...p,
-        processNames: update(p.processNames, p.id),
-      })),
-    })
+    const line = lines.find((p) => p.id === selectedTarget)
+    if (line) updateProcesses(line.id, [...line.processNames, app])
     setProcess('')
   }
   const persist = (next: Scene[]) => {
@@ -132,12 +137,8 @@ export const RoutingScenes = ({
     config.extraProfiles.every((p) =>
       routes.extra.some((line) => line.id === p.id),
     )
-  const load = (routes: Scene['routes']) => {
-    if (!compatible(routes)) {
-      showNotice.warning('地区专线列表已变化，请重新保存场景')
-      return
-    }
-    apply({
+  const restore = (routes: Scene['routes']) =>
+    resolveProcessBindings({
       ...config,
       processNames: routes.processNames,
       presetIds: routes.presetIds,
@@ -154,9 +155,7 @@ export const RoutingScenes = ({
         }
       }),
     })
-  }
-  const active = new Set([...live.keys()].map(normalize))
-  const current = routing(config)
+  const current = routing(resolveProcessBindings(config))
   return (
     <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
       <CardContent>
@@ -170,7 +169,7 @@ export const RoutingScenes = ({
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <Autocomplete
               freeSolo
-              options={[...live.keys()]}
+              options={[...active.values()]}
               inputValue={process}
               onInputChange={(_, value) => setProcess(value)}
               sx={{ flex: 1 }}
@@ -187,23 +186,31 @@ export const RoutingScenes = ({
               sx={{ minWidth: 120 }}
             >
               {lines.map((p) => (
-                <MenuItem key={p.id} value={p.id} disabled={!p.enabled}>
+                <MenuItem
+                  key={p.id}
+                  value={p.id}
+                  disabled={p.id !== PRIMARY && !p.enabled}
+                >
                   {p.name}
                 </MenuItem>
               ))}
             </TextField>
             <Button
-              disabled={!process.trim()}
-              onClick={() => assign(process, selectedTarget)}
+              disabled={busy || !process.trim()}
+              onClick={() => assign(process)}
             >
               分配
             </Button>
           </Stack>
-          {live.get(process) && (
-            <Typography variant="caption">
-              当前连接经过 {Array.from(live.get(process) ?? []).join('、')}
+          {[...paths].map((path) => (
+            <Typography
+              key={path}
+              variant="caption"
+              sx={{ overflowWrap: 'anywhere' }}
+            >
+              当前连接 · {path}
             </Typography>
-          )}
+          ))}
           {lines.map(
             (line) =>
               line.processNames.length > 0 && (
@@ -216,18 +223,35 @@ export const RoutingScenes = ({
                 >
                   <Typography variant="body2">
                     {line.name}
-                    {!line.enabled && '（暂停）'}
+                    {(!config.enabled || !line.enabled) && '（暂停）'}
                   </Typography>
                   {[...new Set(line.processNames)].map((p) => (
                     <Chip
                       key={p}
                       label={basename(p)}
                       size="small"
-                      onClick={() => setProcess(basename(p))}
-                      onDelete={() => assign(p)}
+                      onClick={() => {
+                        setProcess(basename(p))
+                        setTarget(line.id)
+                      }}
+                      onDelete={() =>
+                        updateProcesses(
+                          line.id,
+                          line.processNames.filter(
+                            (name) => normalize(name) !== normalize(p),
+                          ),
+                        )
+                      }
                       color={active.has(normalize(p)) ? 'primary' : 'default'}
                     />
                   ))}
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ width: '100%', overflowWrap: 'anywhere' }}
+                  >
+                    {dirty ? '草稿路径' : '配置路径'} · {pathFor(line)}
+                  </Typography>
                 </Stack>
               ),
           )}
@@ -254,15 +278,19 @@ export const RoutingScenes = ({
             {dirty && ' 请先保存当前修改再切换。'}
           </Typography>
           {scenes.map((scene) => {
-            const same =
-              JSON.stringify(scene.routes) === JSON.stringify(current)
             const available = compatible(scene.routes)
-            const matches = [
-              scene.routes,
-              ...scene.routes.extra.filter((line) =>
-                config.extraProfiles.some((p) => p.id === line.id && p.enabled),
-              ),
-            ]
+            const restored = available ? restore(scene.routes) : undefined
+            const same =
+              restored &&
+              JSON.stringify(routing(restored)) === JSON.stringify(current)
+            const matches = (
+              restored
+                ? [
+                    restored,
+                    ...restored.extraProfiles.filter((line) => line.enabled),
+                  ]
+                : []
+            )
               .flatMap((p) => p.processNames)
               .filter((p) => active.has(normalize(p)))
             return (
@@ -282,7 +310,7 @@ export const RoutingScenes = ({
                 <Button
                   size="small"
                   disabled={busy || dirty || same || !available}
-                  onClick={() => load(scene.routes)}
+                  onClick={() => restored && apply(restored)}
                 >
                   {same ? (dirty ? '当前草稿' : '当前方案') : '切换并应用'}
                 </Button>

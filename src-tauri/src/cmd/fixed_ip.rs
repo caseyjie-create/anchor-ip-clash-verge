@@ -152,7 +152,7 @@ pub async fn get_fixed_ip_diagnostics() -> CmdResult<FixedIpDiagnostics> {
 
     Ok(FixedIpDiagnostics {
         chain_enabled: fixed_ip_cfg.enabled,
-        chain_ready: fixed_ip_cfg.is_ready(),
+        chain_ready: fixed_ip_cfg.has_any_ready_chain(),
         tun_enabled,
         ipv6_disabled: !ipv6_enabled,
         rule_mode: current_mode.eq_ignore_ascii_case("rule"),
@@ -209,7 +209,11 @@ pub async fn verify_fixed_ip_exit(local_port: Option<u16>) -> CmdResult<FixedIpE
     } else {
         (MixedPort::effective().await, &fixed_ip_cfg.residential)
     };
-    let expected_ip = residential.server.trim().to_owned();
+    let expected_ip = if local_port.is_some() || fixed_ip_cfg.is_ready() {
+        residential.server.trim().to_owned()
+    } else {
+        String::new()
+    };
 
     let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{mixed_port}")).stringify_err()?;
     let client = reqwest::Client::builder()

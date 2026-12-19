@@ -137,10 +137,7 @@ const InnerConnectionDetail = ({
         targets.destination),
   )
   const theme = useTheme()
-  const { data: config } = useSWR(
-    closed ? null : 'getFixedIpConfig',
-    getFixedIpConfig,
-  )
+  const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const route = routeForConnection(
     data,
     indexLines(config?.enabled ? configuredLines(config) : []),
@@ -215,7 +212,14 @@ const InnerConnectionDetail = ({
         color: theme.palette.text.secondary,
       }}
     >
-      <ConnectionRoute route={route} source={metadata.type} />
+      <ConnectionRoute
+        route={route}
+        source={
+          metadata.process ||
+          metadata.processPath?.split(/[\\/]/).pop() ||
+          metadata.type
+        }
+      />
       {information.map((each) => (
         <div key={each.label}>
           <b>{each.label}</b>

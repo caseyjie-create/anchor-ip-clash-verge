@@ -17,6 +17,7 @@ import {
 import { useLockFn } from 'ahooks'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import useSWR from 'swr'
 import { closeAllConnections } from 'tauri-plugin-mihomo-api'
 
 import {
@@ -31,7 +32,10 @@ import {
   ConnectionDetailRef,
 } from '@/components/connection/connection-detail'
 import { VisibleConnectionRowItem } from '@/components/connection/connection-row-item'
-import { getConnectionStartTime } from '@/components/connection/connection-row-view'
+import {
+  connectionChainFormatter,
+  getConnectionStartTime,
+} from '@/components/connection/connection-row-view'
 import type { ConnectionRuleKind } from '@/components/connection/connection-rule'
 import { ConnectionTable } from '@/components/connection/connection-table'
 import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
@@ -40,6 +44,7 @@ import { useConnectionSetting } from '@/hooks/use-connection-setting'
 import { usePageSearch } from '@/hooks/use-page-search'
 import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVisibility } from '@/hooks/use-visibility'
+import { getFixedIpConfig } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import parseTraffic from '@/utils/parse-traffic'
 
@@ -111,6 +116,8 @@ const ConnectionsPage = () => {
 
   const [isColumnManagerOpen, setIsColumnManagerOpen] = useState(false)
 
+  const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
+  const formatChains = useMemo(() => connectionChainFormatter(config), [config])
   const selectedConnections =
     connectionsType === 'active'
       ? (connections?.activeConnections ?? EMPTY_CONNECTIONS)
@@ -129,13 +136,15 @@ const ConnectionsPage = () => {
         !hasSearch ||
         match(host || '') ||
         match(destinationIP || '') ||
-        match(process || '')
+        match(process || conn.metadata.processPath || '') ||
+        match(formatChains(conn))
       )
     })
 
     return orderFunc ? orderFunc(matchConns) : matchConns
   }, [
     selectedConnections,
+    formatChains,
     isTableLayout,
     hasSearch,
     hasFilter,
@@ -326,6 +335,7 @@ const ConnectionsPage = () => {
         <BaseEmpty />
       ) : isTableLayout ? (
         <ConnectionTable
+          formatChains={formatChains}
           connections={filterConn}
           onShowDetail={showDetailById}
           columnManagerOpen={isColumnManagerOpen}
@@ -338,6 +348,7 @@ const ConnectionsPage = () => {
           estimateSize={56}
           renderItem={(i) => (
             <VisibleConnectionRowItem
+              formatChains={formatChains}
               connection={filterConn[i]}
               closed={connectionsType === 'closed'}
               onShowDetail={showDetailById}

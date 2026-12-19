@@ -22,7 +22,11 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
-import { autoEntry, useExitSample } from '@/components/fixed-ip/line-status'
+import {
+  autoEntry,
+  configuredPath,
+  useExitSample,
+} from '@/components/fixed-ip/line-status'
 import { useClashModeController } from '@/hooks/use-clash-mode-controller'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useProfiles } from '@/hooks/use-profiles'
@@ -32,7 +36,13 @@ import { useVerge } from '@/hooks/use-verge'
 import { useProxiesData, useRulesData } from '@/providers/app-data-context'
 import { getFixedIpConfig, type FixedIpConfig } from '@/services/cmds'
 import type { ProxyViewV1 } from '@/types/proxy-view'
-import { configuredLines, indexLines } from '@/utils/connection-route'
+import {
+  configuredLines,
+  connectionPort,
+  endpointAddress,
+  indexLines,
+  residentialLine,
+} from '@/utils/connection-route'
 import parseTraffic from '@/utils/parse-traffic'
 import { classifyConnectionChains } from '@/utils/traffic-classifier'
 
@@ -41,6 +51,7 @@ import type { RouteDemo } from './route-demo'
 import { inferPlace, type Place } from './route-geo'
 import { LabeledRoute, RouteLocationEditor } from './route-locations'
 import { RouteMap } from './route-map'
+import { RouteTrack } from './route-track'
 
 type Line = FixedIpConfig['extraProfiles'][number]
 function memberName(view: ProxyViewV1 | undefined, name: string) {
@@ -98,7 +109,7 @@ function LineAddress({ line }: { line: Line }) {
       ? '上次检测失败'
       : sample
         ? '上次 ' + sample.exitIp
-        : '配置 ' + line.residential.server
+        : '配置 ' + endpointAddress(line.residential)
   return (
     <span
       className="flight-address"
@@ -148,11 +159,16 @@ export function ProcessRows({
   const showExit = !!demo || byLeaf.size > 0
   const byApp = new Map<
     string,
-    { name: string; paths: Set<string>; leaves: Set<string>; bytes: number }
+    { name: string; paths: Set<string>; fixed: Set<Line>; bytes: number }
   >()
   for (const conn of connections) {
     if (conn.metadata.type === 'Inner') continue
-    const name = (conn.metadata.process || conn.metadata.processPath || '')
+    const port = connectionPort(conn.metadata)
+    const name = (
+      conn.metadata.process ||
+      conn.metadata.processPath ||
+      (port ? '独立端口 ' + port : '')
+    )
       .split(/[\\/]/)
       .pop()
     if (!name) continue
@@ -160,38 +176,51 @@ export function ProcessRows({
     const group = byApp.get(key) ?? {
       name,
       paths: new Set<string>(),
-      leaves: new Set<string>(),
+      fixed: new Set<Line>(),
       bytes: 0,
     }
     const path = classifyConnectionChains(conn.chains)
-    group.leaves.add(path.lane === 'residential' ? conn.chains[0] : '')
-    group.paths.add(
-      demo
-        ? conn.chains[0]
-        : !conn.chains.length
-          ? '未知路径'
-          : path.lane === 'direct'
-            ? '本地直连'
-            : path.lane === 'reject'
-              ? '已拦截'
-              : (byLeaf.get(conn.chains[0])?.name ?? path.groupLabel),
-    )
+    const line = residentialLine(conn, byLeaf)
+    if (line) group.fixed.add(line)
+    else
+      group.paths.add(
+        demo
+          ? conn.chains[0]
+          : !conn.chains.length
+            ? '未知路径'
+            : path.lane === 'direct'
+              ? '本地直连'
+              : path.lane === 'reject'
+                ? '已拦截'
+                : conn.chains[0],
+      )
     group.bytes += conn.upload + conn.download
     byApp.set(key, group)
   }
-  const active = [...byApp.values()].sort((a, b) => b.bytes - a.bytes)
-  const list = active.map(({ name, paths, bytes, leaves }) => ({
-    line: leaves.size === 1 ? byLeaf.get([...leaves][0]) : undefined,
+  const active = [...byApp.values()].sort(
+    (a, b) =>
+      Number(!!b.fixed.size) - Number(!!a.fixed.size) || b.bytes - a.bytes,
+  )
+  const list = active.map(({ name, paths, bytes, fixed }) => ({
+    fixed: [...fixed],
     name,
-    path: [...paths].join('、'),
+    path: [...[...fixed].map((line) => line.name), ...paths].join('、'),
     usage: parseTraffic(bytes).join(' '),
+    idle: false,
   }))
-  if (!list.length)
-    for (const line of lines) {
-      for (const name of line.processNames) {
-        list.push({ name, path: line.name, usage: '已绑定', line: undefined })
-      }
+  for (const line of lines) {
+    for (const name of line.processNames) {
+      const appName = name.trim().replace(/^"|"$/g, '').split(/[\\/]/).pop()
+      if (!appName || byApp.has(appName.toLowerCase())) continue
+      list.push({
+        name: appName,
+        path: line.name,
+        usage: line.enabled ? '已绑定' : '已暂停',
+        fixed: [line],
+        idle: true,
+      })
     }
+  }
   return (
     <div className="flight-section">
       <div className="flight-title">
@@ -210,7 +239,7 @@ export function ProcessRows({
           应用调度
         </Button>
       </div>
-      {list.slice(0, 4).map(({ name, path, usage, line }) => (
+      {list.slice(0, 4).map(({ name, path, usage, fixed, idle }) => (
         <button
           key={name + '-' + path}
           className={showExit ? 'flight-app with-exit' : 'flight-app'}
@@ -224,10 +253,22 @@ export function ProcessRows({
               <span className="flight-address">
                 {demo.lines.find((l) => l.name === path)?.exitIp}
               </span>
-            ) : line ? (
-              <LineAddress line={line} />
+            ) : fixed.length ? (
+              <span className="flight-addresses">
+                {fixed.map((line) =>
+                  idle ? (
+                    <span className="flight-address" key={line.id}>
+                      配置 {endpointAddress(line.residential)}
+                    </span>
+                  ) : (
+                    <LineAddress key={line.id} line={line} />
+                  ),
+                )}
+              </span>
             ) : (
-              <span className="flight-address">—</span>
+              <span className="flight-address">
+                {path === '已拦截' ? '无出口' : '未命中专线'}
+              </span>
             ))}
           <small>{usage}</small>
           <ChevronRightRounded />
@@ -458,37 +499,44 @@ function FixedRouteHero({
       : undefined
   const node = auto ? (auto.node ?? '') : memberName(view, line.firstHopTarget)
   const ready = configured && (!auto || !!auto.available)
+  const steps = configuredPath(line)
+  if (node && line.useThreeHop) steps[1] = ['订阅节点', node]
   return (
-    <LabeledRoute route={line} node={node}>
-      {(from, to) => (
-        <RouteScene
-          from={from}
-          to={to}
-          ready={ready}
-          name={line.id === 'main' && to ? to.name + '住宅专线' : line.name}
-          status={
-            (configured ? (auto?.status ?? '专线配置已启用') : '专线未启用') +
-            (line.localPort ? ' · 端口 ' + line.localPort : '')
-          }
-          description={
-            data && ready && !error && line.localPort
-              ? '上次检测 ' +
-                data.exitIp +
-                ' · ' +
-                new Date(data.checkedAt).toLocaleTimeString()
-              : [from?.name || '起点待标注', to?.name || '出口待标注'].join(
-                  ' → ',
-                ) + ' · 地区示意'
-          }
-          controls={
-            <>
-              {controls}
-              <RouteLocationEditor route={line} />
-            </>
-          }
-        />
-      )}
-    </LabeledRoute>
+    <>
+      <LabeledRoute route={line} node={node}>
+        {(from, to) => (
+          <RouteScene
+            from={from}
+            to={to}
+            ready={ready}
+            name={line.id === 'main' && to ? to.name + '住宅专线' : line.name}
+            status={
+              (configured ? (auto?.status ?? '专线配置已启用') : '专线未启用') +
+              (line.localPort ? ' · 端口 ' + line.localPort : '')
+            }
+            description={
+              data && ready && !error && line.localPort
+                ? '上次检测 ' +
+                  data.exitIp +
+                  ' · ' +
+                  new Date(data.checkedAt).toLocaleTimeString()
+                : to && from
+                  ? from.name + ' → ' + to.name + ' · 地区示意'
+                  : '住宅代理 ' + endpointAddress(line.residential)
+            }
+            controls={
+              <>
+                {controls}
+                <RouteLocationEditor route={line} />
+              </>
+            }
+          />
+        )}
+      </LabeledRoute>
+      <div className="flight-chain" aria-label="当前专线配置">
+        <RouteTrack steps={steps} />
+      </div>
+    </>
   )
 }
 export function NetworkOverview({

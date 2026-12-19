@@ -56,6 +56,7 @@ const notifySummaryListeners = () => {
 const sameMetadata = (left: ConnectionMetadata, right: ConnectionMetadata) =>
   metadataValue(left.network) === metadataValue(right.network) &&
   metadataValue(left.type) === metadataValue(right.type) &&
+  metadataValue(left.inboundName) === metadataValue(right.inboundName) &&
   metadataValue(left.host) === metadataValue(right.host) &&
   metadataValue(left.sourceIP) === metadataValue(right.sourceIP) &&
   metadataValue(left.sourcePort) === metadataValue(right.sourcePort) &&
@@ -76,6 +77,7 @@ const normalizeMetadata = (
   return {
     network: metadata.network || '',
     type: metadata.type || '',
+    inboundName: metadata.inboundName || '',
     host: metadata.host || '',
     sourceIP: metadata.sourceIP || '',
     sourcePort: metadata.sourcePort || '',

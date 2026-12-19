@@ -159,6 +159,36 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .dispatch-exits {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+    max-height: 116px;
+    overflow-y: auto;
+
+    button {
+      border: 1px solid var(--divider-color);
+      padding: 5px 8px;
+      font: inherit;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      text-align: start;
+      color: var(--ink);
+      background: var(--panel);
+      border-radius: 6px;
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+
+    button:hover, button[aria-pressed='true'] {
+      border-color: var(--dispatch-tone);
+      color: var(--dispatch-tone);
+      background: var(--dispatch-wash);
+    }
+  }
+
   .dispatch-exit {
     font-size: 12px;
     color: var(--subtle);

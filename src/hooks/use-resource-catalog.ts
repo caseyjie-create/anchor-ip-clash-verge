@@ -8,7 +8,8 @@ import {
 } from '@/services/cmds'
 
 const SEEN_CAMPAIGN_KEY = 'anchor_ip_seen_campaign_id'
-const REFRESH_INTERVAL_MS = 15 * 60 * 1000
+const LIVE_REFRESH_MS = 15_000
+const EXPIRY_CHECK_MS = 15 * 60 * 1000
 
 const readSeenCampaignId = (): string | null => {
   try {
@@ -25,7 +26,7 @@ export const inSetupOrder = (categories: ResourceCategory[]) => {
     order.includes(id) ? order.indexOf(id) : order.length
   return [...categories].sort((a, b) => rank(a.id) - rank(b.id))
 }
-export const useResourceCatalog = () => {
+export const useResourceCatalog = ({ live = false } = {}) => {
   const { data: seenCampaignId, mutate: setSeenCampaignId } = useSWR(
     SEEN_CAMPAIGN_KEY,
     readSeenCampaignId,
@@ -35,15 +36,15 @@ export const useResourceCatalog = () => {
   const { data, isLoading, isValidating, mutate } =
     useSWR<ResourceCatalogResponse>(
       ['getResourceCatalog'],
-      () => getResourceCatalog(false),
+      () => getResourceCatalog(live),
       {
-        revalidateOnFocus: false,
-        refreshInterval: REFRESH_INTERVAL_MS,
+        revalidateOnFocus: live,
+        refreshInterval: live ? LIVE_REFRESH_MS : EXPIRY_CHECK_MS,
       },
     )
 
   const refresh = useCallback(async () => {
-    const fresh = await getResourceCatalog(true)
+    const fresh = getResourceCatalog(true)
     await mutate(fresh, false)
     return fresh
   }, [mutate])

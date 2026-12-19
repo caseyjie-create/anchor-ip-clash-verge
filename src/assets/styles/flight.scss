@@ -8,6 +8,34 @@
     min-height: 74px;
   }
 
+  .flight-chain {
+    user-select: text;
+
+    .route-track {
+      padding-bottom: 6px;
+      flex-wrap: nowrap;
+    }
+
+    .station strong {
+      font-size: 13px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .flight-app .flight-addresses {
+    display: grid;
+    gap: 3px;
+    padding-block: 6px;
+    text-align: left;
+  }
+
+  .flight-app .flight-addresses .flight-address {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
+
   .base-container > section {
     padding: 0 0 14px;
   }

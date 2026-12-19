@@ -13,7 +13,7 @@ import useSWR from 'swr'
 import { getFixedIpConfig } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 
-import { sampleExit, useExitSample } from './line-status'
+import { sampleExit, useExitSample, useSampleKey } from './line-status'
 type Line = { port?: number; profileId?: string }
 const monitorKey = (profileId?: string, port?: number) =>
   'anchor_ip_monitor_' + JSON.stringify([profileId ?? null, port ?? null])
@@ -27,26 +27,37 @@ const useMonitor = (profileId?: string, port?: number) => {
 
 const ExitMonitor = ({ port, profileId, name }: Line & { name: string }) => {
   const { data: enabled } = useMonitor(profileId, port)
-  return enabled ? (
-    <ActiveMonitor port={port} profileId={profileId} name={name} />
+  const sampleKey = useSampleKey({ port, profileId })
+  return enabled && sampleKey ? (
+    <ActiveMonitor
+      key={sampleKey[3]}
+      port={port}
+      sampleKey={sampleKey}
+      name={name}
+    />
   ) : null
 }
 
-const ActiveMonitor = ({ port, profileId, name }: Line & { name: string }) => {
+const ActiveMonitor = ({
+  port,
+  sampleKey,
+  name,
+}: Line & {
+  name: string
+  sampleKey: NonNullable<ReturnType<typeof useSampleKey>>
+}) => {
   const previousRef = useRef<string | null>(null)
   const [change, setChange] = useState<string>()
-  const { data, error } = useSWR(
-    ['fixedIpExit', profileId, port],
-    () => sampleExit(port),
-    {
-      refreshInterval: 300000,
-      refreshWhenHidden: true,
-      errorRetryInterval: 300000,
-      errorRetryCount: Infinity,
-      revalidateOnReconnect: true,
-      revalidateOnFocus: true,
-    },
-  )
+  const { data: result } = useSWR(sampleKey, () => sampleExit(port), {
+    refreshInterval: 300000,
+    refreshWhenHidden: true,
+    errorRetryInterval: 300000,
+    errorRetryCount: Infinity,
+    revalidateOnReconnect: true,
+    revalidateOnFocus: true,
+  })
+  const error = result && 'error' in result ? result.error : undefined
+  const data = result && 'exitIp' in result ? result : undefined
   useEffect(() => {
     if (error) {
       return
