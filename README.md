@@ -4,13 +4,24 @@
 
 # AnchorIP 锚点专线 · 固定IP 与应用分流（基于 Clash Verge Rev）
 
-**一台电脑，多个固定 IP。** 给 Claude Code、ChatGPT、OpenAI Codex 等 AI 工具指定固定出口，浏览和下载继续沿用原来的代理规则。也可以让不同应用同时使用不同的住宅 IP。
+**一台 Windows 电脑，多个固定 IP。** 让 Claude Code 走美国专线，浏览器沿用原来的规则。做跨境电商或海外社媒时，也可以把店铺后台和内容发布工具分配到不同的住宅出口。
 
 AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。可以用自备的跳板 VPS 和静态住宅代理配置 SOCKS5 链式代理，按需在跳板前增加订阅节点。
 
 **[下载 Windows x64](https://anchor-ip.cc/download/)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/guide/)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
 
 Open-source Windows client for per-app fixed IP routing. Connect your VPS to a residential proxy for Claude Code, ChatGPT or Codex, optionally add an entry node by region and verify the exit IP.
+
+## 已经在用 Clash Verge？从你的场景开始
+
+| 想解决的问题 | 配置方法 |
+| --- | --- |
+| 订阅节点没换，网站看到的 IP 却变了 | [用一个网站测试固定出口](https://anchor-ip.cc/clash-verge-fixed-ip/) |
+| 店铺用 Chrome，社媒用 Edge，希望各走一个 IP | [给不同软件分配不同 IP](https://anchor-ip.cc/clash-verge-per-app-proxy/) |
+| 有静态住宅 IP，想通过现有节点连接 | [配置 SOCKS5 链式代理与跳板](https://anchor-ip.cc/clash-verge-residential-proxy/) |
+| 只想让 Claude Code 走美国 IP，网页保持原线路 | [给一个 PowerShell 窗口指定独立端口](https://anchor-ip.cc/clash-verge-claude-code-us-ip/) |
+
+每篇都有原版手动配置和 AnchorIP 操作。已有线路可以直接使用。需要购买服务时，先看[静态住宅 IP 怎么选](https://anchor-ip.cc/residential-ip/)。[服务商目录](https://anchor-ip.cc/providers/?category=residential)含推广链接，项目可能获得返佣。
 
 ![AnchorIP 多 IP 演示首页，东京入口连接洛杉矶住宅专线，四个应用各用一个出口](docs/fixed-ip-overview.png)
 
@@ -20,7 +31,11 @@ Open-source Windows client for per-app fixed IP routing. Connect your VPS to a r
 
 ![应用调度显示 Claude.exe 的本机端口、东京入口、跳板 VPS 和洛杉矶固定 IP](docs/per-app-routing.png)
 
-两张图均来自客户端内置的「多 IP 演示」。四条线路、流量和 IP 都是模拟数据。实际使用时，出口检测是一次独立请求的采样，不能证明每条历史连接的出口。
+**V1.0.1 可以按出站查看同一软件的不同连接。** 下图的 Chrome 有 93 条活动连接，其中 90 条走日本节点，另外三条分别走主专线、欧洲专线和直连。选择访问目标后，可以看到这条连接实际命中的出站，以及对应专线的跳板和住宅代理。
+
+![应用调度按出口分组，选中的 Chrome 连接通过日本节点、跳板 VPS 和住宅代理](docs/app-routes-v101.png)
+
+以上均为模拟数据。图中的代理服务器地址可能与网站看到的公网 IP 不同。点击「检测专线出口」可核对该独立端口本次请求的公网 IP。历史连接仍以当时记录的出站为准。
 
 ## 只让 Claude、ChatGPT 或 Codex 走固定 IP，其他应用保持原线路
 
