@@ -2,7 +2,7 @@
   <img src="./docs/logo-banner.png" alt="AnchorIP" width="390">
 </p>
 
-# AnchorIP 锚点专线 · 固定IP 客户端与应用分流
+# AnchorIP 锚点专线 · 固定IP 与应用分流（基于 Clash Verge Rev）
 
 **一台电脑，多个固定 IP。** 给 Claude Code、ChatGPT、OpenAI Codex 等 AI 工具指定固定出口，浏览和下载继续沿用原来的代理规则。也可以让不同应用同时使用不同的住宅 IP。
 
