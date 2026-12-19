@@ -408,7 +408,7 @@ mod tests {
         provider.tags.clear();
         let (mut merged, _) = sanitize_catalog_for_time(old, Utc::now());
         let providers = &mut merged.categories[0].providers;
-        assert_eq!(providers.len(), 8);
+        assert_eq!(providers.len(), embedded_catalog().categories[0].providers.len());
         assert_eq!(providers[0].url, "https://example.org/promo");
         assert!(!providers[0].tags.is_empty());
         providers.truncate(1);

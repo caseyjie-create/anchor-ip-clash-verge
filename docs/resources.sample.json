@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-19.1",
+  "version": "2026-12-19.2",
   "disclosure": "部分链接为推广链接。价格为套餐示例，购买前请核对地区、续费价格和支付方式。",
   "campaign": {
     "id": "year-end-2026",
@@ -37,7 +37,7 @@
             "信用卡"
           ],
           "ctaText": "查看 MarsProxies",
-          "url": "https://marsproxies.com/pricing/isp-proxies/"
+          "url": "https://marsproxies.com/r/159984"
         },
         {
           "id": "cliproxy",
@@ -82,7 +82,7 @@
             "信用卡"
           ],
           "ctaText": "查看 IPRoyal",
-          "url": "https://iproyal.com/pricing/static-residential-proxies/"
+          "url": "https://iproyal.cn/?r=1910215"
         },
         {
           "id": "ipfoxy",
@@ -106,71 +106,7 @@
             "信用卡"
           ],
           "ctaText": "查看 IPFoxy",
-          "url": "https://www.ipfoxy.com/pricing/residential/"
-        },
-        {
-          "id": "kookeey",
-          "name": "Kookeey 可壳",
-          "positionTag": "中文操作",
-          "tagStyle": "primary",
-          "price": "按地区和租期计费",
-          "summary": "中文页面可选国家、协议和购买时长，需具备境外网络环境。",
-          "highlights": [
-            "静态 ISP 套餐按 IP 包月",
-            "可按需开启 UDP"
-          ],
-          "tags": [
-            "国内友好"
-          ],
-          "payments": [
-            "支付宝",
-            "微信支付"
-          ],
-          "ctaText": "查看 Kookeey",
-          "url": "https://www.kookeey.com/pricing/isp-proxies"
-        },
-        {
-          "id": "decodo",
-          "name": "Decodo",
-          "positionTag": "独享 ISP 套餐",
-          "tagStyle": "primary",
-          "price": "$9.99 / 3 IP · 月",
-          "summary": "独享套餐从三个 IP 起，管理面板可查看用量。",
-          "highlights": [
-            "原名 Smartproxy",
-            "价格未含增值税，支付宝仅限亚洲地区"
-          ],
-          "tags": [
-            "稳定"
-          ],
-          "payments": [
-            "支付宝",
-            "PayPal",
-            "信用卡"
-          ],
-          "ctaText": "查看 Decodo",
-          "url": "https://decodo.com/proxies/isp-proxies/pricing"
-        },
-        {
-          "id": "proxy-seller",
-          "name": "Proxy-Seller",
-          "positionTag": "按地区选购",
-          "tagStyle": "success",
-          "price": "$0.98 / IP 起",
-          "summary": "可按地区、数量和租期选择 ISP 地址，单价按套餐变化。",
-          "highlights": [
-            "购买时选择 ISP 类型",
-            "下单前核对续费与认证方式"
-          ],
-          "tags": [
-            "便宜"
-          ],
-          "payments": [
-            "信用卡",
-            "USDT"
-          ],
-          "ctaText": "查看 Proxy-Seller",
-          "url": "https://proxy-seller.com/isp/"
+          "url": "https://www.ipfoxy.com/invite/rqnbM8"
         },
         {
           "id": "webshare",
@@ -192,7 +128,7 @@
             "Google Pay"
           ],
           "ctaText": "查看 Webshare",
-          "url": "https://www.webshare.io/static-residential-proxy"
+          "url": "https://www.webshare.io/?referral_code=7dfne5i2b0gk"
         }
       ]
     },
@@ -226,29 +162,6 @@
           "url": "https://my.racknerd.com/aff.php?aff=19430"
         },
         {
-          "id": "cloudcone",
-          "name": "CloudCone",
-          "positionTag": "年付 SSD VPS",
-          "tagStyle": "success",
-          "price": "$28 / 年起",
-          "summary": "入门套餐带一个 IPv4，适合需要固定白名单地址的专线。",
-          "highlights": [
-            "2 核 CPU，1 GB 内存",
-            "每月 4 TB 流量"
-          ],
-          "tags": [
-            "便宜",
-            "国内友好"
-          ],
-          "payments": [
-            "支付宝",
-            "PayPal",
-            "信用卡"
-          ],
-          "ctaText": "查看 CloudCone",
-          "url": "https://cloudcone.com/vps/"
-        },
-        {
           "id": "bandwagonhost",
           "name": "搬瓦工 BandwagonHost",
           "positionTag": "多机房 KVM",
@@ -270,50 +183,6 @@
           "url": "https://bandwagonhost.com/aff.php?aff=85555"
         },
         {
-          "id": "dmit",
-          "name": "DMIT",
-          "positionTag": "多种网络方案",
-          "tagStyle": "primary",
-          "price": "$11.90 / 月 · TINY",
-          "summary": "可按机房和网络类型挑选，Premium 提供面向亚太的优化线路。",
-          "highlights": [
-            "可比较 Premium、Eyeball 和 Tier 1",
-            "不同机房的流量与带宽额度有差异"
-          ],
-          "tags": [
-            "稳定",
-            "国内友好"
-          ],
-          "payments": [
-            "支付宝"
-          ],
-          "ctaText": "查看 DMIT",
-          "url": "https://www.dmit.io/pages/pricing"
-        },
-        {
-          "id": "hostdare",
-          "name": "HostDare",
-          "positionTag": "CN2 GIA 线路",
-          "tagStyle": "primary",
-          "price": "$65.99 / 年 · CAMD1",
-          "summary": "提供中国方向优化的 KVM 跳板，适合有指定线路需求的用户。",
-          "highlights": [
-            "CAMD1 含 1 GB 内存与 25 GB SSD",
-            "每月 500 GB 流量"
-          ],
-          "tags": [
-            "国内友好"
-          ],
-          "payments": [
-            "支付宝",
-            "银联",
-            "PayPal",
-            "信用卡"
-          ],
-          "ctaText": "查看 HostDare",
-          "url": "https://www.hostdare.com/camdvps.html"
-        },
-        {
           "id": "evoxt",
           "name": "Evoxt",
           "positionTag": "轻量月付",
@@ -333,7 +202,7 @@
             "PayPal"
           ],
           "ctaText": "查看 Evoxt",
-          "url": "https://evoxt.com/pricing/"
+          "url": "https://console.evoxt.com/aff.php?aff=6003"
         },
         {
           "id": "lisahost",
@@ -350,28 +219,7 @@
             "国内友好"
           ],
           "ctaText": "查看丽萨主机",
-          "url": "https://lisahost.com/cart.php?gid=12"
-        },
-        {
-          "id": "yinnet",
-          "name": "荫云 YinNet",
-          "positionTag": "双 ISP 月付",
-          "tagStyle": "success",
-          "price": "$6 / 月起",
-          "summary": "美国双 ISP 套餐可选 Linux，入门方案配一个 IPv4。",
-          "highlights": [
-            "1 GB 内存，10 GB 硬盘",
-            "100 Mbps 带宽，1000 GB 流量"
-          ],
-          "tags": [
-            "便宜",
-            "国内友好"
-          ],
-          "payments": [
-            "USDT"
-          ],
-          "ctaText": "查看荫云",
-          "url": "https://www.yin-net.com/index.php?rp=/store/isp-vps"
+          "url": "https://lisahost.com/aff.php?aff=18543"
         }
       ]
     },

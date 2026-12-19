@@ -87,7 +87,7 @@ cargo test --locked -p clash-verge-config-render --lib
 
 客户端可从 `api.anchor-ip.cc` 获取[服务商目录](docs/resources.sample.json)、[规则预设](docs/presets.sample.json)和公告。可在设置中关闭匿名统计。运行前设置环境变量 `ANCHOR_IP_API_BASE=none` 可停用运营后台连接，应用更新检查另有独立开关。
 
-部分[服务商推荐](https://anchor-ip.cc/#providers)包含推广链接，项目可能获得返佣。你可以选择其他服务商。价格、支付方式和服务条款以供应商页面为准。
+可按需要查看[静态住宅 IP](https://anchor-ip.cc/providers/?category=residential)、[跳板 VPS](https://anchor-ip.cc/providers/?category=vps) 和[订阅服务商](https://anchor-ip.cc/providers/?category=airport)。部分链接为推广链接，项目可能获得返佣。你可以选择其他服务商。价格、支付方式和服务条款以供应商页面为准。
 
 提交 [Issue](https://github.com/caseyjie-create/anchor-ip/issues) 前请移除订阅地址、代理凭据、SSH 密钥和个人 IP，不要上传完整配置或未脱敏日志。
 
