@@ -1,9 +1,10 @@
 import { Box } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 
-import { Switch, TooltipIcon, switchChangeValue } from '@/components/base'
+import { Switch, switchChangeValue } from '@/components/base'
 import ProxyControlSwitches from '@/components/shared/proxy-control-switches'
 import { useVerge } from '@/hooks/use-verge'
+import getSystem from '@/utils/get-system'
 
 import { GuardState } from './mods/guard-state'
 import { SettingList, SettingItem } from './mods/setting-comp'
@@ -42,25 +43,19 @@ const SettingSystem = ({ onError }: Props) => {
       <SettingItem
         data-setting-target="settings.sections.system.fields.autoLaunch"
         label={t('settings.sections.system.fields.autoLaunch')}
+        secondary={
+          getSystem() === 'windows'
+            ? t('settings.sections.system.tooltips.autoLaunch')
+            : undefined
+        }
       >
         <GuardState
           value={enable_auto_launch ?? false}
           valueProps="checked"
           onCatch={onError}
           onFormat={switchChangeValue}
-          onChange={(e) => {
-            onChangeData({ enable_auto_launch: e })
-          }}
-          onGuard={async (e) => {
-            try {
-              await patchVerge({ enable_auto_launch: e })
-              return Promise.resolve()
-            } catch (error) {
-              // 如果出错，恢复原始状态
-              onChangeData({ enable_auto_launch: !e })
-              return Promise.reject(error)
-            }
-          }}
+          onChange={(e) => onChangeData({ enable_auto_launch: e })}
+          onGuard={(e) => patchVerge({ enable_auto_launch: e })}
         >
           <Switch edge="end" />
         </GuardState>
@@ -69,12 +64,7 @@ const SettingSystem = ({ onError }: Props) => {
       <SettingItem
         data-setting-target="settings.sections.system.fields.silentStart"
         label={t('settings.sections.system.fields.silentStart')}
-        extra={
-          <TooltipIcon
-            title={t('settings.sections.system.tooltips.silentStart')}
-            sx={{ opacity: '0.7' }}
-          />
-        }
+        secondary={t('settings.sections.system.tooltips.silentStart')}
       >
         <GuardState
           value={enable_silent_start ?? false}

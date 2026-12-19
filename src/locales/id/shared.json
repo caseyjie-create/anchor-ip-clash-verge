@@ -67,6 +67,8 @@
     "invalidRegex": "Invalid regular expression"
   },
   "window": {
+    "hideToTray": "Sembunyikan ke baki sistem dan tetap berjalan",
+    "restore": "Pulihkan jendela",
     "maximize": "Maksimalkan",
     "minimize": "Minimalkan"
   },

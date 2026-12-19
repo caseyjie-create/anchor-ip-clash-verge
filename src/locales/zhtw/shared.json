@@ -67,6 +67,8 @@
     "invalidRegex": "無效的正規表示式"
   },
   "window": {
+    "hideToTray": "關閉視窗，AnchorIP 繼續在系統匣執行",
+    "restore": "還原視窗",
     "maximize": "最大化",
     "minimize": "最小化"
   },

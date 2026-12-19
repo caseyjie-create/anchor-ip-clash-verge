@@ -67,6 +67,8 @@
     "invalidRegex": "Expressão regular inválida"
   },
   "window": {
+    "hideToTray": "Ocultar na bandeja e continuar em execução",
+    "restore": "Restaurar janela",
     "maximize": "Maximizar",
     "minimize": "Minimizar"
   },

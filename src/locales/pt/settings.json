@@ -16,6 +16,7 @@
         "systemProxy": "Proxy do Sistema"
       },
       "tooltips": {
+        "autoLaunch": "Iniciar o AnchorIP ao entrar no Windows. O proxy do sistema e o TUN são configurados separadamente.",
         "silentStart": "Inicia o programa em segundo plano sem exibir o painel"
       },
       "fields": {

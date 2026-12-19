@@ -19,30 +19,35 @@ export const ServiceMigrationDialog = () => {
   const { t } = useTranslation()
   const [loading, setLoading] = useState(false)
   const [stateRefreshFailed, setStateRefreshFailed] = useState(false)
-  const [workflowIncomplete, setWorkflowIncomplete] = useState(false)
-  const [dismissed, setDismissed] = useState(false)
+  const [restartPending, setRestartPending] = useState(false)
+  const [dismissed, setDismissed] = useState<string>()
   const { readRunState } = useAppReads()
   const runState = useRunState()
   // Whether the service needs a decision is derived once, in Rust, and travels with the
   // snapshot; a failed refresh is treated as needing one, since we cannot tell otherwise.
   const needsDecision =
     stateRefreshFailed || Boolean(runState?.serviceNeedsAttention)
-  // Treat refresh failures as unreachable; an absent Service still needs install after a failed Sidecar attempt.
   const remedy: 'install' | 'repair' | 'reinstall' =
     runState?.pendingAction === 'install'
       ? 'install'
-      : stateRefreshFailed || runState?.service === 'unavailable'
+      : runState?.service === 'unavailable'
         ? 'repair'
         : runState?.service === 'notInstalled'
           ? 'install'
           : 'reinstall'
-  const open = !dismissed && (loading || workflowIncomplete || needsDecision)
+  const issue = [
+    runState?.service,
+    runState?.pendingAction,
+    runState?.mode,
+  ].join('/')
+  const open =
+    dismissed !== issue && (loading || restartPending || needsDecision)
+  const retryRestart =
+    restartPending && !needsDecision && runState?.service === 'ready'
   const checking =
     loading ||
-    !runState ||
-    runState.opInFlight ||
-    runState.service === 'unknown'
-  const showCheckingMessage = checking || !needsDecision
+    (!stateRefreshFailed &&
+      (!runState || runState.opInFlight || runState.service === 'unknown'))
   const canContinue = Boolean(
     runState &&
       !stateRefreshFailed &&
@@ -50,27 +55,49 @@ export const ServiceMigrationDialog = () => {
         ? runState.mode === 'NotRunning' || runState.mode === 'Sidecar'
         : !runState.pendingAction &&
           !runState.sidecarAllowed &&
-          runState.mode === 'NotRunning' &&
-          (runState.service === 'notInstalled' ||
-            runState.service === 'versionMismatch' ||
-            runState.service === 'unavailable')),
+          ((runState.mode === 'Sidecar' &&
+            runState.service === 'unavailable') ||
+            (runState.mode === 'NotRunning' &&
+              (runState.service === 'notInstalled' ||
+                runState.service === 'versionMismatch' ||
+                runState.service === 'unavailable')))),
   )
+
+  const close = () => {
+    if (!loading) {
+      setRestartPending(false)
+      setStateRefreshFailed(false)
+      setDismissed(issue)
+    }
+  }
 
   // One store entry to refresh, so there is nothing left to keep coherent by hand.
   const refreshRunState = async () => {
     try {
-      const data = await readRunState()
+      await readRunState()
       setStateRefreshFailed(false)
-      return data
+      return true
     } catch (error) {
       setStateRefreshFailed(true)
-      throw error
+      showNotice.error(
+        'layout.components.serviceMigration.errors.stateRefreshFailed',
+        error,
+      )
+      return false
     }
   }
 
   const handleServiceAction = async () => {
     setLoading(true)
-    setWorkflowIncomplete(true)
+    if (stateRefreshFailed) {
+      await refreshRunState()
+      setLoading(false)
+      return
+    }
+    if (retryRestart) {
+      await restartAfterInstall()
+      return
+    }
     let outcome: ServiceInstallOutcome | undefined
     try {
       if (remedy === 'install') {
@@ -99,22 +126,13 @@ export const ServiceMigrationDialog = () => {
       )
     }
 
-    let initialRefreshSucceeded = false
-    try {
-      await refreshRunState()
-      initialRefreshSucceeded = true
-    } catch (error) {
-      showNotice.error(
-        'layout.components.serviceMigration.errors.stateRefreshFailed',
-        error,
-      )
-    }
+    setRestartPending(outcome?.status === 'installed')
+    const initialRefreshSucceeded = await refreshRunState()
     if (!outcome || !initialRefreshSucceeded) {
       setLoading(false)
       return
     }
     if (outcome.status === 'sidecar') {
-      setWorkflowIncomplete(false)
       setLoading(false)
       showNotice.warning(
         'settings.feedback.notifications.clashService.permissionFallback',
@@ -124,6 +142,10 @@ export const ServiceMigrationDialog = () => {
       return
     }
 
+    await restartAfterInstall()
+  }
+
+  const restartAfterInstall = async () => {
     let restartSucceeded = false
     try {
       const result = await mutate(() => restartCore(), {
@@ -138,18 +160,9 @@ export const ServiceMigrationDialog = () => {
       )
     }
 
-    let finalRefreshSucceeded = false
-    try {
-      await refreshRunState()
-      finalRefreshSucceeded = true
-    } catch (error) {
-      showNotice.error(
-        'layout.components.serviceMigration.errors.stateRefreshFailed',
-        error,
-      )
-    }
+    setRestartPending(!restartSucceeded)
+    const finalRefreshSucceeded = await refreshRunState()
     if (restartSucceeded && finalRefreshSucceeded) {
-      setWorkflowIncomplete(false)
       showNotice.success('layout.components.serviceMigration.success')
     }
     setLoading(false)
@@ -157,37 +170,19 @@ export const ServiceMigrationDialog = () => {
 
   const handleContinue = async () => {
     setLoading(true)
-    setWorkflowIncomplete(true)
-    let startupError: unknown
+    setRestartPending(false)
     try {
       await mutate(() => continueWithSidecar(), {
         id: 'continue-with-sidecar',
         errorNotice: false,
       })
     } catch (error) {
-      startupError = error
-    }
-
-    let installRefreshSucceeded = false
-    try {
-      await refreshRunState()
-      installRefreshSucceeded = true
-    } catch (error) {
       showNotice.error(
-        'layout.components.serviceMigration.errors.stateRefreshFailed',
+        'layout.components.serviceMigration.errors.sidecarFailed',
         error,
       )
     }
-    if (startupError) {
-      showNotice.error(
-        'layout.components.serviceMigration.errors.sidecarFailed',
-        startupError,
-      )
-      setWorkflowIncomplete(false)
-      setDismissed(true)
-    } else if (installRefreshSucceeded) {
-      setWorkflowIncomplete(false)
-    }
+    await refreshRunState()
     setLoading(false)
   }
 
@@ -196,11 +191,15 @@ export const ServiceMigrationDialog = () => {
       open={open}
       title={t('layout.components.serviceMigration.title')}
       okBtn={t(
-        remedy === 'install'
-          ? 'settings.sections.proxyControl.actions.installService'
-          : remedy === 'repair'
-            ? 'layout.components.serviceMigration.repair'
-            : 'layout.components.serviceMigration.reinstall',
+        stateRefreshFailed
+          ? 'shared.actions.refresh'
+          : retryRestart
+            ? 'shared.actions.retry'
+            : remedy === 'install'
+              ? 'settings.sections.proxyControl.actions.installService'
+              : remedy === 'repair'
+                ? 'layout.components.serviceMigration.repair'
+                : 'layout.components.serviceMigration.reinstall',
       )}
       cancelBtn={t('layout.components.serviceMigration.continueSidecar')}
       disableOk={checking}
@@ -208,20 +207,23 @@ export const ServiceMigrationDialog = () => {
       loading={loading}
       onOk={() => void handleServiceAction()}
       onCancel={() => void handleContinue()}
-      onClose={() => {
-        if (!loading) {
-          setWorkflowIncomplete(false)
-          setDismissed(true)
-        }
-      }}
+      onClose={close}
     >
-      <Alert severity="warning">
+      <Alert
+        severity="warning"
+        onClose={loading ? undefined : close}
+        closeText={t('shared.actions.close')}
+      >
         {t(
-          showCheckingMessage
+          checking
             ? 'layout.components.serviceMigration.checkingMessage'
-            : remedy === 'reinstall'
-              ? 'layout.components.serviceMigration.message'
-              : 'layout.components.serviceMigration.unavailableMessage',
+            : stateRefreshFailed
+              ? 'layout.components.serviceMigration.errors.stateRefreshFailed'
+              : retryRestart
+                ? 'layout.components.serviceMigration.errors.restartFailed'
+                : remedy === 'reinstall'
+                  ? 'layout.components.serviceMigration.message'
+                  : 'layout.components.serviceMigration.unavailableMessage',
         )}
       </Alert>
     </BaseDialog>

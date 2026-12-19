@@ -16,6 +16,7 @@
         "systemProxy": "وكيل النظام"
       },
       "tooltips": {
+        "autoLaunch": "تشغيل AnchorIP عند تسجيل الدخول إلى Windows. يمكن إعداد وكيل النظام وTUN بشكل منفصل.",
         "silentStart": "بدء البرنامج في الخلفية دون عرض الواجهة"
       },
       "fields": {

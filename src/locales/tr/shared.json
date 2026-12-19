@@ -67,6 +67,8 @@
     "invalidRegex": "Geçersiz düzenli ifade"
   },
   "window": {
+    "hideToTray": "Sistem tepsisine gizle ve çalışmaya devam et",
+    "restore": "Pencereyi geri yükle",
     "maximize": "Büyüt",
     "minimize": "Küçült"
   },

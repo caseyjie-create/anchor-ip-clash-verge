@@ -67,6 +67,8 @@
     "invalidRegex": "Invalid regular expression"
   },
   "window": {
+    "hideToTray": "Тәрәзәне яшереп, эшне системада дәвам итү",
+    "restore": "Тәрәзәне кире кайтару",
     "maximize": "Зурайту",
     "minimize": "Кечерәйтү"
   },

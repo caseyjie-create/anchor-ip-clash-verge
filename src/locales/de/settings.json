@@ -16,6 +16,7 @@
         "systemProxy": "Systemproxy"
       },
       "tooltips": {
+        "autoLaunch": "AnchorIP bei der Windows-Anmeldung starten. Systemproxy und TUN werden separat eingerichtet.",
         "silentStart": "Die Anwendung wird im Hintergrund gestartet, ohne dass das Programmfenster angezeigt wird."
       },
       "fields": {

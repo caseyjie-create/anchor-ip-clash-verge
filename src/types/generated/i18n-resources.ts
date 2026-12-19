@@ -1443,6 +1443,7 @@ export interface TranslationResources {
             tunMode: string
           }
           tooltips: {
+            autoLaunch: string
             silentStart: string
           }
         }
@@ -1593,8 +1594,10 @@ export interface TranslationResources {
         invalidRegex: string
       }
       window: {
+        hideToTray: string
         maximize: string
         minimize: string
+        restore: string
       }
     }
     tests: {

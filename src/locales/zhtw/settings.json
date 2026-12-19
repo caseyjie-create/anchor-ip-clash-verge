@@ -16,6 +16,7 @@
         "systemProxy": "系統代理"
       },
       "tooltips": {
+        "autoLaunch": "登入 Windows 後自動啟動 AnchorIP。系統代理與 TUN 模式可分別設定。",
         "silentStart": "程序啟動時以後台模式執行，不顯示程序面板"
       },
       "fields": {

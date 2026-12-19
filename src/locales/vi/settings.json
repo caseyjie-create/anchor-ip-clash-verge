@@ -16,6 +16,7 @@
         "systemProxy": "Proxy hệ thống"
       },
       "tooltips": {
+        "autoLaunch": "Khởi động AnchorIP khi đăng nhập Windows. Proxy hệ thống và TUN được thiết lập riêng.",
         "silentStart": "Khởi chạy chương trình ở chế độ nền, không hiển thị bảng điều khiển"
       },
       "fields": {

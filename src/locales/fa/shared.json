@@ -67,6 +67,8 @@
     "invalidRegex": "Invalid regular expression"
   },
   "window": {
+    "hideToTray": "پنهان کردن در سینی سیستم و ادامهٔ اجرا",
+    "restore": "بازگرداندن پنجره",
     "maximize": "بزرگ‌نمایی",
     "minimize": "کوچک‌نمایی"
   },

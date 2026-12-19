@@ -720,12 +720,34 @@ Section Uninstall
     DeleteRegKey HKCU "${UNINSTKEY}"
   !endif
 
-  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
-  ; This ensures the program does not launch automatically after uninstallation if it exists.
-  ; If it doesn't exist, it does nothing.
-  ; We do this when not updating (to preserve the registry value on updates)
+  ; Preserve login tasks during upgrades. Full removal only owns this user's exact executable.
   ${If} $UpdateMode <> 1
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    StrCpy $R7 "$INSTDIR\${MAINBINARYNAME}.exe"
+    ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AnchorIP Auto Launch"
+    ${If} $R8 == '$\"$R7$\"'
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "AnchorIP Auto Launch"
+    ${EndIf}
+    ReadRegStr $R8 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ${If} $R8 == '$\"$R7$\"'
+    ${OrIf} $R8 == $R7
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
+    ${EndIf}
+
+    ; Pass the path as data, never interpolate install paths into PowerShell.
+    System::Call 'kernel32::SetEnvironmentVariableW(w "ANCHORIP_UNINSTALL_EXE", w "$R7") i .r0'
+    ${If} $0 = 1
+      nsExec::ExecToStack /TIMEOUT=10000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "\
+        $$ErrorActionPreference='Stop'; $$s=New-Object -ComObject Schedule.Service; $$s.Connect(); $$f=$$s.GetFolder('\'); \
+        $$me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+        foreach($$n in 'AnchorIP','AnchorIP (Admin)'){ \
+          try { $$d=$$f.GetTask($$n).Definition; $$u=$$d.Principal.UserId; \
+            if($$u -notlike 'S-1-*'){ $$u=([Security.Principal.NTAccount]$$u).Translate([Security.Principal.SecurityIdentifier]).Value } \
+            if($$u -eq $$me -and $$d.Actions.Count -eq 1){ $$a=$$d.Actions.Item(1); \
+              if($$a.Type -eq 0 -and !$$a.Arguments -and $$a.Path -eq $$env:ANCHORIP_UNINSTALL_EXE){ $$f.DeleteTask($$n,0) } } \
+          } catch { continue } }"`
+      Pop $R8
+      Pop $R9
+    ${EndIf}
   ${EndIf}
 
   ; Delete app data if the checkbox is selected

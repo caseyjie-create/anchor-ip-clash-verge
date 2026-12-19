@@ -132,7 +132,14 @@ pub async fn auto_lightweight_boot() -> Result<()> {
     let is_silent_start = verge_config.data_arc().enable_silent_start.unwrap_or(false);
     if is_enable_auto && verge_config.latest_arc().enable_auto_light_weight_mode.unwrap_or(false) {
         enable_auto_light_weight_mode_at(generation).await;
+        #[cfg(target_os = "windows")]
+        if is_silent_start
+            && WindowManager::get_main_window_state() == crate::utils::window_manager::WindowState::Hidden
+        {
+            COUNTDOWN.arm(generation);
+        }
     }
+    #[cfg(not(target_os = "windows"))]
     if is_silent_start {
         entry_lightweight_mode().await;
     }

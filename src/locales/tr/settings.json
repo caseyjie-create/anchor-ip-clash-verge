@@ -16,6 +16,7 @@
         "systemProxy": "Sistem Vekil'i"
       },
       "tooltips": {
+        "autoLaunch": "Windows oturumu açıldığında AnchorIP başlar. Sistem vekil sunucusu ve TUN ayrı ayarlanır.",
         "silentStart": "Programı paneli görüntülemeden arka plan modunda başlatır"
       },
       "fields": {

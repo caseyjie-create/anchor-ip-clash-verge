@@ -67,6 +67,8 @@
     "invalidRegex": "Ungültiger regulärer Ausdruck"
   },
   "window": {
+    "hideToTray": "Im Infobereich weiter ausführen",
+    "restore": "Fenster wiederherstellen",
     "maximize": "Maximieren",
     "minimize": "Minimieren"
   },

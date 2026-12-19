@@ -16,6 +16,7 @@
         "systemProxy": "システムプロキシ"
       },
       "tooltips": {
+        "autoLaunch": "Windows へのサインイン時に AnchorIP を起動します。システムプロキシと TUN は別々に設定できます。",
         "silentStart": "アプリケーションを起動すると、バックグラウンドモードで実行され、アプリケーションパネルは表示されません。"
       },
       "fields": {

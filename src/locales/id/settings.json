@@ -16,6 +16,7 @@
         "systemProxy": "Proksi Sistem"
       },
       "tooltips": {
+        "autoLaunch": "Jalankan AnchorIP saat masuk ke Windows. Proksi sistem dan TUN diatur secara terpisah.",
         "silentStart": "Mulai program dalam mode latar belakang tanpa menampilkan panel"
       },
       "fields": {

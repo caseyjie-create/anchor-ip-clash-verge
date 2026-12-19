@@ -120,11 +120,28 @@ mod app_init {
     /// Setup window state management
     pub fn setup_window_state(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         logging!(debug, Type::Setup, "初始化窗口状态管理...");
-        let window_state_plugin = tauri_plugin_window_state::Builder::new()
+        let builder = tauri_plugin_window_state::Builder::new()
             .with_filename(files::WINDOW_STATE)
-            .with_state_flags(tauri_plugin_window_state::StateFlags::default())
-            .build();
-        app.handle().plugin(window_state_plugin)?;
+            .with_state_flags(tauri_plugin_window_state::StateFlags::default());
+        #[cfg(target_os = "windows")]
+        let silent = AsyncHandler::block_on(async {
+            config::Config::verge()
+                .await
+                .data_arc()
+                .enable_silent_start
+                .unwrap_or(false)
+        });
+        #[cfg(target_os = "windows")]
+        let builder = if silent {
+            builder.skip_initial_state("main")
+        } else {
+            builder
+        };
+        app.handle().plugin(builder.build())?;
+        #[cfg(target_os = "windows")]
+        if silent {
+            app.manage(resolve::window::DeferredWindowState::default());
+        }
         Ok(())
     }
 

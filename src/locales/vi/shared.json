@@ -67,6 +67,8 @@
     "invalidRegex": "Biểu thức chính quy không hợp lệ"
   },
   "window": {
+    "hideToTray": "Ẩn xuống khay hệ thống và tiếp tục chạy",
+    "restore": "Khôi phục cửa sổ",
     "maximize": "Phóng to",
     "minimize": "Thu nhỏ"
   },

@@ -46,11 +46,27 @@ beforeEach(() => {
 })
 
 it.each([
+  { service: 'notInstalled', mode: 'NotRunning' },
+  { service: 'ready', mode: 'Service' },
+  { service: 'versionMismatch', mode: 'Sidecar', sidecarAllowed: true },
+] satisfies Partial<RunState>[])(
+  'keeps startup unobstructed for %j',
+  (state) => {
+    vi.mocked(useState)
+      .mockReset()
+      .mockImplementation((value?: unknown) => [value, vi.fn()])
+    store.runState = { ...state, serviceNeedsAttention: false } as RunState
+    expect(ServiceMigrationDialog().props.open).toBe(false)
+  },
+)
+
+it.each([
   { service: 'ready', mode: 'NotRunning' },
   { service: 'unknown', mode: 'NotRunning' },
   { service: 'unavailable', mode: 'Service' },
   { service: 'unavailable', mode: 'NotRunning', opInFlight: true },
   { service: 'unavailable', mode: 'NotRunning', pendingAction: 'reinstall' },
+  { service: 'unavailable', mode: 'Sidecar', sidecarAllowed: true },
 ] satisfies Partial<RunState>[])(
   'does not offer Sidecar continuation from %j',
   (state) => {
@@ -58,6 +74,7 @@ it.each([
     const dialog = ServiceMigrationDialog()
     expect(dialog.props.open).toBe(true)
     expect(dialog.props.disableCancel).toBe(true)
+    expect(dialog.props.children.props.onClose).toBe(dialog.props.onClose)
   },
 )
 
@@ -98,6 +115,7 @@ it.each([
   { service: 'versionMismatch', mode: 'NotRunning' },
   { service: 'unavailable', mode: 'NotRunning' },
   { service: 'notInstalled', mode: 'Sidecar', pendingAction: 'install' },
+  { service: 'unavailable', mode: 'Sidecar' },
 ] satisfies Partial<RunState>[])(
   'offers Sidecar continuation from %j',
   (state) => {
@@ -105,3 +123,31 @@ it.each([
     expect(ServiceMigrationDialog().props.disableCancel).toBe(false)
   },
 )
+
+it('retries a failed core restart without reinstalling a healthy service', async () => {
+  store.runState = { service: 'ready', mode: 'NotRunning' } as RunState
+  vi.mocked(restartCore).mockResolvedValue(null)
+  vi.mocked(getRuntimeState).mockResolvedValue(store.runState)
+  const dialog = ServiceMigrationDialog()
+  expect(dialog.props.okBtn).toBe('shared.actions.retry')
+  dialog.props.onOk()
+  await vi.waitFor(() => expect(restartCore).toHaveBeenCalledOnce())
+  expect(installService).not.toHaveBeenCalled()
+})
+
+it('lets the user refresh an unknown service state without running a repair', async () => {
+  vi.mocked(useState)
+    .mockReset()
+    .mockReturnValueOnce([false, vi.fn()])
+    .mockReturnValueOnce([true, vi.fn()])
+    .mockReturnValueOnce([false, vi.fn()])
+    .mockReturnValueOnce([undefined, vi.fn()])
+  store.runState = { service: 'unknown', mode: 'NotRunning' } as RunState
+  vi.mocked(getRuntimeState).mockResolvedValue(store.runState)
+  const dialog = ServiceMigrationDialog()
+  expect(dialog.props.okBtn).toBe('shared.actions.refresh')
+  expect(dialog.props.disableOk).toBe(false)
+  dialog.props.onOk()
+  await vi.waitFor(() => expect(getRuntimeState).toHaveBeenCalledOnce())
+  expect(restartCore).not.toHaveBeenCalled()
+})

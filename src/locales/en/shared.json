@@ -67,6 +67,8 @@
     "invalidRegex": "Invalid regular expression"
   },
   "window": {
+    "hideToTray": "Hide to tray and keep running",
+    "restore": "Restore window",
     "maximize": "Maximize",
     "minimize": "Minimize"
   },

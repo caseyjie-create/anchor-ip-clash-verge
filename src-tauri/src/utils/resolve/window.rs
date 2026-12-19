@@ -1,7 +1,11 @@
 use dark_light::{Mode as SystemTheme, detect as detect_system_theme};
+#[cfg(target_os = "windows")]
+use tauri::Manager as _;
 use tauri::utils::config::Color;
 use tauri::webview::PageLoadEvent;
 use tauri::{Theme, WebviewWindow};
+#[cfg(target_os = "windows")]
+use tauri_plugin_window_state::{StateFlags, WindowExt as _};
 
 use crate::{config::Config, core::handle, utils::resolve::window_script::build_window_initial_script};
 #[cfg(target_os = "macos")]
@@ -44,7 +48,23 @@ fn restore_default_size_if_needed(window: &WebviewWindow) {
     logging_error!(Type::Window, window.center());
 }
 
-pub async fn build_new_window() -> Result<WebviewWindow, String> {
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+pub(crate) struct DeferredWindowState(std::sync::atomic::AtomicBool);
+
+#[cfg(target_os = "windows")]
+pub(crate) fn restore_on_activation(window: &WebviewWindow) {
+    if let Some(state) = window.try_state::<DeferredWindowState>()
+        && state.0.swap(false, std::sync::atomic::Ordering::AcqRel)
+    {
+        logging_error!(
+            Type::Window,
+            window.restore_state(StateFlags::MAXIMIZED | StateFlags::FULLSCREEN)
+        );
+    }
+}
+
+pub async fn build_new_window(show_on_load: bool) -> Result<WebviewWindow, String> {
     let app_handle = handle::Handle::app_handle();
 
     let config = Config::verge().await;
@@ -91,7 +111,7 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
     .initialization_script(&initial_script)
     .general_autofill_enabled(false) // 禁用自动填充
     .on_page_load(move |window, payload| {
-        if payload.event() != PageLoadEvent::Finished {
+        if !show_on_load || payload.event() != PageLoadEvent::Finished {
             return;
         }
 
@@ -99,6 +119,9 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
         logging_error!(Type::Window, window.set_focus());
     });
 
+    if !show_on_load {
+        builder = builder.focused(false);
+    }
     if let Some(theme) = resolved_theme {
         builder = builder.theme(Some(theme));
     }
@@ -107,6 +130,17 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
 
     match builder.build() {
         Ok(window) => {
+            #[cfg(target_os = "windows")]
+            if let Some(state) = window.try_state::<DeferredWindowState>() {
+                // Maximizing a hidden Windows window can also show and focus it.
+                state.0.store(!show_on_load, std::sync::atomic::Ordering::Release);
+                let flags = if show_on_load {
+                    StateFlags::all() - StateFlags::VISIBLE
+                } else {
+                    StateFlags::POSITION | StateFlags::SIZE | StateFlags::DECORATIONS
+                };
+                logging_error!(Type::Window, window.restore_state(flags));
+            }
             logging_error!(Type::Window, window.set_background_color(Some(background_color)));
             restore_default_size_if_needed(&window);
             // A new page supersedes any reload marker left by the old window.

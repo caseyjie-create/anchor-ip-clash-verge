@@ -195,6 +195,9 @@ impl WindowManager {
 
         let mut operations_successful = true;
 
+        #[cfg(target_os = "windows")]
+        crate::utils::resolve::window::restore_on_activation(window);
+
         if window.is_minimized().unwrap_or(false) {
             logging!(debug, Type::Window, "窗口已最小化，正在取消最小化");
             if let Err(e) = window.unminimize() {
@@ -246,20 +249,20 @@ impl WindowManager {
     }
 
     /// Keep new windows hidden until the frontend overlay renders, avoiding a theme flash.
-    pub fn create_window(should_create: bool) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+    pub fn create_window(show_on_load: bool) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async move {
-            logging!(debug, Type::Window, "开始创建主窗口, should_create={}", should_create);
+            logging!(debug, Type::Window, "开始创建主窗口, show_on_load={}", show_on_load);
 
-            if !should_create {
+            if !cfg!(target_os = "windows") && !show_on_load {
                 return false;
             }
 
             #[cfg(target_os = "macos")]
             Self::set_macos_activation_policy_regular();
 
-            match build_new_window().await {
+            match build_new_window(show_on_load).await {
                 Ok(_) => {
-                    logging!(info, Type::Window, "新窗口创建成功，等待前端渲染后显示");
+                    logging!(info, Type::Window, "新窗口创建成功");
 
                     true
                 }
