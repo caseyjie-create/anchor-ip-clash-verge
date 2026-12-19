@@ -1,0 +1,85 @@
+.rule-catalog {
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--divider-color);
+  border-radius: 10px;
+  overflow: clip;
+  flex-shrink: 0;
+
+  section + section { border-top: 1px solid var(--divider-color); }
+
+  button {
+    background: none;
+    border: 0;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    &:focus-visible { outline: 2px solid var(--primary-main); outline-offset: -3px; }
+  }
+
+  .rule-heading {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 0 16px 0 10px;
+    gap: 8px;
+    min-height: 42px;
+    font-size: 14px;
+    font-weight: 600;
+    text-align: left;
+
+    svg { color: var(--subtle); }
+    &:hover, &[aria-expanded='true'] { background: color-mix(in srgb, var(--sky) 62%, var(--panel)); }
+    &[aria-expanded='true'] svg { transform: rotate(90deg); color: var(--primary-main); }
+  }
+
+  .rule-count {
+    margin-left: auto;
+    padding: 2px 8px;
+    border-radius: 5px;
+    color: var(--subtle);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+    white-space: nowrap;
+    &.active { background: var(--sky); color: var(--primary-main); font-weight: 600; }
+  }
+
+  .rule-detail { padding: 0 14px 14px; }
+  .rule-actions, .rule-meta {
+    display: flex;
+    align-items: center;
+    color: var(--subtle);
+    font-size: 12px;
+    gap: 6px;
+  }
+  .rule-actions {
+    justify-content: space-between;
+    padding: 5px 0;
+    button { color: var(--primary-main); padding: 6px; white-space: nowrap; }
+    button:hover { text-decoration: underline; }
+  }
+  .rule-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fill,minmax(min(100%, 275px),1fr));
+    gap: 7px;
+
+    label {
+      display: flex;
+      gap: 9px;
+      padding: 9px 10px;
+      align-items: center;
+      border-radius: 7px;
+      border: 1px solid var(--divider-color);
+      cursor: pointer;
+      &:has(:checked) { border-color: color-mix(in srgb,var(--primary-main) 35%,var(--divider-color)); }
+      &:hover, &:focus-within { background: var(--sky); }
+    }
+    input { accent-color: var(--primary-main); width: 15px; height: 15px; margin: 0; flex-shrink: 0; }
+  }
+  .rule-info { min-width: 0; flex: 1; }
+  .rule-name, .rule-target { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rule-name { font-size: 13px; font-weight: 600; }
+  .rule-meta { margin-top: 4px; font-size: 11px; white-space: nowrap; }
+  .rule-target { flex: 1; }
+}

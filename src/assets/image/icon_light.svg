@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="anchorLightGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect x="36" y="36" width="440" height="440" rx="108" fill="url(#anchorLightGrad)"/>
+  <circle cx="256" cy="146" r="34" fill="none" stroke="#FFFFFF" stroke-width="28"/>
+  <line x1="256" y1="180" x2="256" y2="378" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round"/>
+  <line x1="176" y1="230" x2="336" y2="230" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
+  <path d="M138 294 C144 362 194 398 256 398 C318 398 368 362 374 294" fill="none" stroke="#FFFFFF" stroke-width="30" stroke-linecap="round"/>
+  <path d="M116 312 L138 282 L166 306" fill="none" stroke="#7DD3FC" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M396 312 L374 282 L346 306" fill="none" stroke="#7DD3FC" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

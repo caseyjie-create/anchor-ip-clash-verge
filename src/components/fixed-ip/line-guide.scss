@@ -1,0 +1,112 @@
+.line-editor {
+  [data-hop][hidden] {
+    display: none;
+  }
+
+  .line-guide,
+  .guide-controls,
+  .guide-return,
+  .guide-review > div,
+  .extra-line-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--ink);
+  }
+
+  .line-guide,
+  .guide-controls,
+  .extra-line-head {
+    justify-content: space-between;
+    padding: 12px 14px;
+  }
+
+  .line-guide {
+    background: var(--panel);
+    border-bottom: 1px solid var(--divider-color);
+
+    nav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    button[aria-current],
+    nav button:hover {
+      background: var(--sky);
+      color: var(--primary-main);
+    }
+
+    nav button {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: transparent;
+      padding: 7px 10px;
+      font: inherit;
+      font-size: 13px;
+      color: var(--subtle);
+      border: 0;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    nav span {
+      width: 19px;
+      line-height: 19px;
+      border-radius: 50%;
+      border: 1px solid var(--divider-color);
+      font-size: 12px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    [aria-current] span {
+      background: var(--primary-main);
+      color: white;
+      border-color: transparent;
+    }
+  }
+
+  .guide-review {
+    margin-top: 14px;
+    > div {
+      padding: 6px 0;
+      border-top: 1px solid var(--divider-color);
+    }
+    strong {
+      font-weight: 500;
+      min-width: 90px;
+    }
+    p {
+      margin: 6px 0 0;
+      padding: 10px 12px;
+      color: var(--ink);
+      background: var(--sky);
+      border-radius: 6px;
+      line-height: 1.6;
+    }
+  }
+
+  .guide-return,
+  .guide-controls > span,
+  .extra-line-head p {
+    color: var(--subtle);
+    font-size: 13px;
+  }
+
+  .guide-controls {
+    padding-top: 0;
+  }
+
+  .guide-controls > span {
+    margin-right: auto;
+  }
+
+  .extra-line-head p {
+    margin: 4px 0 0;
+  }
+}

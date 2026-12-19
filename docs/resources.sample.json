@@ -1,0 +1,421 @@
+{
+  "version": "2026-12-19.1",
+  "disclosure": "部分链接为推广链接。价格为套餐示例，购买前请核对地区、续费价格和支付方式。",
+  "campaign": {
+    "id": "year-end-2026",
+    "badge": "年付方案",
+    "title": "RackNerd 跳板 VPS 年付套餐",
+    "desc": "下单前请在服务商页面核对价格、可用地区和续费条款。",
+    "expiresAt": "2026-12-31T23:59:59+08:00",
+    "ctaText": "查看套餐",
+    "url": "https://my.racknerd.com/aff.php?aff=19430"
+  },
+  "categories": [
+    {
+      "id": "residential",
+      "title": "静态住宅 IP",
+      "subtitle": "作为专线的固定出口。先选目标地区，再核对协议、流量和续费周期。",
+      "providers": [
+        {
+          "id": "marsproxies",
+          "name": "MarsProxies",
+          "positionTag": "单 IP 起购",
+          "tagStyle": "success",
+          "price": "$2.99 / 单 IP",
+          "summary": "可先买一个地址测试，再按使用量增加数量。",
+          "highlights": [
+            "支持 HTTP 和 SOCKS5",
+            "每个 IP 每月含 100 GB 高速流量，超量降速"
+          ],
+          "tags": [
+            "便宜",
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 MarsProxies",
+          "url": "https://marsproxies.com/pricing/isp-proxies/"
+        },
+        {
+          "id": "cliproxy",
+          "name": "Cliproxy",
+          "positionTag": "长效静态 ISP",
+          "tagStyle": "success",
+          "price": "$1.80 / IP 起",
+          "summary": "按地区和运营商选购长期使用的静态 IP。",
+          "highlights": [
+            "可选不同租期",
+            "部分地区可细选运营商"
+          ],
+          "tags": [
+            "便宜"
+          ],
+          "payments": [
+            "支付宝",
+            "信用卡"
+          ],
+          "ctaText": "查看 Cliproxy",
+          "url": "https://share.cliproxy.com/share/l1bvl4pxt"
+        },
+        {
+          "id": "iproyal",
+          "name": "IPRoyal",
+          "positionTag": "多种租期",
+          "tagStyle": "primary",
+          "price": "$15 / 5 IP · 30 天",
+          "summary": "多个应用需要独立地址时，可按数量和期限选购。",
+          "highlights": [
+            "不限流量，支持 SOCKS5",
+            "可先购买 24 小时套餐，再按需续租"
+          ],
+          "tags": [
+            "国内友好",
+            "稳定"
+          ],
+          "payments": [
+            "支付宝",
+            "微信支付",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 IPRoyal",
+          "url": "https://iproyal.com/pricing/static-residential-proxies/"
+        },
+        {
+          "id": "ipfoxy",
+          "name": "IPFoxy",
+          "positionTag": "独享静态出口",
+          "tagStyle": "primary",
+          "price": "$7.99 / 月起",
+          "summary": "可按目标国家选择独享住宅代理，支持两种常用协议。",
+          "highlights": [
+            "支持 HTTP 和 SOCKS5",
+            "支持批量导出二维码"
+          ],
+          "tags": [
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "微信支付",
+            "USDT",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 IPFoxy",
+          "url": "https://www.ipfoxy.com/pricing/residential/"
+        },
+        {
+          "id": "kookeey",
+          "name": "Kookeey 可壳",
+          "positionTag": "中文操作",
+          "tagStyle": "primary",
+          "price": "按地区和租期计费",
+          "summary": "中文页面可选国家、协议和购买时长，需具备境外网络环境。",
+          "highlights": [
+            "静态 ISP 套餐按 IP 包月",
+            "可按需开启 UDP"
+          ],
+          "tags": [
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "微信支付"
+          ],
+          "ctaText": "查看 Kookeey",
+          "url": "https://www.kookeey.com/pricing/isp-proxies"
+        },
+        {
+          "id": "decodo",
+          "name": "Decodo",
+          "positionTag": "独享 ISP 套餐",
+          "tagStyle": "primary",
+          "price": "$9.99 / 3 IP · 月",
+          "summary": "独享套餐从三个 IP 起，管理面板可查看用量。",
+          "highlights": [
+            "原名 Smartproxy",
+            "价格未含增值税，支付宝仅限亚洲地区"
+          ],
+          "tags": [
+            "稳定"
+          ],
+          "payments": [
+            "支付宝",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 Decodo",
+          "url": "https://decodo.com/proxies/isp-proxies/pricing"
+        },
+        {
+          "id": "proxy-seller",
+          "name": "Proxy-Seller",
+          "positionTag": "按地区选购",
+          "tagStyle": "success",
+          "price": "$0.98 / IP 起",
+          "summary": "可按地区、数量和租期选择 ISP 地址，单价按套餐变化。",
+          "highlights": [
+            "购买时选择 ISP 类型",
+            "下单前核对续费与认证方式"
+          ],
+          "tags": [
+            "便宜"
+          ],
+          "payments": [
+            "信用卡",
+            "USDT"
+          ],
+          "ctaText": "查看 Proxy-Seller",
+          "url": "https://proxy-seller.com/isp/"
+        },
+        {
+          "id": "webshare",
+          "name": "Webshare",
+          "positionTag": "静态住宅套餐",
+          "tagStyle": "success",
+          "price": "按数量与带宽计费",
+          "summary": "提供多种静态住宅套餐，按共享程度和带宽选择。",
+          "highlights": [
+            "需固定出口时选择独享地址",
+            "购买前核对可选地区与带宽"
+          ],
+          "tags": [
+            "便宜"
+          ],
+          "payments": [
+            "信用卡",
+            "Apple Pay",
+            "Google Pay"
+          ],
+          "ctaText": "查看 Webshare",
+          "url": "https://www.webshare.io/static-residential-proxy"
+        }
+      ]
+    },
+    {
+      "id": "vps",
+      "title": "跳板 VPS",
+      "subtitle": "用固定公网地址连接住宅代理。选购后可在「固定专线」中部署跳板。",
+      "providers": [
+        {
+          "id": "racknerd",
+          "name": "RackNerd",
+          "positionTag": "年付 KVM",
+          "tagStyle": "success",
+          "price": "$21.99 / 年起",
+          "summary": "年付入门套餐可作轻量跳板，购买前确认机房库存。",
+          "highlights": [
+            "1 GB 内存，20 GB SSD",
+            "部署前确认有独立公网 IPv4"
+          ],
+          "tags": [
+            "便宜",
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "PayPal",
+            "USDT",
+            "信用卡"
+          ],
+          "ctaText": "查看 RackNerd",
+          "url": "https://my.racknerd.com/aff.php?aff=19430"
+        },
+        {
+          "id": "cloudcone",
+          "name": "CloudCone",
+          "positionTag": "年付 SSD VPS",
+          "tagStyle": "success",
+          "price": "$28 / 年起",
+          "summary": "入门套餐带一个 IPv4，适合需要固定白名单地址的专线。",
+          "highlights": [
+            "2 核 CPU，1 GB 内存",
+            "每月 4 TB 流量"
+          ],
+          "tags": [
+            "便宜",
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 CloudCone",
+          "url": "https://cloudcone.com/vps/"
+        },
+        {
+          "id": "bandwagonhost",
+          "name": "搬瓦工 BandwagonHost",
+          "positionTag": "多机房 KVM",
+          "tagStyle": "primary",
+          "price": "$99.99 / 年 · 40 GB",
+          "summary": "可用 KiwiVM 管理服务器，部分套餐支持迁移机房。",
+          "highlights": [
+            "40 GB 套餐含独立 IPv4",
+            "迁移后请重新核对代理白名单"
+          ],
+          "tags": [
+            "稳定"
+          ],
+          "payments": [
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看搬瓦工",
+          "url": "https://bandwagonhost.com/aff.php?aff=85555"
+        },
+        {
+          "id": "dmit",
+          "name": "DMIT",
+          "positionTag": "多种网络方案",
+          "tagStyle": "primary",
+          "price": "$11.90 / 月 · TINY",
+          "summary": "可按机房和网络类型挑选，Premium 提供面向亚太的优化线路。",
+          "highlights": [
+            "可比较 Premium、Eyeball 和 Tier 1",
+            "不同机房的流量与带宽额度有差异"
+          ],
+          "tags": [
+            "稳定",
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝"
+          ],
+          "ctaText": "查看 DMIT",
+          "url": "https://www.dmit.io/pages/pricing"
+        },
+        {
+          "id": "hostdare",
+          "name": "HostDare",
+          "positionTag": "CN2 GIA 线路",
+          "tagStyle": "primary",
+          "price": "$65.99 / 年 · CAMD1",
+          "summary": "提供中国方向优化的 KVM 跳板，适合有指定线路需求的用户。",
+          "highlights": [
+            "CAMD1 含 1 GB 内存与 25 GB SSD",
+            "每月 500 GB 流量"
+          ],
+          "tags": [
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "银联",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 HostDare",
+          "url": "https://www.hostdare.com/camdvps.html"
+        },
+        {
+          "id": "evoxt",
+          "name": "Evoxt",
+          "positionTag": "轻量月付",
+          "tagStyle": "success",
+          "price": "$2.99 / 月起",
+          "summary": "可按月租用小规格虚拟机，先测试入口到跳板的延迟。",
+          "highlights": [
+            "入门配置含 512 MB 内存",
+            "按所选地区确认流量额度"
+          ],
+          "tags": [
+            "国内友好",
+            "便宜"
+          ],
+          "payments": [
+            "支付宝",
+            "PayPal"
+          ],
+          "ctaText": "查看 Evoxt",
+          "url": "https://evoxt.com/pricing/"
+        },
+        {
+          "id": "lisahost",
+          "name": "丽萨主机 LisaHost",
+          "positionTag": "双 ISP VPS",
+          "tagStyle": "primary",
+          "price": "¥88 / 月 · 基础版",
+          "summary": "洛杉矶机房提供双 ISP 方案，中文页面可比较配置。",
+          "highlights": [
+            "基础版含一个 IPv4",
+            "1 GB 内存，每月 2 TB 流量"
+          ],
+          "tags": [
+            "国内友好"
+          ],
+          "ctaText": "查看丽萨主机",
+          "url": "https://lisahost.com/cart.php?gid=12"
+        },
+        {
+          "id": "yinnet",
+          "name": "荫云 YinNet",
+          "positionTag": "双 ISP 月付",
+          "tagStyle": "success",
+          "price": "$6 / 月起",
+          "summary": "美国双 ISP 套餐可选 Linux，入门方案配一个 IPv4。",
+          "highlights": [
+            "1 GB 内存，10 GB 硬盘",
+            "100 Mbps 带宽，1000 GB 流量"
+          ],
+          "tags": [
+            "便宜",
+            "国内友好"
+          ],
+          "payments": [
+            "USDT"
+          ],
+          "ctaText": "查看荫云",
+          "url": "https://www.yin-net.com/index.php?rp=/store/isp-vps"
+        }
+      ]
+    },
+    {
+      "id": "airport",
+      "title": "机场订阅",
+      "subtitle": "为三跳专线提供入口节点。切换入口时，住宅出口配置保持不变。",
+      "providers": [
+        {
+          "id": "wgetcloud",
+          "name": "WgetCloud",
+          "positionTag": "订阅入口",
+          "tagStyle": "primary",
+          "price": "按套餐计费",
+          "summary": "将订阅链接导入客户端，在固定专线中选择入口。",
+          "highlights": [
+            "可从已有 Clash Verge 订阅迁移",
+            "部署前先测试入口延迟"
+          ],
+          "tags": [
+            "稳定"
+          ],
+          "ctaText": "查看 WgetCloud",
+          "url": "https://invite.wgetcloud.ltd/auth/register?code=4YxbYf"
+        },
+        {
+          "id": "tag-internet",
+          "name": "TAG Internet",
+          "positionTag": "多地区入口",
+          "tagStyle": "primary",
+          "price": "按套餐计费",
+          "summary": "可按地区筛选入口节点，或保留一套备用订阅。",
+          "highlights": [
+            "支持按名称查找节点",
+            "更换订阅后请核对可用地区"
+          ],
+          "tags": [
+            "稳定"
+          ],
+          "ctaText": "查看 TAG Internet",
+          "url": "https://tagss.pro/#/auth/keFKrLkg"
+        }
+      ]
+    }
+  ],
+  "catalogRevision": 2
+}

@@ -1,0 +1,446 @@
+.layout .flight-home {
+  --gutter:clamp(18px,3.1vw,46px);
+  color: var(--ink);
+  background: var(--panel);
+   > header {
+    border-bottom: 0;
+    padding: 10px var(--gutter);
+    min-height: 74px;
+  }
+
+  .base-container > section {
+    padding: 0 0 14px;
+  }
+
+  .base-container > section .base-content {
+    width: auto;
+    margin: 0 var(--gutter);
+  }
+
+  .flight-page-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 18px;
+    white-space: nowrap;
+    font-weight: 650;
+    letter-spacing: -.4px;
+  }
+
+  .network-controls, .net-control {
+    display: flex;
+    align-items: center;
+    gap: clamp(6px, 1.5vw, 18px);
+    flex-wrap: wrap;
+  }
+
+  .network-controls {
+    margin-left: auto;
+  }
+
+  .net-control > div, .net-control > div > div {
+    padding: 0;
+    width: auto;
+  }
+
+  .net-control .MuiSwitch-root {
+    transform: scale(.73);
+    margin: 0 -5px 0 2px;
+  }
+
+  .net-control .MuiSwitch-switchBase:not(.Mui-checked)+.MuiSwitch-track {
+    background: var(--subtle);
+  }
+
+  .proxy-options {
+    padding: 4px 0;
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .proxy-options:hover {
+    color: var(--primary-main);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  .mode-strip .MuiSelect-select {
+    padding: 6px 30px 6px 10px;
+    font-size: 13px;
+  }
+
+  .mode-strip fieldset {
+    border-color: var(--divider-color);
+  }
+
+  .mode-strip .MuiSelect-icon {
+    width: 18px;
+    color: var(--ink);
+  }
+
+  .flight-hero {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    min-height: clamp(200px, 31vh, 320px);
+    border-radius: 14px;
+    background: var(--sky);
+    .flight-map {
+      position: absolute;
+      inset: 0 0 0 auto;
+      width: 63%;
+      height: 100%;
+      z-index: -1;
+      mask-image: linear-gradient(to right, transparent, black 15%);
+    }
+  }
+
+  .flight-sample {
+    position: absolute;
+    bottom: 9px;
+    right: 12px;
+    padding: 3px 6px;
+    background: var(--sky);
+    font: inherit;
+    font-size: 12px;
+    color: var(--subtle);
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .flight-sample:hover {
+    color: var(--primary-main);
+  }
+
+  .flight-loading {
+    justify-content: center;
+    color: var(--subtle);
+    font-size: 14px;
+  }
+
+  .flight-copy {
+    width: 43%;
+    padding: 24px 3.6%;
+    box-sizing: content-box;
+  }
+
+  .flight-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--subtle);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .flight-status:before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 11%, transparent);
+  }
+
+  .flight-status.online {
+    color: var(--signal);
+  }
+
+  .flight-copy h2 {
+    font-size: clamp(22px, 3vw, 34px);
+    font-weight: 700;
+    letter-spacing: -.7px;
+    line-height: 1.34;
+    margin: 10px 0 3px;
+  }
+
+  .flight-copy h2, .flight-copy p {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .flight-copy p {
+    margin: 0;
+    color: var(--subtle);
+    font-size: 13px;
+    line-height: 1.6;
+    user-select: text;
+  }
+
+  .flight-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-top: 20px;
+  }
+
+  .flight-controls .MuiButton-contained {
+    font-weight: 600;
+    padding: 7px 16px;
+    box-shadow: 0 2px 3px #1b49bc1a;
+  }
+
+  .flight-section {
+    margin-top: 16px;
+  }
+
+  .flight-title, .flight-links {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .flight-title {
+    min-height: 40px;
+    margin-bottom: 4px;
+  }
+
+  .flight-title h3 {
+    margin: 0 auto 0 0;
+    font-size: 15px;
+    font-weight: 650;
+  }
+
+  .flight-title button:last-child {
+    margin-right: -5px;
+  }
+
+  .flight-links {
+    margin: 8px -7px 0;
+  }
+
+  .flight-links+.flight-section {
+    margin-top: 6px;
+  }
+
+  .flight-step, .flight-app {
+    display: grid;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    text-align: left;
+    color: var(--ink);
+    font: inherit;
+    font-size: 14px;
+    background: none;
+    border: none;
+    border-bottom: 1px solid var(--divider-color);
+    cursor: pointer;
+    padding: 9px 3px;
+    &:hover {
+      background: color-mix(in srgb, var(--sky) 55%, transparent);
+    }
+
+     > svg:last-child {
+      font-size: 17px;
+      color: var(--subtle);
+    }
+
+    small {
+      font-size: 12px;
+      color: var(--subtle);
+      line-height: 1.45;
+    }
+  }
+
+  .flight-step {
+    grid-template-columns: 34px 1fr 18px;
+    min-height: clamp(58px, 9.5vh, 76px);
+  }
+
+  .flight-step > span {
+    display: grid;
+    place-items: center;
+    height: 34px;
+    background: var(--nav-selection);
+    color: var(--primary-main);
+    border-radius: 9px;
+  }
+
+  .flight-step span svg {
+    font-size: 19px;
+  }
+
+  .flight-step b {
+    font-weight: 600;
+  }
+
+  .flight-step small {
+    display: block;
+    margin-top: 3px;
+  }
+
+  .flight-app {
+    grid-template-columns: 30px minmax(0, 1fr) minmax(0, 1.4fr) auto 15px;
+    min-height: clamp(48px, 7.5vh, 64px);
+  }
+
+  .flight-app span, .flight-app b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  @media (max-width: 880px) {
+    .flight-copy {
+      width: 48%;
+    }
+
+    .flight-controls {
+      gap: 0;
+    }
+
+    .flight-controls .MuiButton-contained {
+      padding-inline: 10px;
+    }
+  }
+
+  @media (max-height: 665px) {
+     > header {
+      min-height: 60px;
+    }
+
+    .flight-hero {
+      min-height: 164px;
+    }
+
+    .flight-copy {
+      padding-block: 16px;
+    }
+
+    .flight-controls {
+      margin-top: 12px;
+    }
+
+    .flight-section {
+      margin-top: 9px;
+    }
+  }
+
+  @media (max-width: 700px) {
+    .flight-copy {
+      width: 90%;
+    }
+
+    .flight-hero .flight-map {
+      opacity: .38;
+    }
+  }
+}
+
+.layout {
+  .flight-footer {
+    background: var(--panel);
+    font-size: 12px;
+    --gutter:clamp(18px,3.1vw,46px);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 var(--gutter);
+    min-height: 48px;
+    border-top: 1px solid var(--divider-color);
+    color: var(--subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .flight-footer > div {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .flight-footer > div > div:not(.MuiBox-root) {
+    width: 92px !important;
+    height: 22px !important;
+    order: 1;
+    margin: 0 !important;
+  }
+
+  .flight-footer > div > div.MuiBox-root {
+    flex-direction: row;
+    gap: 18px;
+  }
+
+  .flight-footer .MuiTypography-root {
+    font-size: 12px;
+    flex: auto;
+    color: inherit;
+    margin-right: 3px;
+  }
+
+  .flight-footer .MuiSvgIcon-root {
+    color: inherit;
+    margin-right: 4px;
+  }
+
+  .flight-footer > span {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .flight-footer button {
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 0;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .flight-footer button:hover {
+    color: var(--primary-main);
+  }
+
+  @media (max-width: 880px) {
+    .flight-footer > div > div:not(.MuiBox-root) {
+      display: none;
+    }
+  }
+
+  @media (max-height: 665px) {
+    .flight-footer {
+      min-height: 38px;
+    }
+  }
+
+  @media (max-width: 765px) {
+    .flight-footer {
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-block: 4px;
+    }
+
+    .flight-footer > div > div.MuiBox-root {
+      gap: 8px;
+    }
+  }
+}
+
+.route-example {
+  margin: 14px 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--sky);
+}
+
+.route-example .flight-map {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 38vh;
+}

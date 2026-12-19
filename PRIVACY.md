@@ -1,0 +1,95 @@
+# Privacy Policy (AnchorIP)
+
+**Applies to** the AnchorIP desktop client in <https://github.com/caseyjie-create/anchor-ip>.
+
+**Last updated** 2026-12-19
+
+AnchorIP is a free and open-source derivative of
+[Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)
+(`GPL-3.0-only`) built for managing the [mihomo](https://github.com/MetaCubeX/mihomo)
+proxy core and fixed residential IP chains. The client does not require an
+AnchorIP account. Remote services can see the source address of requests
+they receive.
+
+## 1. Summary
+
+- Proxy profiles, fixed-IP configuration, and logs are stored locally.
+  Exported backups and any configured remote backups are separate copies.
+- During **One-Click VPS Deployment**, your SSH root password or private key is
+  used solely in memory to configure `gost` on the VPS you specify and is
+  **immediately zeroed/discarded after deployment — never written to disk or
+  logs**.
+- By default the app communicates with the AnchorIP control-plane endpoint
+  (`https://api.anchor-ip.cc`, overridable via `ANCHOR_IP_API_BASE`) to fetch
+  hot-updatable Resource Center / preset catalogs and send minimal **anonymous
+  install/active heartbeats** and **Resource Center click counts** (Section 3)
+  so maintainers can measure aggregate install counts, active versions, and
+  platform distribution. You can disable telemetry at any time in *Settings →
+  Miscellaneous → Anonymous Install & Campaign Statistics*
+  (`enable_anonymous_telemetry: false`).
+- The installation and click statistics payloads omit proxy credentials,
+  subscription links, visited domains, hardware identifiers and DNS queries.
+
+## 2. Data stored on your device
+
+All application data is stored in an isolated AnchorIP directory so it does not
+conflict with official Clash Verge Rev installations:
+
+| Platform | Location |
+| --- | --- |
+| Windows | `%APPDATA%\io.github.caseyjie-create.anchor-ip` |
+| macOS | `~/Library/Application Support/io.github.caseyjie-create.anchor-ip` |
+| Linux | `$XDG_DATA_HOME/io.github.caseyjie-create.anchor-ip` |
+
+This directory contains your local settings (`verge.yaml`), fixed-IP chain
+configuration, random anonymous `install_id`, cached catalog files, proxy
+profiles, logs, and mihomo runtime files. Windows upgrades may also leave
+snapshots in `%APPDATA%\io.github.caseyjie-create.anchor-ip.upgrade-backups`.
+These can contain credentials and remain after uninstall. Protect backups
+as carefully as the original configuration.
+
+## 3. Network connections the application makes
+
+- **Proxy traffic & subscriptions**: Routed strictly according to the profiles,
+  VPS jump host, and residential ISP proxy you configure.
+- **Anonymous install / daily active heartbeat (opt-out)**: When enabled and a
+  control-plane URL is configured, AnchorIP sends a lightweight JSON ping at
+  startup and once per 24 hours containing only:
+  - A randomly generated UUID v4 (`installId`) stored locally in `install_id`
+    (not derived from hardware or OS account identifiers)
+  - App version, OS name, CPU architecture, release channel (`stable`/`dev`)
+  - A boolean indicating whether the 3-hop Fixed IP chain is enabled
+  The backend does **not** persist your raw IP address; only an aggregate
+  country code header provided by the edge CDN (when present) may be tallied.
+  Can be turned off anytime in *Settings → Miscellaneous*.
+- **Resource Center click count (opt-out)**: When you click a provider button,
+  campaign banner, or copy a coupon in *Resource Center* (and anonymous stats
+  are enabled), AnchorIP records the target ID and event type (no user or
+  install ID is attached).
+- **Resource Center (`resources.json`) & Cloud Presets (`presets.json`)**:
+  Fetches read-only JSON catalogs (using `ETag` / `304 Not Modified` caching)
+  to hot-update recommended providers, time-limited promotions, and AI/social
+  routing presets. Opening any external link uses your system default browser.
+- **Application update check** uses the configured update endpoints on
+  `api.anchor-ip.cc` and GitHub. Automatic checks can be disabled separately
+  in settings. The current public update service is paused.
+- **IP information card & latency/link tests**: Queries third-party IP echo
+  endpoints (such as `api.ip.sb`, `ipapi.co`, `ipwho.is`) only to display or
+  verify your active exit IP.
+- **mihomo core update / WebDAV backup**: Only triggered when you explicitly
+  initiate or configure them.
+
+## 4. Third-party components
+
+AnchorIP bundles or depends on:
+
+- **Clash Verge Rev** (upstream base, GPL-3.0)
+- **mihomo (Clash.Meta)** proxy core (GPL-3.0)
+- **Tauri** and your operating system's WebView (Edge WebView2 on Windows,
+  WKWebView on macOS, WebKitGTK on Linux)
+
+## 5. Contact
+
+Open an issue at <https://github.com/caseyjie-create/anchor-ip/issues>. Please
+never attach logs or config files containing proxy passwords, subscription
+tokens, or credentials to public issues.

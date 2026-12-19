@@ -1,0 +1,120 @@
+.network-test-tools {
+  display: flex;
+  gap: 8px;
+}
+
+.network-tests {
+  padding: 4px 10px 24px;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+
+  nav {
+    display: inline-flex;
+    gap: 2px;
+    padding: 3px;
+    background: var(--background-color);
+    border-radius: 9px;
+
+    button {
+      padding: 4px 14px;
+      color: var(--subtle);
+
+      &[aria-pressed='true'] {
+        background: var(--panel);
+        color: var(--primary-main);
+        box-shadow: 0 1px 4px rgb(30 50 90 / 12%);
+        font-weight: 600;
+      }
+    }
+  }
+
+  .test-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin: 20px 0 12px;
+
+    button {
+      flex-shrink: 0;
+    }
+  }
+
+  h2 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 3px;
+  }
+
+  p {
+    font-size: 12px;
+    margin: 0;
+    color: var(--subtle);
+  }
+
+  .test-targets {
+    background: var(--sky);
+    color: var(--ink);
+    padding: 12px 16px;
+    border-radius: 9px;
+    font-size: 13px;
+  }
+
+  .test-results {
+    overflow-x: auto;
+    border: 1px solid var(--divider-color);
+    border-radius: 12px;
+    background: var(--panel);
+    font-variant-numeric: tabular-nums;
+  }
+
+  table {
+    width: 100%;
+    min-width: 530px;
+    border-collapse: collapse;
+    text-align: left;
+    color: var(--subtle);
+  }
+
+  th, td {
+    padding: 9px 12px;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  thead th {
+    background: var(--background-color);
+    font-weight: 500;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  tbody {
+    th {
+      color: var(--ink);
+      font-weight: 500;
+      width: 24%;
+    }
+
+    td:nth-child(2) { width: 19%; }
+    td:nth-child(3) { width: 13%; }
+    td:nth-child(4) { min-width: 62px; }
+
+    tr {
+      border-top: 1px solid var(--divider-color);
+
+      &:hover { background: var(--sky); }
+    }
+
+    td:has(button) {
+      padding-block: 5px;
+      width: 72px;
+    }
+
+    button {
+      min-width: 0;
+      padding-inline: 0;
+    }
+  }
+}

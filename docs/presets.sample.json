@@ -1,0 +1,2413 @@
+{
+  "version": "2026-12-19.1",
+  "catalogRevision": 2,
+  "categories": [
+    {
+      "id": "ai",
+      "title": "AI 对话与模型",
+      "desc": "模型下载可能占用大量流量，请按需选择",
+      "items": [
+        {
+          "id": "openai",
+          "name": "ChatGPT · OpenAI · Sora",
+          "defaultChecked": true,
+          "domains": [
+            "openai.com",
+            "chatgpt.com",
+            "chat.com",
+            "oaistatic.com",
+            "oaiusercontent.com",
+            "sora.com",
+            "oaistatsig.com",
+            "cdn.openaimerge.com"
+          ],
+          "processNames": [
+            "ChatGPT.exe"
+          ]
+        },
+        {
+          "id": "claude",
+          "name": "Claude · Anthropic",
+          "defaultChecked": true,
+          "domains": [
+            "claude.ai",
+            "claude.com",
+            "anthropic.com",
+            "claudeusercontent.com",
+            "claude.site"
+          ],
+          "processNames": [
+            "Claude.exe",
+            "Claude"
+          ]
+        },
+        {
+          "id": "gemini",
+          "name": "Gemini · AI Studio · NotebookLM · Flow",
+          "defaultChecked": true,
+          "domains": [
+            "gemini.google.com",
+            "aistudio.google.com",
+            "ai.google.dev",
+            "generativelanguage.googleapis.com",
+            "notebooklm.google.com",
+            "notebooklm.google",
+            "notebooklm-pa.googleapis.com",
+            "deepmind.google",
+            "labs.google",
+            "aisandbox-pa.googleapis.com",
+            "makersuite.google.com",
+            "bard.google.com",
+            "gemini-pa.googleapis.com"
+          ]
+        },
+        {
+          "id": "grok",
+          "name": "Grok · xAI",
+          "defaultChecked": false,
+          "domains": [
+            "grok.com",
+            "x.ai"
+          ]
+        },
+        {
+          "id": "perplexity",
+          "name": "Perplexity",
+          "defaultChecked": false,
+          "domains": [
+            "perplexity.ai",
+            "pplx.ai",
+            "pplxcdn.com"
+          ]
+        },
+        {
+          "id": "poe",
+          "name": "Poe",
+          "defaultChecked": false,
+          "domains": [
+            "poe.com",
+            "poeusercontent.com"
+          ]
+        },
+        {
+          "id": "character",
+          "name": "Character.AI",
+          "defaultChecked": false,
+          "domains": [
+            "character.ai",
+            "characterai.io"
+          ]
+        },
+        {
+          "id": "meta-ai",
+          "name": "Meta AI",
+          "defaultChecked": false,
+          "domains": [
+            "meta.ai"
+          ]
+        },
+        {
+          "id": "mistral",
+          "name": "Mistral · Le Chat",
+          "defaultChecked": false,
+          "domains": [
+            "mistral.ai"
+          ]
+        },
+        {
+          "id": "cohere",
+          "name": "Cohere",
+          "defaultChecked": false,
+          "domains": [
+            "cohere.com",
+            "cohere.ai"
+          ]
+        },
+        {
+          "id": "groq",
+          "name": "Groq",
+          "defaultChecked": false,
+          "domains": [
+            "groq.com"
+          ]
+        },
+        {
+          "id": "openrouter",
+          "name": "OpenRouter",
+          "defaultChecked": false,
+          "domains": [
+            "openrouter.ai"
+          ]
+        },
+        {
+          "id": "together",
+          "name": "Together AI",
+          "defaultChecked": false,
+          "domains": [
+            "together.ai",
+            "together.xyz"
+          ]
+        },
+        {
+          "id": "huggingface",
+          "name": "Hugging Face · Spaces",
+          "defaultChecked": false,
+          "domains": [
+            "huggingface.co",
+            "hf.co",
+            "hf.space",
+            "huggingface.space"
+          ],
+          "note": "流量较大"
+        }
+      ]
+    },
+    {
+      "id": "code",
+      "title": "AI 编程与开发",
+      "desc": "桌面应用可另在应用分流中绑定进程",
+      "items": [
+        {
+          "id": "cursor",
+          "name": "Cursor",
+          "defaultChecked": false,
+          "domains": [
+            "cursor.com",
+            "cursor.sh",
+            "cursorapi.com",
+            "cursor-cdn.com"
+          ],
+          "processNames": [
+            "Cursor.exe",
+            "Cursor"
+          ]
+        },
+        {
+          "id": "windsurf",
+          "name": "Windsurf · Codeium",
+          "defaultChecked": false,
+          "domains": [
+            "windsurf.com",
+            "codeium.com",
+            "codeiumdata.com"
+          ],
+          "processNames": [
+            "Windsurf.exe"
+          ]
+        },
+        {
+          "id": "github",
+          "name": "GitHub",
+          "defaultChecked": false,
+          "domains": [
+            "github.com",
+            "githubusercontent.com",
+            "githubassets.com",
+            "githubstatus.com",
+            "ghcr.io",
+            "github.blog"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "copilot",
+          "name": "GitHub Copilot",
+          "defaultChecked": false,
+          "domains": [
+            "githubcopilot.com",
+            "copilot.github.com",
+            "api.github.com",
+            "copilot-proxy.githubusercontent.com"
+          ]
+        },
+        {
+          "id": "claude-code",
+          "name": "Claude Code",
+          "defaultChecked": false,
+          "domains": [
+            "anthropic.com",
+            "claude.ai",
+            "claude.com"
+          ],
+          "processNames": [
+            "claude.exe"
+          ]
+        },
+        {
+          "id": "codex",
+          "name": "OpenAI Codex",
+          "defaultChecked": false,
+          "domains": [
+            "chatgpt.com",
+            "openai.com",
+            "oaistatic.com",
+            "oaiusercontent.com"
+          ],
+          "processNames": [
+            "Codex.exe"
+          ]
+        },
+        {
+          "id": "antigravity",
+          "name": "Google Antigravity",
+          "defaultChecked": false,
+          "domains": [
+            "antigravity.google",
+            "antigravity.google.com",
+            "daily-cloudcode-pa.googleapis.com",
+            "cloudcode-pa.googleapis.com"
+          ],
+          "processNames": [
+            "Antigravity.exe"
+          ]
+        },
+        {
+          "id": "trae",
+          "name": "Trae 国际版",
+          "defaultChecked": false,
+          "domains": [
+            "trae.ai"
+          ],
+          "processNames": [
+            "Trae.exe"
+          ]
+        },
+        {
+          "id": "kiro",
+          "name": "Kiro",
+          "defaultChecked": false,
+          "domains": [
+            "kiro.dev",
+            "kiro.aws.dev",
+            "codewhisperer.us-east-1.amazonaws.com"
+          ],
+          "processNames": [
+            "Kiro.exe"
+          ]
+        },
+        {
+          "id": "v0",
+          "name": "v0",
+          "defaultChecked": false,
+          "domains": [
+            "v0.dev",
+            "v0.app"
+          ]
+        },
+        {
+          "id": "bolt",
+          "name": "Bolt.new",
+          "defaultChecked": false,
+          "domains": [
+            "bolt.new",
+            "stackblitz.com",
+            "webcontainer.io"
+          ]
+        },
+        {
+          "id": "lovable",
+          "name": "Lovable",
+          "defaultChecked": false,
+          "domains": [
+            "lovable.dev",
+            "lovable.app"
+          ]
+        },
+        {
+          "id": "replit",
+          "name": "Replit",
+          "defaultChecked": false,
+          "domains": [
+            "replit.com",
+            "replit.dev"
+          ]
+        },
+        {
+          "id": "devin",
+          "name": "Devin",
+          "defaultChecked": false,
+          "domains": [
+            "devin.ai",
+            "cognition.ai"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "creative",
+      "title": "创意设计与生成",
+      "desc": "Discord 等外部协作平台可单独选择",
+      "items": [
+        {
+          "id": "midjourney",
+          "name": "Midjourney",
+          "defaultChecked": false,
+          "domains": [
+            "midjourney.com",
+            "midjourney.net"
+          ]
+        },
+        {
+          "id": "elevenlabs",
+          "name": "ElevenLabs",
+          "defaultChecked": false,
+          "domains": [
+            "elevenlabs.io",
+            "elevenlabs.com"
+          ]
+        },
+        {
+          "id": "suno",
+          "name": "Suno",
+          "defaultChecked": false,
+          "domains": [
+            "suno.com",
+            "suno.ai"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "udio",
+          "name": "Udio",
+          "defaultChecked": false,
+          "domains": [
+            "udio.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "runway",
+          "name": "Runway",
+          "defaultChecked": false,
+          "domains": [
+            "runwayml.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "pika",
+          "name": "Pika",
+          "defaultChecked": false,
+          "domains": [
+            "pika.art"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "luma",
+          "name": "Luma Dream Machine",
+          "defaultChecked": false,
+          "domains": [
+            "lumalabs.ai"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "heygen",
+          "name": "HeyGen",
+          "defaultChecked": false,
+          "domains": [
+            "heygen.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "kling",
+          "name": "Kling 国际版",
+          "defaultChecked": false,
+          "domains": [
+            "klingai.com",
+            "kling.ai"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "hailuo",
+          "name": "Hailuo 国际版",
+          "defaultChecked": false,
+          "domains": [
+            "hailuoai.video",
+            "minimax.io"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "ideogram",
+          "name": "Ideogram",
+          "defaultChecked": false,
+          "domains": [
+            "ideogram.ai"
+          ]
+        },
+        {
+          "id": "leonardo",
+          "name": "Leonardo AI",
+          "defaultChecked": false,
+          "domains": [
+            "leonardo.ai"
+          ]
+        },
+        {
+          "id": "recraft",
+          "name": "Recraft",
+          "defaultChecked": false,
+          "domains": [
+            "recraft.ai"
+          ]
+        },
+        {
+          "id": "flux",
+          "name": "Black Forest Labs · FLUX",
+          "defaultChecked": false,
+          "domains": [
+            "bfl.ai",
+            "bfl.ml",
+            "blackforestlabs.ai"
+          ]
+        },
+        {
+          "id": "canva",
+          "name": "Canva",
+          "defaultChecked": false,
+          "domains": [
+            "canva.com",
+            "canva.me",
+            "canva-apps.com"
+          ]
+        },
+        {
+          "id": "figma",
+          "name": "Figma",
+          "defaultChecked": false,
+          "domains": [
+            "figma.com",
+            "figmausercontent.com"
+          ],
+          "processNames": [
+            "Figma.exe"
+          ]
+        },
+        {
+          "id": "adobe",
+          "name": "Adobe Creative Cloud · Firefly",
+          "defaultChecked": false,
+          "domains": [
+            "adobe.com",
+            "adobe.io",
+            "adobecc.com",
+            "adobelogin.com",
+            "adobe.net",
+            "typekit.net"
+          ],
+          "processNames": [
+            "Creative Cloud.exe"
+          ],
+          "note": "流量较大"
+        }
+      ]
+    },
+    {
+      "id": "social",
+      "title": "社交与内容创作",
+      "desc": "视频播放和直播会占用较多专线流量",
+      "items": [
+        {
+          "id": "twitter",
+          "name": "X · Twitter",
+          "defaultChecked": true,
+          "domains": [
+            "twitter.com",
+            "x.com",
+            "twimg.com",
+            "t.co"
+          ]
+        },
+        {
+          "id": "instagram",
+          "name": "Instagram · Threads",
+          "defaultChecked": true,
+          "domains": [
+            "instagram.com",
+            "cdninstagram.com",
+            "instagr.am",
+            "threads.net",
+            "threads.com"
+          ]
+        },
+        {
+          "id": "facebook",
+          "name": "Facebook · Meta Business Suite",
+          "defaultChecked": true,
+          "domains": [
+            "facebook.com",
+            "fbcdn.net",
+            "facebook.net",
+            "fb.com",
+            "fb.me",
+            "fbsbx.com",
+            "messenger.com",
+            "m.me",
+            "meta.com"
+          ]
+        },
+        {
+          "id": "tiktok",
+          "name": "TikTok · TikTok Studio",
+          "defaultChecked": true,
+          "domains": [
+            "tiktok.com",
+            "tiktokcdn.com",
+            "tiktokv.com",
+            "tiktokcdn-us.com",
+            "tiktokv.us",
+            "tiktokstaticb.com",
+            "muscdn.com",
+            "musical.ly"
+          ],
+          "processNames": [
+            "TikTok LIVE Studio.exe"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "reddit",
+          "name": "Reddit",
+          "defaultChecked": false,
+          "domains": [
+            "reddit.com",
+            "redd.it",
+            "redditmedia.com",
+            "redditstatic.com",
+            "redditspace.com"
+          ]
+        },
+        {
+          "id": "linkedin",
+          "name": "LinkedIn",
+          "defaultChecked": false,
+          "domains": [
+            "linkedin.com",
+            "licdn.com",
+            "lnkd.in"
+          ]
+        },
+        {
+          "id": "youtube-studio",
+          "name": "YouTube Studio",
+          "defaultChecked": false,
+          "domains": [
+            "studio.youtube.com",
+            "youtubecreator.googleblog.com"
+          ]
+        },
+        {
+          "id": "youtube",
+          "name": "YouTube",
+          "defaultChecked": false,
+          "domains": [
+            "youtube.com",
+            "youtu.be",
+            "youtube-nocookie.com",
+            "googlevideo.com",
+            "ytimg.com",
+            "youtubei.googleapis.com",
+            "youtube.googleapis.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "pinterest",
+          "name": "Pinterest",
+          "defaultChecked": false,
+          "domains": [
+            "pinterest.com",
+            "pinimg.com",
+            "pin.it"
+          ]
+        },
+        {
+          "id": "snapchat",
+          "name": "Snapchat",
+          "defaultChecked": false,
+          "domains": [
+            "snapchat.com",
+            "sc-cdn.net",
+            "snap.com"
+          ]
+        },
+        {
+          "id": "quora",
+          "name": "Quora",
+          "defaultChecked": false,
+          "domains": [
+            "quora.com",
+            "quoracdn.net"
+          ]
+        },
+        {
+          "id": "medium",
+          "name": "Medium",
+          "defaultChecked": false,
+          "domains": [
+            "medium.com"
+          ]
+        },
+        {
+          "id": "substack",
+          "name": "Substack",
+          "defaultChecked": false,
+          "domains": [
+            "substack.com",
+            "substackcdn.com"
+          ]
+        },
+        {
+          "id": "bluesky",
+          "name": "Bluesky",
+          "defaultChecked": false,
+          "domains": [
+            "bsky.app",
+            "bsky.social",
+            "bsky.network",
+            "bsky.video"
+          ]
+        },
+        {
+          "id": "tumblr",
+          "name": "Tumblr",
+          "defaultChecked": false,
+          "domains": [
+            "tumblr.com"
+          ]
+        },
+        {
+          "id": "twitch",
+          "name": "Twitch",
+          "defaultChecked": false,
+          "domains": [
+            "twitch.tv",
+            "twitchcdn.net",
+            "ttvnw.net",
+            "jtvnw.net",
+            "twitchsvc.net"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "kick",
+          "name": "Kick",
+          "defaultChecked": false,
+          "domains": [
+            "kick.com"
+          ],
+          "note": "流量较大"
+        }
+      ]
+    },
+    {
+      "id": "chat",
+      "title": "通讯与远程协作",
+      "desc": "可按网站选择，也可从应用分流绑定整个客户端",
+      "items": [
+        {
+          "id": "discord",
+          "name": "Discord",
+          "defaultChecked": false,
+          "domains": [
+            "discord.com",
+            "discordapp.com",
+            "discordapp.net",
+            "discord.gg",
+            "discord.media",
+            "discordcdn.com",
+            "discord.co",
+            "discord.gift"
+          ],
+          "processNames": [
+            "Discord.exe"
+          ]
+        },
+        {
+          "id": "whatsapp",
+          "name": "WhatsApp",
+          "defaultChecked": false,
+          "domains": [
+            "whatsapp.com",
+            "whatsapp.net",
+            "wa.me"
+          ],
+          "processNames": [
+            "WhatsApp.exe"
+          ]
+        },
+        {
+          "id": "telegram",
+          "name": "Telegram",
+          "defaultChecked": false,
+          "domains": [
+            "telegram.org",
+            "telegram.me",
+            "telegram.dog",
+            "t.me",
+            "telegra.ph",
+            "telesco.pe",
+            "tdesktop.com",
+            "telegram-cdn.org"
+          ],
+          "processNames": [
+            "Telegram.exe"
+          ],
+          "cidrs": [
+            "91.108.56.0/22",
+            "91.108.4.0/22",
+            "91.108.8.0/22",
+            "91.108.16.0/22",
+            "91.108.12.0/22",
+            "149.154.160.0/20",
+            "91.105.192.0/23",
+            "91.108.20.0/22",
+            "185.76.151.0/24",
+            "2001:b28:f23d::/48",
+            "2001:b28:f23f::/48",
+            "2001:67c:4e8::/48",
+            "2001:b28:f23c::/48",
+            "2a0a:f280::/32"
+          ]
+        },
+        {
+          "id": "line",
+          "name": "LINE",
+          "defaultChecked": false,
+          "domains": [
+            "line.me",
+            "line-apps.com",
+            "line-scdn.net",
+            "line.naver.jp",
+            "line-cdn.net",
+            "line.biz"
+          ],
+          "processNames": [
+            "LINE.exe"
+          ]
+        },
+        {
+          "id": "slack",
+          "name": "Slack",
+          "defaultChecked": false,
+          "domains": [
+            "slack.com",
+            "slack-edge.com",
+            "slack-msgs.com",
+            "slack-files.com",
+            "slack-imgs.com",
+            "slackb.com"
+          ],
+          "processNames": [
+            "Slack.exe"
+          ]
+        },
+        {
+          "id": "teams",
+          "name": "Microsoft Teams",
+          "defaultChecked": false,
+          "domains": [
+            "teams.microsoft.com",
+            "teams.live.com",
+            "teams.cloud.microsoft",
+            "skype.com",
+            "teams.cdn.office.net"
+          ],
+          "processNames": [
+            "ms-teams.exe",
+            "Teams.exe"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "zoom",
+          "name": "Zoom",
+          "defaultChecked": false,
+          "domains": [
+            "zoom.us",
+            "zoom.com",
+            "zoomcdn.net"
+          ],
+          "processNames": [
+            "Zoom.exe"
+          ],
+          "note": "流量较大",
+          "cidrs": [
+            "3.7.35.0/25",
+            "3.235.82.0/23",
+            "3.235.96.26/31",
+            "3.235.96.158/31",
+            "15.220.80.0/24",
+            "15.220.81.0/25",
+            "18.254.23.128/25",
+            "18.254.61.0/25",
+            "20.203.158.80/28",
+            "20.203.190.192/26",
+            "52.61.100.128/25",
+            "64.211.144.0/24",
+            "64.224.32.0/19",
+            "69.174.110.0/23",
+            "101.36.167.0/24",
+            "101.36.170.0/23",
+            "103.122.166.0/23",
+            "111.33.115.0/25",
+            "111.33.181.0/25",
+            "115.110.154.192/26",
+            "115.114.56.192/26",
+            "115.114.115.0/26",
+            "115.114.131.0/26",
+            "121.244.146.0/27",
+            "134.224.0.0/16",
+            "137.66.128.0/17",
+            "144.195.0.0/16",
+            "147.124.96.0/19",
+            "149.137.0.0/17",
+            "156.45.0.0/17",
+            "159.124.0.0/16",
+            "160.1.56.128/25",
+            "161.199.136.0/22",
+            "162.12.232.0/22",
+            "162.255.36.0/22",
+            "166.108.64.0/18",
+            "168.140.0.0/17",
+            "170.114.0.0/16",
+            "173.231.80.0/20",
+            "192.204.12.0/23",
+            "198.251.128.0/17",
+            "203.200.219.128/27",
+            "204.80.104.0/21",
+            "206.247.0.0/16",
+            "221.122.63.0/24",
+            "221.122.64.0/24",
+            "221.122.88.64/27",
+            "221.122.88.128/25",
+            "221.122.89.128/25",
+            "221.123.139.192/27",
+            "2407:30c0::/32",
+            "2600:9000:2600::/48",
+            "2620:123:2000::/40"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "shop",
+      "title": "电商与独立站",
+      "desc": "细分后台规则优先于同一平台的主站",
+      "items": [
+        {
+          "id": "amazon",
+          "name": "Amazon · 买家站",
+          "defaultChecked": false,
+          "domains": [
+            "amazon.com",
+            "amazon.ca",
+            "amazon.com.mx",
+            "amazon.com.br",
+            "amazon.co.uk",
+            "amazon.fr",
+            "amazon.de",
+            "amazon.es",
+            "amazon.it",
+            "amazon.nl",
+            "amazon.pl",
+            "amazon.se",
+            "amazon.com.be",
+            "amazon.ie",
+            "amazon.co.jp",
+            "amazon.in",
+            "amazon.com.au",
+            "amazon.sg",
+            "amazon.ae",
+            "amazon.sa",
+            "amazon.eg",
+            "amazon.com.tr",
+            "amazon.co.za",
+            "media-amazon.com",
+            "ssl-images-amazon.com"
+          ]
+        },
+        {
+          "id": "amazon-seller",
+          "name": "Amazon Seller Central",
+          "defaultChecked": false,
+          "domains": [
+            "sellercentral.amazon.com",
+            "sellercentral-europe.amazon.com",
+            "sellercentral.amazon.co.jp",
+            "sellercentral.amazon.co.uk",
+            "sellercentral.amazon.de",
+            "sellercentral.amazon.in",
+            "sellercentral.amazon.ca",
+            "sellercentral.amazon.com.au",
+            "sellercentral.amazon.sg",
+            "sellercentral.amazon.com.mx"
+          ]
+        },
+        {
+          "id": "tiktok-shop",
+          "name": "TikTok Shop",
+          "defaultChecked": false,
+          "domains": [
+            "shop.tiktok.com",
+            "seller.tiktok.com",
+            "seller-us.tiktok.com",
+            "seller-uk.tiktok.com",
+            "seller-sg.tiktok.com",
+            "seller-my.tiktok.com",
+            "seller-th.tiktok.com",
+            "seller-vn.tiktok.com",
+            "seller-ph.tiktok.com",
+            "seller-id.tiktok.com",
+            "seller-global.tiktok.com",
+            "seller.tiktokglobalshop.com",
+            "tiktokshop.com",
+            "tiktokglobalshop.com"
+          ]
+        },
+        {
+          "id": "etsy",
+          "name": "Etsy",
+          "defaultChecked": false,
+          "domains": [
+            "etsy.com",
+            "etsy.me",
+            "etsystatic.com"
+          ]
+        },
+        {
+          "id": "shopify",
+          "name": "Shopify",
+          "defaultChecked": false,
+          "domains": [
+            "shopify.com",
+            "myshopify.com",
+            "shopifycdn.com",
+            "shopifycloud.com",
+            "shop.app"
+          ]
+        },
+        {
+          "id": "ebay",
+          "name": "eBay",
+          "defaultChecked": false,
+          "domains": [
+            "ebay.com",
+            "ebay.co.uk",
+            "ebay.ca",
+            "ebay.com.au",
+            "ebay.de",
+            "ebay.fr",
+            "ebay.it",
+            "ebay.es",
+            "ebayimg.com",
+            "ebaystatic.com"
+          ]
+        },
+        {
+          "id": "walmart",
+          "name": "Walmart Marketplace",
+          "defaultChecked": false,
+          "domains": [
+            "walmart.com",
+            "walmart.ca",
+            "walmartimages.com",
+            "wmtstatic.com"
+          ]
+        },
+        {
+          "id": "temu",
+          "name": "Temu",
+          "defaultChecked": false,
+          "domains": [
+            "temu.com",
+            "temu.to"
+          ]
+        },
+        {
+          "id": "shein",
+          "name": "SHEIN",
+          "defaultChecked": false,
+          "domains": [
+            "shein.com",
+            "shein.co.uk",
+            "shein.co.jp",
+            "ltwebstatic.com"
+          ]
+        },
+        {
+          "id": "aliexpress",
+          "name": "AliExpress",
+          "defaultChecked": false,
+          "domains": [
+            "aliexpress.com",
+            "aliexpress.us",
+            "aliexpress.ru",
+            "aliexpress.co.kr",
+            "aliexpress-media.com"
+          ]
+        },
+        {
+          "id": "mercari",
+          "name": "Mercari 日本 · 美国",
+          "defaultChecked": false,
+          "domains": [
+            "mercari.com",
+            "mercari.jp",
+            "mercdn.net",
+            "mercari-shops.com"
+          ]
+        },
+        {
+          "id": "rakuten",
+          "name": "Rakuten",
+          "defaultChecked": false,
+          "domains": [
+            "rakuten.co.jp",
+            "rakuten.com",
+            "rakuten.ne.jp",
+            "rakuten-static.com"
+          ]
+        },
+        {
+          "id": "shopee",
+          "name": "Shopee",
+          "defaultChecked": false,
+          "domains": [
+            "shopee.com",
+            "shopee.sg",
+            "shopee.tw",
+            "shopee.com.my",
+            "shopee.co.id",
+            "shopee.ph",
+            "shopee.vn",
+            "shopee.co.th",
+            "shopee.com.br",
+            "shopee.com.mx",
+            "shopeemobile.com",
+            "susercontent.com"
+          ]
+        },
+        {
+          "id": "lazada",
+          "name": "Lazada",
+          "defaultChecked": false,
+          "domains": [
+            "lazada.com",
+            "lazada.sg",
+            "lazada.co.id",
+            "lazada.com.my",
+            "lazada.co.th",
+            "lazada.vn",
+            "lazada.com.ph",
+            "slatic.net"
+          ]
+        },
+        {
+          "id": "mercado",
+          "name": "Mercado Libre",
+          "defaultChecked": false,
+          "domains": [
+            "mercadolibre.com",
+            "mercadolibre.com.mx",
+            "mercadolibre.com.ar",
+            "mercadolivre.com.br",
+            "mercadolibre.cl",
+            "mercadolibre.com.co",
+            "mlstatic.com"
+          ]
+        },
+        {
+          "id": "ozon",
+          "name": "Ozon",
+          "defaultChecked": false,
+          "domains": [
+            "ozon.ru",
+            "ozon.com",
+            "ozonusercontent.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ads",
+      "title": "广告与商家后台",
+      "desc": "只选择需要管理的广告平台",
+      "items": [
+        {
+          "id": "meta-ads",
+          "name": "Meta Ads Manager",
+          "defaultChecked": false,
+          "domains": [
+            "adsmanager.facebook.com",
+            "business.facebook.com",
+            "ads.facebook.com"
+          ]
+        },
+        {
+          "id": "google-ads",
+          "name": "Google Ads",
+          "defaultChecked": false,
+          "domains": [
+            "ads.google.com",
+            "adwords.google.com",
+            "googleads.googleapis.com",
+            "ads.google.cn"
+          ]
+        },
+        {
+          "id": "tiktok-ads",
+          "name": "TikTok Ads Manager",
+          "defaultChecked": false,
+          "domains": [
+            "ads.tiktok.com",
+            "business.tiktok.com"
+          ]
+        },
+        {
+          "id": "microsoft-ads",
+          "name": "Microsoft Ads",
+          "defaultChecked": false,
+          "domains": [
+            "ads.microsoft.com",
+            "advertising.microsoft.com",
+            "bingads.microsoft.com"
+          ]
+        },
+        {
+          "id": "pinterest-ads",
+          "name": "Pinterest Ads",
+          "defaultChecked": false,
+          "domains": [
+            "ads.pinterest.com",
+            "business.pinterest.com"
+          ]
+        },
+        {
+          "id": "taboola",
+          "name": "Taboola",
+          "defaultChecked": false,
+          "domains": [
+            "taboola.com",
+            "taboolasyndication.com"
+          ]
+        },
+        {
+          "id": "applovin",
+          "name": "AppLovin",
+          "defaultChecked": false,
+          "domains": [
+            "applovin.com",
+            "applvn.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pay",
+      "title": "支付与跨境收款",
+      "desc": "请遵守平台的账户与地区要求",
+      "items": [
+        {
+          "id": "paypal",
+          "name": "PayPal",
+          "defaultChecked": false,
+          "domains": [
+            "paypal.com",
+            "paypal.me",
+            "paypalobjects.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "stripe",
+          "name": "Stripe",
+          "defaultChecked": false,
+          "domains": [
+            "stripe.com",
+            "stripe.network",
+            "stripeassets.com",
+            "stripecdn.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "lemon",
+          "name": "Lemon Squeezy",
+          "defaultChecked": false,
+          "domains": [
+            "lemonsqueezy.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "paddle",
+          "name": "Paddle",
+          "defaultChecked": false,
+          "domains": [
+            "paddle.com",
+            "paddle.net"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "gumroad",
+          "name": "Gumroad",
+          "defaultChecked": false,
+          "domains": [
+            "gumroad.com",
+            "gum.co",
+            "gumroadusercontent.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "wise",
+          "name": "Wise",
+          "defaultChecked": false,
+          "domains": [
+            "wise.com",
+            "transferwise.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "payoneer",
+          "name": "Payoneer",
+          "defaultChecked": false,
+          "domains": [
+            "payoneer.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "airwallex",
+          "name": "Airwallex",
+          "defaultChecked": false,
+          "domains": [
+            "airwallex.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "pingpong",
+          "name": "PingPong",
+          "defaultChecked": false,
+          "domains": [
+            "pingpongx.com",
+            "pingpongx.cn"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "mercury",
+          "name": "Mercury",
+          "defaultChecked": false,
+          "domains": [
+            "mercury.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "relay",
+          "name": "Relay",
+          "defaultChecked": false,
+          "domains": [
+            "relayfi.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "brex",
+          "name": "Brex",
+          "defaultChecked": false,
+          "domains": [
+            "brex.com"
+          ],
+          "note": "核对地区限制"
+        }
+      ]
+    },
+    {
+      "id": "banks",
+      "title": "银行与券商",
+      "desc": "仅在平台允许的地区使用",
+      "items": [
+        {
+          "id": "ibkr",
+          "name": "Interactive Brokers",
+          "defaultChecked": false,
+          "domains": [
+            "interactivebrokers.com",
+            "interactivebrokers.co.uk",
+            "interactivebrokers.com.hk",
+            "interactivebrokers.com.sg",
+            "ibkr.com",
+            "ibkr.info"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "schwab",
+          "name": "Charles Schwab",
+          "defaultChecked": false,
+          "domains": [
+            "schwab.com",
+            "schwabcdn.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "fidelity",
+          "name": "Fidelity",
+          "defaultChecked": false,
+          "domains": [
+            "fidelity.com",
+            "fidelityinvestments.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "moomoo",
+          "name": "Futu · Moomoo",
+          "defaultChecked": false,
+          "domains": [
+            "moomoo.com",
+            "futuinc.com",
+            "futunn.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "revolut",
+          "name": "Revolut",
+          "defaultChecked": false,
+          "domains": [
+            "revolut.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "n26",
+          "name": "N26",
+          "defaultChecked": false,
+          "domains": [
+            "n26.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "monzo",
+          "name": "Monzo",
+          "defaultChecked": false,
+          "domains": [
+            "monzo.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "hsbc",
+          "name": "HSBC",
+          "defaultChecked": false,
+          "domains": [
+            "hsbc.com",
+            "hsbc.co.uk",
+            "hsbc.com.hk",
+            "hsbc.com.sg",
+            "hsbc.ca"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "ocbc",
+          "name": "OCBC",
+          "defaultChecked": false,
+          "domains": [
+            "ocbc.com",
+            "ocbc.com.hk"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "citi",
+          "name": "Citi",
+          "defaultChecked": false,
+          "domains": [
+            "citi.com",
+            "citibank.com",
+            "citibank.com.hk",
+            "citibank.com.sg"
+          ],
+          "note": "核对地区限制"
+        }
+      ]
+    },
+    {
+      "id": "web3",
+      "title": "数字资产与 Web3",
+      "desc": "平台适用地区各异，请先核对当地法规及服务条款",
+      "items": [
+        {
+          "id": "coinbase",
+          "name": "Coinbase",
+          "defaultChecked": false,
+          "domains": [
+            "coinbase.com",
+            "coinbasecloud.net"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "kraken",
+          "name": "Kraken",
+          "defaultChecked": false,
+          "domains": [
+            "kraken.com",
+            "krakenassets.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "binance",
+          "name": "Binance",
+          "defaultChecked": false,
+          "domains": [
+            "binance.com",
+            "bnbstatic.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "okx",
+          "name": "OKX",
+          "defaultChecked": false,
+          "domains": [
+            "okx.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "bybit",
+          "name": "Bybit",
+          "defaultChecked": false,
+          "domains": [
+            "bybit.com",
+            "bybitglobal.com",
+            "bycsi.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "bitget",
+          "name": "Bitget",
+          "defaultChecked": false,
+          "domains": [
+            "bitget.com",
+            "bitgetimg.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "polymarket",
+          "name": "Polymarket",
+          "defaultChecked": false,
+          "domains": [
+            "polymarket.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "galxe",
+          "name": "Galxe",
+          "defaultChecked": false,
+          "domains": [
+            "galxe.com"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "zealy",
+          "name": "Zealy",
+          "defaultChecked": false,
+          "domains": [
+            "zealy.io"
+          ],
+          "note": "核对地区限制"
+        },
+        {
+          "id": "layer3",
+          "name": "Layer3",
+          "defaultChecked": false,
+          "domains": [
+            "layer3.xyz"
+          ],
+          "note": "核对地区限制"
+        }
+      ]
+    },
+    {
+      "id": "accounts",
+      "title": "账号与开发者平台",
+      "desc": "共享登录域名可能同时影响多个应用",
+      "items": [
+        {
+          "id": "google-login",
+          "name": "Google 账号",
+          "defaultChecked": false,
+          "domains": [
+            "accounts.google.com",
+            "accounts.google.co.jp",
+            "oauth2.googleapis.com",
+            "accounts.youtube.com",
+            "myaccount.google.com"
+          ]
+        },
+        {
+          "id": "gmail",
+          "name": "Gmail",
+          "defaultChecked": false,
+          "domains": [
+            "mail.google.com",
+            "gmail.com",
+            "gmail.googleapis.com",
+            "mail-attachment.googleusercontent.com"
+          ]
+        },
+        {
+          "id": "gvoice",
+          "name": "Google Voice",
+          "defaultChecked": false,
+          "domains": [
+            "voice.google.com",
+            "voice-pa.googleapis.com"
+          ]
+        },
+        {
+          "id": "play-console",
+          "name": "Google Play Console",
+          "defaultChecked": false,
+          "domains": [
+            "play.google.com",
+            "playconsole.google.com",
+            "androidpublisher.googleapis.com"
+          ]
+        },
+        {
+          "id": "apple-id",
+          "name": "Apple 账户",
+          "defaultChecked": false,
+          "domains": [
+            "account.apple.com",
+            "appleid.apple.com",
+            "idmsa.apple.com",
+            "appleid.cdn-apple.com",
+            "iforgot.apple.com"
+          ]
+        },
+        {
+          "id": "appstore-connect",
+          "name": "App Store Connect",
+          "defaultChecked": false,
+          "domains": [
+            "appstoreconnect.apple.com",
+            "developer.apple.com",
+            "developerservices2.apple.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cloud",
+      "title": "云服务与域名",
+      "desc": "优先覆盖登录、控制台和管理接口，不包含共享云主机网段",
+      "items": [
+        {
+          "id": "oracle",
+          "name": "Oracle Cloud",
+          "defaultChecked": false,
+          "domains": [
+            "cloud.oracle.com",
+            "console.oraclecloud.com",
+            "login.oracle.com",
+            "profile.oracle.com"
+          ]
+        },
+        {
+          "id": "aws",
+          "name": "AWS",
+          "defaultChecked": false,
+          "domains": [
+            "aws.amazon.com",
+            "console.aws.amazon.com",
+            "signin.aws.amazon.com",
+            "awsapps.com",
+            "console.amazonaws.cn"
+          ]
+        },
+        {
+          "id": "gcp",
+          "name": "Google Cloud",
+          "defaultChecked": false,
+          "domains": [
+            "cloud.google.com",
+            "console.cloud.google.com",
+            "cloudresourcemanager.googleapis.com",
+            "cloudbilling.googleapis.com"
+          ]
+        },
+        {
+          "id": "azure",
+          "name": "Microsoft Azure",
+          "defaultChecked": false,
+          "domains": [
+            "portal.azure.com",
+            "azure.microsoft.com",
+            "management.azure.com",
+            "login.microsoftonline.com",
+            "portal.azure.net"
+          ]
+        },
+        {
+          "id": "cloudflare",
+          "name": "Cloudflare 控制台",
+          "defaultChecked": false,
+          "domains": [
+            "dash.cloudflare.com",
+            "api.cloudflare.com",
+            "developers.cloudflare.com"
+          ]
+        },
+        {
+          "id": "vercel",
+          "name": "Vercel",
+          "defaultChecked": false,
+          "domains": [
+            "vercel.com"
+          ]
+        },
+        {
+          "id": "netlify",
+          "name": "Netlify",
+          "defaultChecked": false,
+          "domains": [
+            "netlify.com"
+          ]
+        },
+        {
+          "id": "supabase",
+          "name": "Supabase",
+          "defaultChecked": false,
+          "domains": [
+            "supabase.com",
+            "api.supabase.com"
+          ]
+        },
+        {
+          "id": "railway",
+          "name": "Railway",
+          "defaultChecked": false,
+          "domains": [
+            "railway.com"
+          ]
+        },
+        {
+          "id": "render",
+          "name": "Render",
+          "defaultChecked": false,
+          "domains": [
+            "render.com"
+          ]
+        },
+        {
+          "id": "fly",
+          "name": "Fly.io",
+          "defaultChecked": false,
+          "domains": [
+            "fly.io"
+          ]
+        },
+        {
+          "id": "neon",
+          "name": "Neon",
+          "defaultChecked": false,
+          "domains": [
+            "neon.tech"
+          ]
+        },
+        {
+          "id": "namecheap",
+          "name": "Namecheap",
+          "defaultChecked": false,
+          "domains": [
+            "namecheap.com",
+            "namecheapapps.com"
+          ]
+        },
+        {
+          "id": "porkbun",
+          "name": "Porkbun",
+          "defaultChecked": false,
+          "domains": [
+            "porkbun.com"
+          ]
+        },
+        {
+          "id": "spaceship",
+          "name": "Spaceship",
+          "defaultChecked": false,
+          "domains": [
+            "spaceship.com"
+          ]
+        },
+        {
+          "id": "godaddy",
+          "name": "GoDaddy",
+          "defaultChecked": false,
+          "domains": [
+            "godaddy.com",
+            "godaddy.net"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "work",
+      "title": "远程工作与调研",
+      "desc": "仅使用本人有权访问的服务",
+      "items": [
+        {
+          "id": "upwork",
+          "name": "Upwork",
+          "defaultChecked": false,
+          "domains": [
+            "upwork.com",
+            "upworkcdn.com"
+          ]
+        },
+        {
+          "id": "fiverr",
+          "name": "Fiverr",
+          "defaultChecked": false,
+          "domains": [
+            "fiverr.com",
+            "fiverrcdn.com"
+          ]
+        },
+        {
+          "id": "toptal",
+          "name": "Toptal",
+          "defaultChecked": false,
+          "domains": [
+            "toptal.com"
+          ]
+        },
+        {
+          "id": "outlier",
+          "name": "Outlier",
+          "defaultChecked": false,
+          "domains": [
+            "outlier.ai"
+          ]
+        },
+        {
+          "id": "scale",
+          "name": "Scale AI",
+          "defaultChecked": false,
+          "domains": [
+            "scale.com",
+            "scale.ai"
+          ]
+        },
+        {
+          "id": "remotasks",
+          "name": "Remotasks",
+          "defaultChecked": false,
+          "domains": [
+            "remotasks.com"
+          ]
+        },
+        {
+          "id": "dataannotation",
+          "name": "DataAnnotation",
+          "defaultChecked": false,
+          "domains": [
+            "dataannotation.tech"
+          ]
+        },
+        {
+          "id": "alignerr",
+          "name": "Alignerr",
+          "defaultChecked": false,
+          "domains": [
+            "alignerr.com"
+          ]
+        },
+        {
+          "id": "prolific",
+          "name": "Prolific",
+          "defaultChecked": false,
+          "domains": [
+            "prolific.com",
+            "prolific.co"
+          ]
+        },
+        {
+          "id": "cloudresearch",
+          "name": "CloudResearch",
+          "defaultChecked": false,
+          "domains": [
+            "cloudresearch.com"
+          ]
+        },
+        {
+          "id": "swagbucks",
+          "name": "Swagbucks",
+          "defaultChecked": false,
+          "domains": [
+            "swagbucks.com"
+          ]
+        },
+        {
+          "id": "usertesting",
+          "name": "UserTesting",
+          "defaultChecked": false,
+          "domains": [
+            "usertesting.com"
+          ]
+        },
+        {
+          "id": "deel",
+          "name": "Deel",
+          "defaultChecked": false,
+          "domains": [
+            "deel.com"
+          ]
+        },
+        {
+          "id": "remote",
+          "name": "Remote",
+          "defaultChecked": false,
+          "domains": [
+            "remote.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "office",
+      "title": "效率与协作",
+      "desc": "文件同步会占用专线流量",
+      "items": [
+        {
+          "id": "notion",
+          "name": "Notion",
+          "defaultChecked": false,
+          "domains": [
+            "notion.so",
+            "notion.com",
+            "notion.site",
+            "notionusercontent.com",
+            "notion-static.com"
+          ],
+          "processNames": [
+            "Notion.exe"
+          ]
+        },
+        {
+          "id": "linear",
+          "name": "Linear",
+          "defaultChecked": false,
+          "domains": [
+            "linear.app",
+            "linearusercontent.com"
+          ],
+          "processNames": [
+            "Linear.exe"
+          ]
+        },
+        {
+          "id": "airtable",
+          "name": "Airtable",
+          "defaultChecked": false,
+          "domains": [
+            "airtable.com",
+            "airtableusercontent.com"
+          ]
+        },
+        {
+          "id": "zapier",
+          "name": "Zapier",
+          "defaultChecked": false,
+          "domains": [
+            "zapier.com"
+          ]
+        },
+        {
+          "id": "make",
+          "name": "Make",
+          "defaultChecked": false,
+          "domains": [
+            "make.com",
+            "integromat.com"
+          ]
+        },
+        {
+          "id": "loom",
+          "name": "Loom",
+          "defaultChecked": false,
+          "domains": [
+            "loom.com",
+            "loomcdn.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "dropbox",
+          "name": "Dropbox",
+          "defaultChecked": false,
+          "domains": [
+            "dropbox.com",
+            "dropboxapi.com",
+            "dropboxusercontent.com",
+            "dropboxstatic.com"
+          ],
+          "processNames": [
+            "Dropbox.exe"
+          ],
+          "note": "流量较大"
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "title": "流媒体与音乐",
+      "desc": "播放和缓存耗流量，建议按需启用",
+      "items": [
+        {
+          "id": "netflix",
+          "name": "Netflix",
+          "defaultChecked": false,
+          "domains": [
+            "netflix.com",
+            "netflix.net",
+            "nflxvideo.net",
+            "nflximg.net",
+            "nflximg.com",
+            "nflxso.net",
+            "nflxext.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "disney",
+          "name": "Disney+",
+          "defaultChecked": false,
+          "domains": [
+            "disneyplus.com",
+            "disney-plus.net",
+            "dssott.com",
+            "bamgrid.com",
+            "disneyplus.disney.co.jp"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "hulu",
+          "name": "Hulu",
+          "defaultChecked": false,
+          "domains": [
+            "hulu.com",
+            "huluim.com",
+            "hulustream.com",
+            "hulu.jp"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "max",
+          "name": "HBO Max",
+          "defaultChecked": false,
+          "domains": [
+            "hbomax.com",
+            "max.com",
+            "hbo.com",
+            "hbonow.com",
+            "hbomaxcdn.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "prime",
+          "name": "Prime Video",
+          "defaultChecked": false,
+          "domains": [
+            "primevideo.com",
+            "amazonvideo.com",
+            "aiv-cdn.net",
+            "aiv-delivery.net",
+            "atv-ps.amazon.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "apple-tv",
+          "name": "Apple TV+",
+          "defaultChecked": false,
+          "domains": [
+            "tv.apple.com",
+            "tv.apple.com.edgesuite.net",
+            "play.itunes.apple.com",
+            "tvapp.apple.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "paramount",
+          "name": "Paramount+",
+          "defaultChecked": false,
+          "domains": [
+            "paramountplus.com",
+            "cbsivideo.com",
+            "cbsistatic.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "peacock",
+          "name": "Peacock",
+          "defaultChecked": false,
+          "domains": [
+            "peacocktv.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "spotify",
+          "name": "Spotify",
+          "defaultChecked": false,
+          "domains": [
+            "spotify.com",
+            "scdn.co",
+            "spotifycdn.com",
+            "spotifycdn.net",
+            "spotify.net",
+            "spoti.fi"
+          ],
+          "processNames": [
+            "Spotify.exe"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "tidal",
+          "name": "Tidal",
+          "defaultChecked": false,
+          "domains": [
+            "tidal.com",
+            "tidalhifi.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "apple-music",
+          "name": "Apple Music",
+          "defaultChecked": false,
+          "domains": [
+            "music.apple.com",
+            "amp-api.music.apple.com",
+            "audio-ssl.itunes.apple.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "crunchyroll",
+          "name": "Crunchyroll",
+          "defaultChecked": false,
+          "domains": [
+            "crunchyroll.com",
+            "vrv.co"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "abema",
+          "name": "ABEMA",
+          "defaultChecked": false,
+          "domains": [
+            "abema.tv",
+            "abema.io",
+            "abema-tv.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "dmm",
+          "name": "DMM",
+          "defaultChecked": false,
+          "domains": [
+            "dmm.com",
+            "dmm.co.jp",
+            "dmmgames.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "tver",
+          "name": "TVer",
+          "defaultChecked": false,
+          "domains": [
+            "tver.jp",
+            "tver.co.jp"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "niconico",
+          "name": "NicoNico",
+          "defaultChecked": false,
+          "domains": [
+            "nicovideo.jp",
+            "niconico.com",
+            "nimg.jp"
+          ],
+          "note": "流量较大"
+        }
+      ]
+    },
+    {
+      "id": "games",
+      "title": "游戏商店",
+      "desc": "优先匹配商城和账号，不包含通用游戏下载 CDN",
+      "items": [
+        {
+          "id": "steam",
+          "name": "Steam 商店",
+          "defaultChecked": false,
+          "domains": [
+            "store.steampowered.com",
+            "login.steampowered.com",
+            "checkout.steampowered.com",
+            "steamcommunity.com",
+            "help.steampowered.com",
+            "steamstore-a.akamaihd.net"
+          ]
+        },
+        {
+          "id": "epic",
+          "name": "Epic Games Store",
+          "defaultChecked": false,
+          "domains": [
+            "store.epicgames.com",
+            "accounts.epicgames.com",
+            "account-public-service-prod03.ol.epicgames.com",
+            "www.epicgames.com"
+          ]
+        },
+        {
+          "id": "ps",
+          "name": "PlayStation Store",
+          "defaultChecked": false,
+          "domains": [
+            "store.playstation.com",
+            "direct.playstation.com",
+            "auth.api.sonyentertainmentnetwork.com",
+            "id.sonyentertainmentnetwork.com"
+          ]
+        },
+        {
+          "id": "nintendo",
+          "name": "Nintendo eShop",
+          "defaultChecked": false,
+          "domains": [
+            "accounts.nintendo.com",
+            "store-jp.nintendo.com",
+            "ec.nintendo.com",
+            "www.nintendo.com"
+          ]
+        },
+        {
+          "id": "xbox",
+          "name": "Xbox · Microsoft Store",
+          "defaultChecked": false,
+          "domains": [
+            "xbox.com",
+            "apps.microsoft.com",
+            "store.microsoft.com",
+            "login.live.com"
+          ]
+        },
+        {
+          "id": "roblox",
+          "name": "Roblox",
+          "defaultChecked": false,
+          "domains": [
+            "roblox.com",
+            "rbxcdn.com"
+          ],
+          "note": "流量较大"
+        },
+        {
+          "id": "riot",
+          "name": "Riot Games",
+          "defaultChecked": false,
+          "domains": [
+            "auth.riotgames.com",
+            "account.riotgames.com",
+            "login.riotgames.com",
+            "www.riotgames.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "guard",
+      "title": "验证组件与 IP 诊断",
+      "desc": "共享验证域名独立选择，不会改写整个 Google 或 Cloudflare 的流量",
+      "items": [
+        {
+          "id": "cf",
+          "name": "Cloudflare Turnstile",
+          "defaultChecked": true,
+          "domains": [
+            "challenges.cloudflare.com"
+          ]
+        },
+        {
+          "id": "recaptcha",
+          "name": "Google reCAPTCHA",
+          "defaultChecked": false,
+          "domains": [
+            "recaptcha.net",
+            "recaptcha.google.com",
+            "recaptchaenterprise.googleapis.com"
+          ]
+        },
+        {
+          "id": "hcaptcha",
+          "name": "hCaptcha",
+          "defaultChecked": false,
+          "domains": [
+            "hcaptcha.com"
+          ]
+        },
+        {
+          "id": "arkose",
+          "name": "Arkose Labs · FunCaptcha",
+          "defaultChecked": false,
+          "domains": [
+            "arkoselabs.com",
+            "funcaptcha.com"
+          ]
+        },
+        {
+          "id": "datadome",
+          "name": "DataDome",
+          "defaultChecked": false,
+          "domains": [
+            "datadome.co",
+            "captcha-delivery.com"
+          ]
+        },
+        {
+          "id": "perimeterx",
+          "name": "PerimeterX · HUMAN",
+          "defaultChecked": false,
+          "domains": [
+            "perimeterx.net",
+            "px-cloud.net",
+            "px-cdn.net",
+            "pxchk.net"
+          ]
+        },
+        {
+          "id": "ipcheck",
+          "name": "IP 检测与浏览器诊断",
+          "defaultChecked": true,
+          "domains": [
+            "ipinfo.io",
+            "scamalytics.com",
+            "ping0.cc",
+            "ipapi.is",
+            "ipdata.co",
+            "whoer.net",
+            "browserleaks.com",
+            "ipleak.net",
+            "ifconfig.me",
+            "ip.sb",
+            "ipify.org",
+            "ipwho.is",
+            "api.myip.com",
+            "ipapi.co",
+            "icanhazip.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "biz",
+      "title": "旧版组合",
+      "desc": "保留已经选用的组合，新配置可按服务单独选择",
+      "items": [
+        {
+          "id": "ecom",
+          "name": "Amazon · Shopify · eBay",
+          "defaultChecked": false,
+          "domains": [
+            "amazon.com",
+            "shopify.com",
+            "ebay.com"
+          ]
+        },
+        {
+          "id": "finance",
+          "name": "PayPal · Wise",
+          "defaultChecked": false,
+          "domains": [
+            "paypal.com",
+            "wise.com"
+          ]
+        },
+        {
+          "id": "dev",
+          "name": "GitHub · Vercel · Notion · Figma",
+          "defaultChecked": false,
+          "domains": [
+            "github.com",
+            "vercel.com",
+            "notion.so",
+            "figma.com"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "desktop",
+      "title": "浏览器进程",
+      "desc": "进程名快捷模板",
+      "items": [
+        {
+          "id": "browsers",
+          "name": "独立浏览器",
+          "defaultChecked": false,
+          "domains": [],
+          "processNames": [
+            "AdsPower Global.exe",
+            "BitBrowser.exe",
+            "Hubstudio.exe",
+            "MoreLogin.exe",
+            "RoxyBrowser.exe",
+            "Dolphin Anty.exe",
+            "brave.exe",
+            "firefox.exe",
+            "msedge.exe",
+            "chrome.exe"
+          ]
+        }
+      ]
+    }
+  ]
+}

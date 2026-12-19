@@ -1,0 +1,472 @@
+import {
+  ArrowBackRounded,
+  ContentCopyRounded,
+  LocalOfferRounded,
+  OpenInNewRounded,
+  RefreshRounded,
+} from '@mui/icons-material'
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  CircularProgress,
+  Stack,
+  Typography,
+} from '@mui/material'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { useEffect, useMemo, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router'
+
+import { BasePage } from '@/components/base'
+import {
+  inSetupOrder,
+  setupSteps,
+  useResourceCatalog,
+} from '@/hooks/use-resource-catalog'
+import { trackResourceEvent } from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
+import { openExternalUrl } from '@/utils/open-external-url'
+
+import './resources.scss'
+
+type CategoryFilter = 'all' | 'residential' | 'vps' | 'airport'
+
+const recommendationTags = ['稳定', '便宜', '国内友好'] as const
+
+const VALID_FILTERS = new Set<CategoryFilter>([
+  'all',
+  'residential',
+  'vps',
+  'airport',
+])
+
+const SOURCE_LABELS = {
+  remote: '云端最新',
+  cache: '本地缓存',
+  embedded: '内置目录',
+} as const
+
+const resolveTagColor = (style: string): 'success' | 'warning' | 'primary' => {
+  if (style === 'success') return 'success'
+  if (style === 'warning') return 'warning'
+  return 'primary'
+}
+
+const ResourcesPage = ({
+  initialCategory,
+  onReturn,
+}: {
+  initialCategory?: CategoryFilter
+  onReturn?: () => void
+} = {}) => {
+  const [localCategory, setLocalCategory] = useState(initialCategory)
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { data, isLoading, refresh, hasActiveCampaign, markCampaignSeen } =
+    useResourceCatalog()
+  const [refreshing, setRefreshing] = useState(false)
+  const [preference, setPreference] = useState('')
+
+  const queryCat = searchParams.get('cat') as CategoryFilter | null
+  const activeFilter: CategoryFilter =
+    localCategory ??
+    (queryCat && VALID_FILTERS.has(queryCat) ? queryCat : 'all')
+
+  useEffect(() => {
+    if (hasActiveCampaign) {
+      markCampaignSeen()
+    }
+  }, [hasActiveCampaign, markCampaignSeen])
+
+  const handleFilterChange = (next: CategoryFilter) => {
+    setPreference('')
+    if (onReturn) {
+      setLocalCategory(next)
+      return
+    }
+    if (next === 'all') {
+      setSearchParams({}, { replace: true })
+    } else {
+      setSearchParams({ cat: next }, { replace: true })
+    }
+  }
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    try {
+      const fresh = await refresh()
+      showNotice.success(
+        `服务商目录已更新（版本 ${fresh.catalog.version} · ${SOURCE_LABELS[fresh.source]}）`,
+      )
+    } catch (err) {
+      showNotice.error(`刷新失败：${String(err)}`)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  const handleOpenLink = (
+    url: string,
+    eventMeta?: {
+      eventType: 'provider_click' | 'campaign_click'
+      targetId: string
+      categoryId?: string
+    },
+  ) => {
+    if (eventMeta) {
+      void trackResourceEvent(
+        eventMeta.eventType,
+        eventMeta.targetId,
+        eventMeta.categoryId,
+      ).catch(() => {})
+    }
+    void openExternalUrl(url).catch((err) => {
+      showNotice.error(`无法打开外部链接：${String(err)}`)
+    })
+  }
+
+  const handleCopyCoupon = (coupon: string, campaignId?: string) => {
+    if (campaignId) {
+      void trackResourceEvent('coupon_copy', campaignId, 'campaign').catch(
+        () => {},
+      )
+    }
+    void writeText(coupon)
+      .then(() => {
+        showNotice.success(`已复制优惠码：${coupon}`)
+      })
+      .catch(() => showNotice.error('复制失败，请手动复制优惠码'))
+  }
+
+  const catalog = data?.catalog
+  const campaign =
+    data?.campaignActive && !preference && activeFilter === 'all'
+      ? catalog?.campaign
+      : undefined
+
+  const categories = useMemo(() => {
+    const all = catalog?.categories ?? []
+    if (activeFilter === 'all') return inSetupOrder(all)
+    return all.filter((c) => c.id === activeFilter)
+  }, [catalog, activeFilter])
+
+  const filteredCategories = preference
+    ? categories
+        .map((category) => ({
+          ...category,
+          providers: category.providers.filter((provider) =>
+            provider.tags.includes(preference),
+          ),
+        }))
+        .filter((category) => category.providers.length)
+    : categories
+  const tagged = categories.some((category) =>
+    category.providers.some((provider) => provider.tags.length),
+  )
+
+  return (
+    <BasePage
+      title="服务商推荐"
+      header={
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={
+              refreshing ? (
+                <CircularProgress size={14} />
+              ) : (
+                <RefreshRounded fontSize="small" />
+              )
+            }
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+          >
+            刷新推荐
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            startIcon={<ArrowBackRounded fontSize="small" />}
+            onClick={() =>
+              onReturn
+                ? onReturn()
+                : void navigate(
+                    activeFilter === 'airport'
+                      ? '/profile?import=url'
+                      : activeFilter === 'all'
+                        ? '/fixed-ip'
+                        : '/fixed-ip?step=' + activeFilter,
+                  )
+            }
+          >
+            {onReturn
+              ? '返回继续填写'
+              : {
+                  airport: '导入订阅',
+                  vps: '填写跳板',
+                  residential: '填写住宅 IP',
+                  all: '配置固定专线',
+                }[activeFilter]}
+          </Button>
+        </Stack>
+      }
+    >
+      <Stack className="provider-directory" spacing={2} sx={{ pb: 3 }}>
+        <div className="provider-guide">
+          <nav aria-label="搭建线路">
+            <Button
+              size="small"
+              aria-pressed={activeFilter === 'all'}
+              onClick={() => handleFilterChange('all')}
+            >
+              全部服务
+            </Button>
+            {setupSteps.map((category, i) => (
+              <Button
+                key={category}
+                aria-pressed={activeFilter === category}
+                size="small"
+                onClick={() => handleFilterChange(category)}
+              >
+                {i + 1} · {['机场订阅', '跳板 VPS', '住宅 IP'][i]}
+              </Button>
+            ))}
+          </nav>
+          <Typography variant="body2" color="text.secondary">
+            {
+              {
+                airport:
+                  '已有订阅可以直接导入。只使用两跳专线时，可跳过这一步。',
+                vps: '选择稳定的跳板主机。取得主机地址和登录方式后，返回专线设置部署跳板。',
+                residential:
+                  '选择住宅代理后，将跳板公网 IP 加入白名单，再填写代理地址和端口。',
+                all: '按需选择机场、跳板和出口。已有服务可直接使用，两跳专线可以跳过机场订阅。',
+              }[activeFilter]
+            }
+          </Typography>
+        </div>
+        {(tagged || preference) && (
+          <nav className="provider-filters" aria-label="按服务商标签筛选">
+            {['', ...recommendationTags].map((tag) => (
+              <Button
+                key={tag}
+                size="small"
+                aria-pressed={preference === tag}
+                onClick={() => setPreference(tag)}
+              >
+                {tag || '全部'}
+              </Button>
+            ))}
+            <span>
+              {filteredCategories.reduce(
+                (count, c) => count + c.providers.length,
+                0,
+              )}{' '}
+              家服务商
+            </span>
+          </nav>
+        )}
+        <div className="provider-meta">
+          <span>
+            {catalog?.disclosure ||
+              '使用推荐链接购买可能为 AnchorIP 带来佣金。'}
+          </span>
+          {data && (
+            <span>
+              v{data.catalog.version} · {SOURCE_LABELS[data.source]}
+            </span>
+          )}
+        </div>
+        {isLoading && !catalog && (
+          <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+            <CircularProgress />
+          </Box>
+        )}
+
+        {/* Active limited-time campaign banner (auto-hidden when expired) */}
+        {campaign && (
+          <Card
+            variant="outlined"
+            sx={{
+              borderRadius: 1,
+              boxShadow: 'none',
+              backgroundColor: 'action.hover',
+              '& .MuiCardContent-root:last-child': { p: 1.5 },
+            }}
+          >
+            <CardContent>
+              <Stack
+                direction={{ xs: 'column', md: 'row' }}
+                spacing={2}
+                sx={{
+                  justifyContent: 'space-between',
+                  alignItems: { xs: 'flex-start', md: 'center' },
+                }}
+              >
+                <Stack spacing={0.75} sx={{ flex: 1 }}>
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    useFlexGap
+                    sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                  >
+                    <Chip
+                      size="small"
+                      color="warning"
+                      icon={<LocalOfferRounded />}
+                      label={campaign.badge.replace(/^[^\p{L}\p{N}]+/u, '')}
+                    />
+                    <Typography variant="caption" color="text.secondary">
+                      有效期至{' '}
+                      {new Date(campaign.expiresAt).toLocaleDateString()}
+                    </Typography>
+                  </Stack>
+
+                  <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                    {campaign.title}
+                  </Typography>
+                  {campaign.desc && (
+                    <Typography variant="body2" color="text.secondary">
+                      {campaign.desc}
+                    </Typography>
+                  )}
+                </Stack>
+
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  {campaign.coupon && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      color="warning"
+                      startIcon={<ContentCopyRounded fontSize="small" />}
+                      onClick={() =>
+                        handleCopyCoupon(campaign.coupon ?? '', campaign.id)
+                      }
+                    >
+                      优惠码：{campaign.coupon}
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    variant="contained"
+                    endIcon={<OpenInNewRounded fontSize="small" />}
+                    onClick={() =>
+                      handleOpenLink(campaign.url, {
+                        eventType: 'campaign_click',
+                        targetId: campaign.id,
+                        categoryId: 'campaign',
+                      })
+                    }
+                  >
+                    {campaign.ctaText.replace(/\s*↗\s*$/, '')}
+                  </Button>
+                </Stack>
+              </Stack>
+            </CardContent>
+          </Card>
+        )}
+
+        {!isLoading && !filteredCategories.length && (
+          <Alert severity="info">
+            {preference
+              ? '没有符合此标签的服务商，请切换标签或选择「全部」。'
+              : '该分类暂无推荐，可以使用自己的服务或刷新目录。'}
+          </Alert>
+        )}
+        {filteredCategories.map((category) => (
+          <section key={category.id} className="provider-list">
+            <div className="provider-heading">
+              <h2>{category.title.replace(/^[①②③]\s*/, '')}</h2>
+              <span>{category.subtitle}</span>
+            </div>
+            {!category.providers.length && (
+              <Alert severity="info">
+                暂无服务商，可以使用已有服务继续配置。
+              </Alert>
+            )}
+            {category.providers.map((provider) => (
+              <article key={provider.id}>
+                <div>
+                  <div className="provider-identity">
+                    <h3>{provider.name}</h3>
+                    {provider.tags.map((tag) => (
+                      <span key={tag} className="provider-tag" data-tag={tag}>
+                        {tag}
+                      </span>
+                    ))}
+                    {(!provider.tags.length ||
+                      !provider.tags.some((tag) =>
+                        provider.positionTag.includes(tag),
+                      )) && (
+                      <Typography
+                        variant="caption"
+                        color={resolveTagColor(provider.tagStyle) + '.main'}
+                      >
+                        {provider.positionTag.replace(/^[^\p{L}\p{N}]+/u, '')}
+                      </Typography>
+                    )}
+                    {provider.promoBadge && (
+                      <Typography variant="caption" color="warning.main">
+                        {provider.promoBadge}
+                      </Typography>
+                    )}
+                  </div>
+                  <p>{provider.summary}</p>
+                  <div className="provider-facts">
+                    {provider.payments.map((method) => (
+                      <span
+                        key={method}
+                        className="provider-payment"
+                        data-payment={method}
+                      >
+                        {method}
+                      </span>
+                    ))}
+                    {!!provider.highlights.length && (
+                      <details>
+                        <summary>服务详情</summary>
+                        <ul>
+                          {provider.highlights.map((highlight) => (
+                            <li key={highlight}>{highlight}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                </div>
+                <div className="provider-action">
+                  <strong>{provider.price}</strong>
+                  <Button
+                    variant="outlined"
+                    size="small"
+                    endIcon={<OpenInNewRounded fontSize="small" />}
+                    onClick={() =>
+                      handleOpenLink(provider.url, {
+                        eventType: 'provider_click',
+                        targetId: provider.id,
+                        categoryId: category.id,
+                      })
+                    }
+                  >
+                    {provider.ctaText.replace(/\s*↗\s*$/, '')}
+                  </Button>
+                </div>
+              </article>
+            ))}
+          </section>
+        ))}
+      </Stack>
+    </BasePage>
+  )
+}
+
+export default ResourcesPage

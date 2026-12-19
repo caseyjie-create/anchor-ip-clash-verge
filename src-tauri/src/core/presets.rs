@@ -1,0 +1,305 @@
+use crate::core::resources::ResourceSource;
+use crate::utils::dirs;
+use chrono::{DateTime, Utc};
+use clash_verge_config_render::{PresetCategory, preset_categories};
+use clash_verge_logging::{Type, logging};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+const CACHE_TTL_SECS: i64 = 10 * 60;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const REMOTE_PRESET_URLS: &[&str] =
+    &["https://raw.githubusercontent.com/caseyjie-create/anchor-ip/main/docs/presets.sample.json"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetCatalogPayload {
+    pub version: String,
+    #[serde(default)]
+    pub catalog_revision: Option<u32>,
+    pub categories: Vec<PresetCategory>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetCatalogResponse {
+    pub source: ResourceSource,
+    pub version: String,
+    pub fetched_at: Option<String>,
+    pub categories: Vec<PresetCategory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedPresets {
+    etag: Option<String>,
+    fetched_at: DateTime<Utc>,
+    payload: PresetCatalogPayload,
+}
+
+fn builtin_payload() -> PresetCatalogPayload {
+    serde_json::from_str(include_str!("../../../docs/presets.sample.json")).expect("invalid embedded presets")
+}
+
+fn effective_categories(payload: PresetCatalogPayload) -> Vec<PresetCategory> {
+    if payload.catalog_revision.unwrap_or_default() >= 2 {
+        return payload.categories;
+    }
+    let mut categories = preset_categories();
+    for mut remote in payload.categories {
+        remote.items.retain_mut(|item| {
+            let Some(base) = categories
+                .iter_mut()
+                .flat_map(|c| &mut c.items)
+                .find(|i| i.id == item.id)
+            else {
+                return true;
+            };
+            for domain in &item.domains {
+                // The original seed bundled shared identity hosts and unrelated services together.
+                if !matches!(
+                    (item.id.as_str(), domain.as_str()),
+                    ("openai", "auth0.com")
+                        | ("tiktok", "byteoversea.com")
+                        | ("cursor", "perplexity.ai")
+                        | ("reddit", "linkedin.com")
+                ) && !base.domains.contains(domain)
+                {
+                    base.domains.push(domain.clone());
+                }
+            }
+            base.default_checked = item.default_checked;
+            false
+        });
+        if let Some(category) = categories.iter_mut().find(|c| c.id == remote.id) {
+            category.items.extend(remote.items);
+        } else if !remote.items.is_empty() {
+            categories.push(remote);
+        }
+    }
+    categories
+}
+
+async fn read_cache() -> Option<CachedPresets> {
+    let path = dirs::presets_cache_path().ok()?;
+    let raw = tokio::fs::read_to_string(&path).await.ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+async fn write_cache(entry: &CachedPresets) {
+    let Ok(path) = dirs::presets_cache_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    if let Ok(json) = serde_json::to_string_pretty(entry)
+        && let Err(err) = tokio::fs::write(&path, json).await
+    {
+        logging!(warn, Type::File, "failed to persist presets cache: {err}");
+    }
+}
+
+enum FetchOutcome {
+    Updated {
+        payload: Box<PresetCatalogPayload>,
+        etag: Option<String>,
+    },
+    NotModified,
+}
+
+async fn fetch_remote_presets(etag: Option<&str>) -> Option<FetchOutcome> {
+    let client = reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .user_agent(concat!("AnchorIP/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .ok()?;
+
+    let custom_url = std::env::var("ANCHOR_IP_PRESETS_URL").ok();
+    let api_url = crate::core::telemetry::control_plane_base_url().map(|base| format!("{base}/api/v1/presets.json"));
+    let urls: Vec<&str> = custom_url
+        .as_deref()
+        .into_iter()
+        .chain(api_url.as_deref())
+        .chain(REMOTE_PRESET_URLS.iter().copied().filter(|_| etag.is_none()))
+        .collect();
+
+    for url in urls {
+        let mut req = client.get(url);
+        if let Some(tag) = etag.filter(|t| !t.is_empty()) {
+            req = req.header(reqwest::header::IF_NONE_MATCH, tag);
+        }
+
+        match req.send().await {
+            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+                return Some(FetchOutcome::NotModified);
+            }
+            Ok(resp) if resp.status().is_success() => {
+                let new_etag = resp
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                match resp.json::<PresetCatalogPayload>().await {
+                    Ok(payload) if !payload.categories.is_empty() => {
+                        return Some(FetchOutcome::Updated {
+                            payload: Box::new(payload),
+                            etag: new_etag,
+                        });
+                    }
+                    Ok(_) => logging!(warn, Type::Network, "remote presets.json had empty categories"),
+                    Err(err) => logging!(warn, Type::Network, "failed to parse remote presets.json: {err}"),
+                }
+            }
+            Ok(resp) => logging!(
+                debug,
+                Type::Network,
+                "remote presets.json returned HTTP {}",
+                resp.status()
+            ),
+            Err(err) => logging!(debug, Type::Network, "remote presets.json fetch failed: {err}"),
+        }
+    }
+
+    None
+}
+
+/// Fast local read for the config render pipeline (never blocks rendering on network I/O).
+pub async fn load_cached_or_builtin_presets() -> Vec<PresetCategory> {
+    if let Some(entry) = read_cache().await
+        && !entry.payload.categories.is_empty()
+    {
+        return effective_categories(entry.payload);
+    }
+    preset_categories()
+}
+
+pub async fn get_preset_catalog(force_refresh: bool) -> PresetCatalogResponse {
+    let now = Utc::now();
+    let cached = read_cache().await;
+
+    if !force_refresh
+        && let Some(ref entry) = cached
+        && (now - entry.fetched_at).num_seconds() < CACHE_TTL_SECS
+    {
+        return PresetCatalogResponse {
+            source: ResourceSource::Cache,
+            version: entry.payload.version.clone(),
+            fetched_at: Some(entry.fetched_at.to_rfc3339()),
+            categories: effective_categories(entry.payload.clone()),
+        };
+    }
+
+    let etag = cached.as_ref().and_then(|c| c.etag.as_deref());
+    match fetch_remote_presets(etag).await {
+        Some(FetchOutcome::Updated { payload, etag }) => {
+            let payload = *payload;
+            let entry = CachedPresets {
+                etag,
+                fetched_at: now,
+                payload: payload.clone(),
+            };
+            write_cache(&entry).await;
+            PresetCatalogResponse {
+                source: ResourceSource::Remote,
+                version: payload.version.clone(),
+                fetched_at: Some(now.to_rfc3339()),
+                categories: effective_categories(payload),
+            }
+        }
+        Some(FetchOutcome::NotModified) => {
+            if let Some(mut entry) = cached {
+                entry.fetched_at = now;
+                write_cache(&entry).await;
+                return PresetCatalogResponse {
+                    source: ResourceSource::Cache,
+                    version: entry.payload.version.clone(),
+                    fetched_at: Some(now.to_rfc3339()),
+                    categories: effective_categories(entry.payload),
+                };
+            }
+            let payload = builtin_payload();
+            PresetCatalogResponse {
+                source: ResourceSource::Embedded,
+                version: payload.version.clone(),
+                fetched_at: None,
+                categories: effective_categories(payload),
+            }
+        }
+        None => {
+            if let Some(entry) = cached {
+                return PresetCatalogResponse {
+                    source: ResourceSource::Cache,
+                    version: entry.payload.version.clone(),
+                    fetched_at: Some(entry.fetched_at.to_rfc3339()),
+                    categories: effective_categories(entry.payload),
+                };
+            }
+            let payload = builtin_payload();
+            PresetCatalogResponse {
+                source: ResourceSource::Embedded,
+                version: payload.version.clone(),
+                fetched_at: None,
+                categories: effective_categories(payload),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_presets_are_completed_but_published_removals_are_respected() {
+        let mut legacy = builtin_payload();
+        legacy.catalog_revision = None;
+        legacy.categories.truncate(1);
+        legacy.categories[0].items.truncate(1);
+        legacy.categories[0].items[0].domains = vec!["custom.example".into(), "auth0.com".into()];
+        let merged = effective_categories(legacy.clone());
+        let openai = &merged[0].items[0];
+        assert!(openai.domains.iter().any(|d| d == "custom.example"));
+        assert!(!openai.domains.iter().any(|d| d == "auth0.com"));
+        assert!(
+            merged
+                .iter()
+                .flat_map(|c| &c.items)
+                .any(|i| i.id == "telegram" && !i.cidrs.is_empty())
+        );
+        legacy.catalog_revision = Some(2);
+        assert_eq!(effective_categories(legacy).len(), 1);
+    }
+}
+
+/// Conditional background check using `If-None-Match`. Returns `true` only when
+/// remote preset domains or ETag actually changed and local cache was refreshed.
+pub async fn sync_if_changed() -> bool {
+    let now = Utc::now();
+    let cached = read_cache().await;
+    let etag = cached.as_ref().and_then(|c| c.etag.as_deref());
+
+    match fetch_remote_presets(etag).await {
+        Some(FetchOutcome::Updated { payload, etag }) => {
+            let payload = *payload;
+            let changed = cached
+                .as_ref()
+                .is_none_or(|prev| prev.payload != payload || prev.etag != etag);
+            let entry = CachedPresets {
+                etag,
+                fetched_at: now,
+                payload,
+            };
+            write_cache(&entry).await;
+            changed
+        }
+        Some(FetchOutcome::NotModified) => {
+            if let Some(mut entry) = cached {
+                entry.fetched_at = now;
+                write_cache(&entry).await;
+            }
+            false
+        }
+        None => false,
+    }
+}

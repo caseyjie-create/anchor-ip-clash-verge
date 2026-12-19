@@ -1,0 +1,149 @@
+.flight-demo {
+  .flight-controls .MuiButton-text {
+    padding-inline: 6px;
+  }
+
+  .demo-label {
+    color: var(--primary-main);
+    background: var(--sky);
+    padding: 3px 9px;
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: normal;
+  }
+
+  .demo-count {
+    color: var(--subtle);
+    font-size: 12px;
+  }
+
+  .network-controls .MuiButton-outlined {
+    color: var(--subtle);
+    border-color: var(--divider-color);
+  }
+
+}
+
+.layout .flight-home {
+  .flight-lanes {
+    display: flex;
+    align-items: stretch;
+    border-bottom: 1px solid var(--divider-color);
+    overflow-x: auto;
+    scrollbar-width: thin;
+    margin-top: 5px;
+
+    button {
+      flex: 1 0 auto;
+      display: flex;
+      align-items: baseline;
+      justify-content: center;
+      border: 0;
+      background: transparent;
+      border-bottom: 2px solid transparent;
+      gap: 8px;
+      padding: 13px 5px 11px;
+      font: inherit;
+      font-size: 14px;
+      color: var(--subtle);
+      cursor: pointer;
+    }
+
+    button:hover {
+      color: var(--primary-main);
+      background: var(--background-color);
+    }
+
+    button[aria-pressed="true"] {
+      color: var(--primary-main);
+      font-weight: 600;
+      border-color: currentColor;
+    }
+
+    small {
+      font-size: 12px;
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
+  .flight-lanes + .flight-section {
+    margin-top: 10px;
+  }
+
+  .flight-app.with-exit {
+    grid-template-columns: 30px minmax(85px, 1fr) minmax(100px, 1fr) minmax(106px, .84fr) 72px 15px;
+    min-height: clamp(46px, 7.3vh, 63px);
+
+    small {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .flight-address {
+      color: var(--subtle);
+      font-size: 13px;
+      font-weight: 400;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+}
+
+.demo-option {
+  display: grid;
+  padding-block: 4px;
+  gap: 2px;
+
+  strong {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  span {
+    color: var(--subtle);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.demo-help, .demo-route-note {
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--subtle);
+  margin: 0 0 22px;
+}
+
+.demo-route-note {
+  margin: 20px 0 0;
+  padding: 12px 15px;
+  color: var(--ink);
+  background: var(--sky);
+  border-radius: 8px;
+}
+
+.layout .flight-footer.demo-footer {
+  justify-content: flex-start;
+
+  b {
+    color: var(--primary-main);
+    font-weight: 600;
+  }
+}
+
+@media (max-width: 805px) {
+  .layout .flight-home .flight-app.with-exit {
+    gap: 7px;
+    grid-template-columns: 30px minmax(65px, 1fr) minmax(80px, 1fr) 103px 68px 12px;
+  }
+}
+
+@media (max-width: 710px) {
+  .flight-demo .demo-count, .demo-footer > span {
+    display: none;
+  }
+  .layout .flight-home .flight-app.with-exit {
+    grid-template-columns: 30px minmax(56px, 1fr) minmax(80px, 1fr) 104px 14px;
+    small { display: none; }
+  }
+}

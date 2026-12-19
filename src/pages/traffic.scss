@@ -1,0 +1,78 @@
+.traffic-ledger {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+
+  .MuiCard-root {
+    background: var(--panel);
+    border-color: var(--divider-color);
+    border-radius: 10px;
+    box-shadow: none;
+  }
+
+  .MuiCardContent-root:last-child {
+    padding: 16px 18px;
+  }
+
+  .ledger-totals {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 15px;
+
+    span {
+      color: var(--subtle);
+      font-size: 12px;
+    }
+  }
+
+  .ledger-table {
+    overflow-x: auto;
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      white-space: nowrap;
+    }
+
+    th,
+    td {
+      padding: 9px 12px;
+      text-align: end;
+      font-weight: 400;
+      border-bottom: 1px solid var(--divider-color);
+    }
+
+    th:first-child {
+      text-align: start;
+    }
+
+    thead {
+      background: var(--sky);
+      color: var(--subtle);
+      font-size: 12px;
+    }
+  }
+
+  .ledger-share {
+    display: grid;
+    grid-template-columns: minmax(36px, 1fr) 42px;
+    align-items: center;
+    gap: 8px;
+
+    span {
+      height: 5px;
+      overflow: hidden;
+      border-radius: 3px;
+      background: var(--divider-color);
+    }
+
+    i {
+      display: block;
+      height: 100%;
+      background: var(--primary-main);
+    }
+  }
+}

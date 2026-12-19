@@ -1,0 +1,699 @@
+import {
+  BlockRounded,
+  CheckCircleOutlineRounded,
+  DeleteOutlineRounded,
+  RemoveCircleOutlineRounded,
+  SecurityRounded,
+  WarningAmberRounded,
+} from '@mui/icons-material'
+import {
+  Box,
+  Button,
+  Card,
+  CardContent,
+  Chip,
+  Grid,
+  LinearProgress,
+  Stack,
+  Tab,
+  Tabs,
+  TextField,
+  Tooltip,
+  Typography,
+  alpha,
+} from '@mui/material'
+import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
+import useSWR from 'swr'
+
+import { BasePage } from '@/components/base'
+import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
+import { useConnectionData } from '@/hooks/use-connection-data'
+import {
+  getTrafficLedger,
+  getFixedIpPresetCatalog,
+  quickAddResidentialDomain,
+  quickExcludeResidentialDomain,
+  resetTrafficLedger,
+  setTrafficBudgetMb,
+  type TrafficLedgerSnapshot,
+} from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
+import parseTraffic from '@/utils/parse-traffic'
+import {
+  auditSensitiveConnections,
+  createDomainIndex,
+} from '@/utils/traffic-classifier'
+
+import './traffic.scss'
+
+const formatBytes = (bytes: number): string => {
+  const [val, unit] = parseTraffic(Math.max(0, bytes))
+  return `${val} ${unit}`
+}
+
+const TrafficLedgerPage = () => {
+  const navigate = useNavigate()
+  const [period, setPeriod] = useState<'daily' | 'monthly'>('daily')
+  const [budgetInput, setBudgetInput] = useState<string | null>(null)
+  const [savingBudget, setSavingBudget] = useState(false)
+  const [busyDomain, setBusyDomain] = useState<string | null>(null)
+
+  const { data: ledger, mutate: mutateLedger } = useSWR<TrafficLedgerSnapshot>(
+    'getTrafficLedger',
+    getTrafficLedger,
+    { refreshInterval: 5000 },
+  )
+
+  const { response: liveConnResp } = useConnectionData({ enabled: true })
+
+  const activeBuckets = period === 'daily' ? ledger?.daily : ledger?.monthly
+
+  const resBytes =
+    (activeBuckets?.residential.upload ?? 0) +
+    (activeBuckets?.residential.download ?? 0)
+  const airportBytes =
+    (activeBuckets?.airport.upload ?? 0) +
+    (activeBuckets?.airport.download ?? 0)
+  const directBytes =
+    (activeBuckets?.direct.upload ?? 0) + (activeBuckets?.direct.download ?? 0)
+  const totalBytes = resBytes + airportBytes + directBytes
+
+  const resPct = totalBytes > 0 ? Math.round((resBytes / totalBytes) * 100) : 0
+  const airportPct =
+    totalBytes > 0 ? Math.round((airportBytes / totalBytes) * 100) : 0
+  const directPct = totalBytes > 0 ? Math.max(0, 100 - resPct - airportPct) : 0
+
+  const monthlyResBytes =
+    (ledger?.monthly.residential.upload ?? 0) +
+    (ledger?.monthly.residential.download ?? 0)
+  const limitMb = ledger?.monthlyResidentialLimitMb ?? 5120
+  const limitBytes = limitMb * 1024 * 1024
+  const budgetRatio =
+    limitBytes > 0 ? Math.min(100, (monthlyResBytes / limitBytes) * 100) : 0
+
+  const topDomains = useMemo(() => {
+    const map = activeBuckets?.residentialDomains ?? {}
+    return Object.entries(map)
+      .filter(([, bytes]) => (bytes ?? 0) > 0)
+      .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+      .slice(0, 15)
+  }, [activeBuckets])
+
+  const topProcesses = useMemo(() => {
+    const map = activeBuckets?.residentialProcesses ?? {}
+    return Object.entries(map)
+      .filter(([, bytes]) => (bytes ?? 0) > 0)
+      .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
+      .slice(0, 10)
+  }, [activeBuckets])
+
+  const groupRows = useMemo(() => {
+    const map = activeBuckets?.byGroup ?? {}
+    return Object.entries(map)
+      .map(([name, b]) => ({
+        name,
+        upload: b?.upload ?? 0,
+        download: b?.download ?? 0,
+        total: (b?.upload ?? 0) + (b?.download ?? 0),
+      }))
+      .sort((a, b) => b.total - a.total)
+  }, [activeBuckets])
+
+  const { data: library } = useSWR(
+    ['getFixedIpPresetCatalog'],
+    () => getFixedIpPresetCatalog(false),
+    { revalidateOnFocus: false },
+  )
+  const domainIndex = useMemo(
+    () =>
+      library
+        ? createDomainIndex(
+            library.categories
+              .filter((category) => category.id !== 'guard')
+              .flatMap((category) =>
+                category.items.map((item) => ({
+                  label: item.name,
+                  suffixes: item.domains,
+                })),
+              ),
+          )
+        : undefined,
+    [library],
+  )
+  const auditItems = useMemo(() => {
+    const active = liveConnResp.data?.activeConnections ?? []
+    const closed = liveConnResp.data?.closedConnections ?? []
+    const byId = new Map<string, IConnectionsItem>()
+    for (const conn of active) byId.set(conn.id, conn)
+    for (const conn of closed) {
+      if (!byId.has(conn.id)) byId.set(conn.id, conn)
+    }
+    return auditSensitiveConnections([...byId.values()], domainIndex)
+  }, [liveConnResp.data, domainIndex])
+  const leakedCount = auditItems.filter(
+    (item) => item.lane === 'airport' || item.lane === 'direct',
+  ).length
+
+  const handleSaveBudget = async () => {
+    const parsed = Number.parseInt(budgetInput ?? String(limitMb), 10)
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      showNotice.error('请输入大于等于 0 的整数（单位 MB，0 表示不限）')
+      return
+    }
+    setSavingBudget(true)
+    try {
+      const updated = await setTrafficBudgetMb(parsed)
+      await mutateLedger(updated, false)
+      setBudgetInput(null)
+      showNotice.success(
+        parsed === 0
+          ? '已关闭月度住宅流量预警'
+          : `已更新月度住宅流量预算为 ${parsed} MB`,
+      )
+    } catch (err) {
+      showNotice.error(`保存预算失败：${String(err)}`)
+    } finally {
+      setSavingBudget(false)
+    }
+  }
+
+  const handleReset = async (scope: 'daily' | 'all') => {
+    try {
+      const updated = await resetTrafficLedger(scope)
+      await mutateLedger(updated, false)
+      showNotice.success(
+        scope === 'daily' ? '已清零今日流量账本' : '已清零全部流量账本',
+      )
+    } catch (err) {
+      showNotice.error(`重置失败：${String(err)}`)
+    }
+  }
+
+  const handleExcludeDomain = async (domain: string) => {
+    setBusyDomain(domain)
+    try {
+      await quickExcludeResidentialDomain(domain)
+      showNotice.success(`${domain} 已改走机场代理`)
+    } catch (err) {
+      showNotice.error(`操作失败：${String(err)}`)
+    } finally {
+      setBusyDomain(null)
+    }
+  }
+
+  const handleProtectDomain = async (domain: string) => {
+    setBusyDomain(domain)
+    try {
+      await quickAddResidentialDomain(domain)
+      showNotice.success(`已将 ${domain} 加入住宅 IP 规则并重新加载`)
+    } catch (err) {
+      showNotice.error(`添加规则失败：${String(err)}`)
+    } finally {
+      setBusyDomain(null)
+    }
+  }
+
+  return (
+    <BasePage
+      title={<WorkspaceTabs />}
+      header={
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<DeleteOutlineRounded fontSize="small" />}
+            onClick={() => void handleReset('daily')}
+          >
+            清零今日
+          </Button>
+          <Button
+            size="small"
+            variant="contained"
+            onClick={() => void navigate('/fixed-ip?tab=rules')}
+          >
+            管理专线规则
+          </Button>
+        </Stack>
+      }
+    >
+      <Stack className="traffic-ledger" spacing={2} sx={{ pb: 3 }}>
+        {/* Period switcher */}
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1}
+          sx={{
+            justifyContent: 'space-between',
+            alignItems: { xs: 'flex-start', sm: 'center' },
+          }}
+        >
+          <Tabs
+            value={period}
+            onChange={(_, val: 'daily' | 'monthly') => setPeriod(val)}
+          >
+            <Tab label={`今日 (${ledger?.today ?? '-'})`} value="daily" />
+            <Tab label={`本月 (${ledger?.month ?? '-'})`} value="monthly" />
+          </Tabs>
+
+          <Typography variant="caption" color="text.secondary">
+            每 5 秒刷新 · 记录保存在本机
+          </Typography>
+        </Stack>
+
+        <Card variant="outlined">
+          <CardContent>
+            <Stack spacing={2}>
+              <div className="ledger-totals">
+                <strong>总流量 {formatBytes(totalBytes)}</strong>
+                <span>
+                  规则拦截（REJECT） {activeBuckets?.rejectedCount ?? 0} 次
+                </span>
+              </div>
+              <div className="ledger-table">
+                <table aria-label="按出口统计流量">
+                  <thead>
+                    <tr>
+                      <th>出口</th>
+                      <th>上传</th>
+                      <th>下载</th>
+                      <th>流量合计</th>
+                      <th>占比</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[
+                      {
+                        name: '固定住宅 IP',
+                        traffic: activeBuckets?.residential,
+                        total: resBytes,
+                        percent: resPct,
+                      },
+                      {
+                        name: '机场代理',
+                        traffic: activeBuckets?.airport,
+                        total: airportBytes,
+                        percent: airportPct,
+                      },
+                      {
+                        name: '本地直连',
+                        traffic: activeBuckets?.direct,
+                        total: directBytes,
+                        percent: directPct,
+                      },
+                    ].map(({ name, traffic, total, percent }) => (
+                      <tr key={name}>
+                        <th scope="row">{name}</th>
+                        <td>{formatBytes(traffic?.upload ?? 0)}</td>
+                        <td>{formatBytes(traffic?.download ?? 0)}</td>
+                        <td>
+                          <strong>{formatBytes(total)}</strong>
+                        </td>
+                        <td>
+                          <div className="ledger-share">
+                            <span aria-hidden="true">
+                              <i style={{ width: percent + '%' }} />
+                            </span>
+                            {percent}%
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <Stack
+                direction={{ xs: 'column', sm: 'row' }}
+                spacing={1.5}
+                sx={{
+                  alignItems: { xs: 'stretch', sm: 'center' },
+                  justifyContent: 'space-between',
+                }}
+              >
+                <Box sx={{ flex: 1 }}>
+                  <Stack
+                    direction="row"
+                    sx={{ justifyContent: 'space-between', mb: 0.5 }}
+                  >
+                    <Typography variant="caption" sx={{ fontWeight: 600 }}>
+                      本月住宅流量预算：{formatBytes(monthlyResBytes)} /{' '}
+                      {limitMb > 0
+                        ? `${(limitMb / 1024).toFixed(2)} GB`
+                        : '不限'}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      color={
+                        budgetRatio >= 100
+                          ? 'error.main'
+                          : budgetRatio >= 80
+                            ? 'warning.main'
+                            : 'text.secondary'
+                      }
+                      sx={{ fontWeight: 600 }}
+                    >
+                      {limitMb > 0 ? `${budgetRatio.toFixed(1)}%` : '未设上限'}
+                    </Typography>
+                  </Stack>
+                  {limitMb > 0 && (
+                    <LinearProgress
+                      variant="determinate"
+                      value={budgetRatio}
+                      color={
+                        budgetRatio >= 100
+                          ? 'error'
+                          : budgetRatio >= 80
+                            ? 'warning'
+                            : 'primary'
+                      }
+                      sx={{ height: 7, borderRadius: 4 }}
+                    />
+                  )}
+                </Box>
+
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  sx={{ alignItems: 'center' }}
+                >
+                  <TextField
+                    size="small"
+                    type="number"
+                    label="月度预算 (MB)"
+                    value={budgetInput ?? String(limitMb)}
+                    onChange={(e) => setBudgetInput(e.target.value)}
+                    sx={{ width: 130 }}
+                  />
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    disabled={savingBudget}
+                    onClick={() => void handleSaveBudget()}
+                  >
+                    保存预算
+                  </Button>
+                </Stack>
+              </Stack>
+
+              {groupRows.length > 0 && (
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  useFlexGap
+                  sx={{ flexWrap: 'wrap' }}
+                >
+                  {groupRows.map((row) => (
+                    <Chip
+                      key={row.name}
+                      size="small"
+                      variant="outlined"
+                      color="primary"
+                      label={`${row.name}：${formatBytes(row.total)}`}
+                    />
+                  ))}
+                </Stack>
+              )}
+            </Stack>
+          </CardContent>
+        </Card>
+
+        {/* Feature #3: Real-Time Anti-Leak Sensitive Route Audit Radar */}
+        <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
+          <CardContent>
+            <Stack
+              direction="row"
+              spacing={1}
+              sx={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                mb: 1.5,
+              }}
+            >
+              <Stack
+                direction="row"
+                spacing={0.75}
+                sx={{ alignItems: 'center' }}
+              >
+                <SecurityRounded fontSize="small" color="primary" />
+                <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+                  规则库应用的近期连接
+                </Typography>
+              </Stack>
+              <Chip
+                size="small"
+                color={leakedCount > 0 ? 'error' : 'default'}
+                label={
+                  leakedCount > 0
+                    ? `${leakedCount} 条连接未走住宅 IP`
+                    : '未发现直连或机场出口'
+                }
+              />
+            </Stack>
+
+            {auditItems.length === 0 ? (
+              <Typography variant="body2" color="text.secondary">
+                暂无匹配规则库的连接。应用联网后可查看实际出口。
+              </Typography>
+            ) : (
+              <Stack spacing={1}>
+                {auditItems.map((item) => {
+                  const isLeaked =
+                    item.lane === 'airport' || item.lane === 'direct'
+                  return (
+                    <Box
+                      key={item.id}
+                      sx={(theme) => ({
+                        p: 1.25,
+                        borderRadius: 1.5,
+                        border: `1px solid ${
+                          isLeaked
+                            ? alpha(theme.palette.error.main, 0.45)
+                            : theme.palette.divider
+                        }`,
+                        bgcolor: isLeaked
+                          ? alpha(theme.palette.error.main, 0.05)
+                          : 'transparent',
+                      })}
+                    >
+                      <Stack
+                        direction={{ xs: 'column', sm: 'row' }}
+                        spacing={1}
+                        sx={{
+                          justifyContent: 'space-between',
+                          alignItems: { xs: 'flex-start', sm: 'center' },
+                        }}
+                      >
+                        <Stack
+                          direction="row"
+                          spacing={1}
+                          useFlexGap
+                          sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                        >
+                          {isLeaked ? (
+                            <WarningAmberRounded
+                              fontSize="small"
+                              color="error"
+                            />
+                          ) : item.lane === 'reject' ? (
+                            <BlockRounded fontSize="small" color="warning" />
+                          ) : (
+                            <CheckCircleOutlineRounded
+                              fontSize="small"
+                              color="success"
+                            />
+                          )}
+                          <Typography
+                            variant="body2"
+                            sx={{
+                              fontWeight: 600,
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {item.host}
+                          </Typography>
+                          <Chip
+                            size="small"
+                            label={item.family}
+                            sx={{ height: 20, fontSize: 11 }}
+                          />
+                          <Typography variant="caption" color="text.secondary">
+                            进程：{item.process} · 链路：{item.chainSummary}
+                          </Typography>
+                        </Stack>
+
+                        {isLeaked ? (
+                          <Button
+                            size="small"
+                            variant="contained"
+                            color="error"
+                            disabled={busyDomain === item.host}
+                            onClick={() => void handleProtectDomain(item.host)}
+                          >
+                            改走住宅 IP
+                          </Button>
+                        ) : (
+                          <Chip
+                            size="small"
+                            color={
+                              item.lane === 'reject' ? 'warning' : 'success'
+                            }
+                            variant="outlined"
+                            label={
+                              item.lane === 'reject'
+                                ? 'Fail-Closed 已拦截'
+                                : '已锁定住宅出口'
+                            }
+                          />
+                        )}
+                      </Stack>
+                    </Box>
+                  )
+                })}
+              </Stack>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Top Residential Domains & Processes Leaderboards */}
+        <Grid container spacing={2}>
+          <Grid size={{ xs: 12, md: 7 }}>
+            <Card variant="outlined" sx={{ borderRadius: 2.5, height: '100%' }}>
+              <CardContent>
+                <Typography
+                  variant="subtitle1"
+                  sx={{ fontWeight: 600, mb: 0.5 }}
+                >
+                  住宅流量 · 域名
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mb: 1.5 }}
+                >
+                  显示用量最高的 15 项，可将域名改为通过机场访问。
+                </Typography>
+
+                {topDomains.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    暂无住宅域名消耗记录
+                  </Typography>
+                ) : (
+                  <Stack spacing={1}>
+                    {topDomains.map(([domain, bytes]) => (
+                      <Stack
+                        key={domain}
+                        direction="row"
+                        spacing={1}
+                        sx={{
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          py: 0.5,
+                          borderBottom: 1,
+                          borderColor: 'divider',
+                        }}
+                      >
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          sx={{ fontVariantNumeric: 'tabular-nums', flex: 1 }}
+                        >
+                          {domain}
+                        </Typography>
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            fontWeight: 600,
+                            fontVariantNumeric: 'tabular-nums',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {formatBytes(bytes ?? 0)}
+                        </Typography>
+                        <Tooltip title="将该域名移出固定住宅规则，改走第一跳机场以节省住宅流量">
+                          <Button
+                            size="small"
+                            variant="text"
+                            color="warning"
+                            startIcon={
+                              <RemoveCircleOutlineRounded fontSize="small" />
+                            }
+                            disabled={busyDomain === domain}
+                            onClick={() => void handleExcludeDomain(domain)}
+                          >
+                            改走机场
+                          </Button>
+                        </Tooltip>
+                      </Stack>
+                    ))}
+                  </Stack>
+                )}
+              </CardContent>
+            </Card>
+          </Grid>
+
+          <Grid size={{ xs: 12, md: 5 }}>
+            <Card variant="outlined" sx={{ borderRadius: 2.5, height: '100%' }}>
+              <CardContent>
+                <Typography
+                  variant="subtitle1"
+                  sx={{ fontWeight: 600, mb: 0.5 }}
+                >
+                  住宅流量 · 应用
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mb: 1.5 }}
+                >
+                  按进程统计，显示用量最高的 10 项。
+                </Typography>
+
+                {topProcesses.length === 0 ? (
+                  <Typography variant="body2" color="text.secondary">
+                    暂无进程消耗记录
+                  </Typography>
+                ) : (
+                  <Stack spacing={1}>
+                    {topProcesses.map(([proc, bytes]) => (
+                      <Stack
+                        key={proc}
+                        direction="row"
+                        spacing={1}
+                        sx={{
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          py: 0.5,
+                          borderBottom: 1,
+                          borderColor: 'divider',
+                        }}
+                      >
+                        <Typography
+                          variant="body2"
+                          noWrap
+                          sx={{ fontVariantNumeric: 'tabular-nums', flex: 1 }}
+                        >
+                          {proc}
+                        </Typography>
+                        <Typography
+                          variant="body2"
+                          sx={{
+                            fontWeight: 600,
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          {formatBytes(bytes ?? 0)}
+                        </Typography>
+                      </Stack>
+                    ))}
+                  </Stack>
+                )}
+              </CardContent>
+            </Card>
+          </Grid>
+        </Grid>
+      </Stack>
+    </BasePage>
+  )
+}
+
+export default TrafficLedgerPage

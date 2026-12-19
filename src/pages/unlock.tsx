@@ -1,0 +1,322 @@
+import { Button, Typography } from '@mui/material'
+import { Channel } from '@tauri-apps/api/core'
+import { useLockFn } from 'ahooks'
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router'
+
+import { BaseEmpty, BasePage } from '@/components/base'
+import { AiSocialProbeCard } from '@/components/unlock/ai-social-probe-card'
+import {
+  checkMediaUnlock,
+  checkMediaUnlockItem,
+  getUnlockItems,
+  type UnlockItem,
+} from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
+
+import './unlock.scss'
+
+const UNLOCK_RESULTS_STORAGE_KEY = 'clash_verge_unlock_results'
+
+const STATUS_LABEL_KEYS: Record<string, string> = {
+  Pending: 'tests.statuses.test.pending',
+  Yes: 'tests.statuses.test.yes',
+  No: 'tests.statuses.test.no',
+  Failed: 'tests.statuses.test.failed',
+  Risky: 'tests.statuses.test.risky',
+  Completed: 'tests.statuses.test.completed',
+  'Disallowed ISP': 'tests.statuses.test.disallowedIsp',
+  'Originals Only': 'tests.statuses.test.originalsOnly',
+  'No (IP Banned By Disney+)': 'tests.statuses.test.noDisney',
+  'Unsupported Country/Region': 'tests.statuses.test.unsupportedRegion',
+  'Failed (Network Connection)': 'tests.statuses.test.failedNetwork',
+}
+
+const normalizeUnlockName = (name: string) => name.trim().toLowerCase()
+
+const getStatusPriority = (status: string) => (status === 'Pending' ? 0 : 1)
+const mergeOptionalFields = (preferred: UnlockItem, fallback: UnlockItem) => ({
+  ...preferred,
+  region: preferred.region ?? fallback.region,
+  check_time: preferred.check_time ?? fallback.check_time,
+})
+
+const dedupeUnlockItems = (items: UnlockItem[]) => {
+  const map = new Map<string, UnlockItem>()
+
+  items.forEach((item) => {
+    const key = normalizeUnlockName(item.name)
+    const existing = map.get(key)
+
+    if (!existing) {
+      map.set(key, item)
+      return
+    }
+
+    const existingPriority = getStatusPriority(existing.status)
+    const itemPriority = getStatusPriority(item.status)
+
+    if (itemPriority > existingPriority) {
+      map.set(key, mergeOptionalFields(item, existing))
+      return
+    }
+
+    if (itemPriority < existingPriority) {
+      map.set(key, mergeOptionalFields(existing, item))
+      return
+    }
+
+    map.set(key, mergeOptionalFields(item, existing))
+  })
+
+  return Array.from(map.values())
+}
+
+const UnlockPage = () => {
+  const { t } = useTranslation()
+  const [group, setGroup] = useState<'all' | 'social' | 'media'>('all')
+
+  const [unlockItems, setUnlockItems] = useState<UnlockItem[]>([])
+  const unlockItemsRef = useRef<UnlockItem[]>([])
+  const [isCheckingAll, setIsCheckingAll] = useState(false)
+  const [loadingItems, setLoadingItems] = useState<string[]>([])
+
+  const saveResultsToStorage = (items: UnlockItem[]) => {
+    try {
+      localStorage.setItem(UNLOCK_RESULTS_STORAGE_KEY, JSON.stringify(items))
+    } catch (err) {
+      console.error('Failed to save results to storage:', err)
+    }
+  }
+
+  useEffect(() => {
+    let storedItems: UnlockItem[] = []
+    try {
+      const itemsJson = localStorage.getItem(UNLOCK_RESULTS_STORAGE_KEY)
+      if (itemsJson) {
+        storedItems = dedupeUnlockItems(JSON.parse(itemsJson) as UnlockItem[])
+      }
+    } catch (err) {
+      console.error('Failed to load results from storage:', err)
+    }
+
+    void (async () => {
+      try {
+        const defaultItems = await getUnlockItems()
+        const existingMap = new Map(
+          storedItems.map((item) => [normalizeUnlockName(item.name), item]),
+        )
+        const mergedItems = defaultItems.map((item) => {
+          const matchedItem = existingMap.get(normalizeUnlockName(item.name))
+          return matchedItem ? { ...matchedItem, name: item.name } : item
+        })
+
+        const sortedItems = mergedItems.sort((a, b) =>
+          a.name.localeCompare(b.name),
+        )
+        unlockItemsRef.current = sortedItems
+        setUnlockItems(sortedItems)
+      } catch (err: any) {
+        console.error('Failed to get unlock items:', err)
+      }
+    })()
+  }, [])
+
+  // 执行全部项目检测
+  const checkAllMedia = useLockFn(async () => {
+    const onComplete = new Channel<UnlockItem>((result) => {
+      const updatedItems = unlockItemsRef.current.map((item) =>
+        item.name === result.name ? result : item,
+      )
+      unlockItemsRef.current = updatedItems
+      setUnlockItems(updatedItems)
+      setLoadingItems((items) => items.filter((name) => name !== result.name))
+    })
+
+    try {
+      setIsCheckingAll(true)
+      setLoadingItems(unlockItems.map((item) => item.name))
+      const result = await checkMediaUnlock(onComplete)
+      const sortedItems = result.sort((a, b) => a.name.localeCompare(b.name))
+
+      unlockItemsRef.current = sortedItems
+      setUnlockItems(sortedItems)
+      saveResultsToStorage(sortedItems)
+    } catch (err: any) {
+      showNotice.error('tests.unlock.page.messages.detectionTimeout', err)
+      console.error('Failed to check media unlock:', err)
+    } finally {
+      setLoadingItems([])
+      setIsCheckingAll(false)
+    }
+  })
+
+  // 检测单个流媒体服务
+  const checkSingleMedia = async (name: string) => {
+    setLoadingItems((items) => [...items, name])
+    try {
+      const result = await checkMediaUnlockItem(name)
+      const updatedItems = unlockItemsRef.current.map((item) =>
+        item.name === name ? result : item,
+      )
+
+      unlockItemsRef.current = updatedItems
+      setUnlockItems(updatedItems)
+      saveResultsToStorage(updatedItems)
+    } catch (err: any) {
+      showNotice.error(
+        'tests.unlock.page.messages.detectionFailedWithName',
+        { name },
+        err,
+      )
+      console.error(`Failed to check ${name}:`, err)
+    } finally {
+      setLoadingItems((items) => items.filter((item) => item !== name))
+    }
+  }
+
+  // 状态颜色
+  const getStatusColor = (status: string) => {
+    if (status === 'Pending') return 'default'
+    if (status === 'Yes') return 'success'
+    if (status === 'No') return 'error'
+    if (status === 'Soon' || status === 'Risky') return 'warning'
+    if (status.includes('Failed')) return 'error'
+    if (status === 'Completed') return 'info'
+    if (
+      status === 'Disallowed ISP' ||
+      status === 'Blocked' ||
+      status === 'Unsupported Country/Region'
+    ) {
+      return 'error'
+    }
+    return 'default'
+  }
+
+  return (
+    <BasePage
+      title="网络测试"
+      header={
+        <div className="network-test-tools">
+          <Button component={Link} to="/fixed-ip?step=airport" size="small">
+            节点评估
+          </Button>
+          <Button
+            component={Link}
+            to="/fixed-ip?step=review"
+            variant="outlined"
+            size="small"
+          >
+            专线诊断
+          </Button>
+        </div>
+      }
+    >
+      <div className="network-tests">
+        <nav aria-label="测试类别">
+          {(['all', 'social', 'media'] as const).map((key) => (
+            <Button
+              key={key}
+              size="small"
+              aria-pressed={group === key}
+              onClick={() => setGroup(key)}
+            >
+              {{ all: '全部', social: 'AI 与社媒', media: '流媒体与解锁' }[key]}
+            </Button>
+          ))}
+        </nav>
+        <section hidden={group === 'media'}>
+          <AiSocialProbeCard />
+        </section>
+        <section hidden={group === 'social'}>
+          <div className="test-heading">
+            <div>
+              <h2>流媒体与服务解锁</h2>
+              <p>
+                逐项检查流媒体、AI
+                等服务的地区限制。上次结果保存在本机，切换出口后请重新测试。
+              </p>
+            </div>
+            <Button
+              size="small"
+              variant="outlined"
+              loading={isCheckingAll}
+              disabled={!unlockItems.length || loadingItems.length > 0}
+              onClick={checkAllMedia}
+            >
+              {isCheckingAll
+                ? t('tests.unlock.page.actions.testing')
+                : '测试全部解锁项'}
+            </Button>
+          </div>
+          {unlockItems.length === 0 ? (
+            <BaseEmpty textKey="tests.unlock.page.empty" />
+          ) : (
+            <div className="test-results">
+              <table aria-label="流媒体与服务解锁结果">
+                <thead>
+                  <tr>
+                    <th>服务</th>
+                    <th>状态</th>
+                    <th>地区</th>
+                    <th>上次测试</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unlockItems.map((item) => {
+                    const loading = loadingItems.includes(item.name)
+                    const color = getStatusColor(item.status)
+                    return (
+                      <tr key={item.name}>
+                        <th scope="row">{item.name}</th>
+                        <td>
+                          <Typography
+                            component="span"
+                            sx={{
+                              fontSize: 'inherit',
+                              color:
+                                color === 'default'
+                                  ? 'var(--subtle)'
+                                  : color + '.main',
+                            }}
+                          >
+                            {loading
+                              ? t('tests.unlock.page.actions.testing')
+                              : t(
+                                  STATUS_LABEL_KEYS[item.status] ?? item.status,
+                                )}
+                          </Typography>
+                        </td>
+                        <td>{item.region || '—'}</td>
+                        <td>{item.check_time || '—'}</td>
+                        <td>
+                          <Button
+                            size="small"
+                            aria-label={
+                              t('tests.components.item.actions.test') +
+                              ' ' +
+                              item.name
+                            }
+                            disabled={isCheckingAll}
+                            loading={loading}
+                            onClick={() => void checkSingleMedia(item.name)}
+                          >
+                            {t('tests.components.item.actions.test')}
+                          </Button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    </BasePage>
+  )
+}
+
+export default UnlockPage
