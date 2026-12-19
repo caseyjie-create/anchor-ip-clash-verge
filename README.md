@@ -2,25 +2,41 @@
   <img src="./docs/logo-banner.png" alt="AnchorIP" width="390">
 </p>
 
-# AnchorIP 锚点专线 · 固定 IP 与应用分流
+# AnchorIP 锚点专线 · 固定IP 客户端与应用分流
 
-**一台电脑，多个固定 IP。** 让 Claude 走洛杉矶的住宅代理，Chrome 走阿姆斯特丹，VS Code 走东京。日本入口换了节点，怎么知道 Claude 的出口还在洛杉矶？打开应用调度，沿着连接路径查看最后一跳，再核对出口 IP。
+**一台电脑，多个固定 IP。** 给 Claude Code、ChatGPT、OpenAI Codex 等 AI 工具指定固定出口，浏览和下载继续沿用原来的代理规则。也可以让不同应用同时使用不同的住宅 IP。
 
-AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。支持自备的静态住宅 IP、SOCKS5 代理和可选的 VPS 中转。
+AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。支持自备的静态住宅 IP、SOCKS5 链式代理和可选的 VPS 中转。
 
 **[下载 Windows x64](https://anchor-ip.cc/#get)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/#guide)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
 
-Open-source Windows client for fixed IP routing. Assign a static residential proxy to each app, switch entry nodes by region and check the exit IP.
+Open-source Windows client for per-app fixed IP routing. Use your own residential proxy for Claude Code, ChatGPT or Codex, switch entry nodes by region and verify the exit IP.
 
 ![AnchorIP 多 IP 演示首页，东京入口连接洛杉矶住宅专线，四个应用各用一个出口](docs/fixed-ip-overview.png)
 
 ## 为什么入口显示日本，出口却在美国？
 
-入口负责连接到下一跳，网站看到的出口由最后一跳决定。图中 Claude 从本机端口 `18101` 出发，经东京节点和 VPS 中转，最后使用洛杉矶的住宅代理。**入口故障时可以换节点，出口配置单独保留。**
+入口负责连接到下一跳，网站看到的出口由最后一跳决定。图中 Chrome 使用阿姆斯特丹专线，VS Code 使用东京专线。Claude 从本机端口 `18101` 出发，经东京节点和 VPS 中转，最后使用洛杉矶的住宅代理。**入口故障时可以换节点，出口配置单独保留。**
 
 ![应用调度显示 Claude.exe 的本机端口、东京入口、跳板 VPS 和洛杉矶固定 IP](docs/per-app-routing.png)
 
 两张图均来自客户端内置的「多 IP 演示」。四条线路、流量和 IP 都是模拟数据。实际使用时，出口检测是一次独立请求的采样，不能证明每条历史连接的出口。
+
+## 只让 Claude、ChatGPT 或 Codex 走固定 IP，其他应用保持原线路
+
+以 Claude Code 和 ChatGPT 共用一个出口为例。你需要一个可用的入口节点和一条自己的静态住宅代理。
+
+1. **选择出口。** 在固定 IP 向导中设置入口地区和住宅代理。需要中转时再填写 VPS。安装客户端本身不会分配公网 IP。
+2. **按需选择规则。** 在「分流规则」中取消不需要的默认项，搜索下表中的工具，勾选后启用专线并保存。如果只想让部分网站走固定 IP，就不要把整个浏览器进程绑定到专线。
+3. **核对新连接。** 重新发起请求，在「应用调度」查看命中的规则与最后一跳。为专线分配独立端口后，点「检测出口」核对实际采样地址。
+
+| 使用场景 | 搜索这些预设 | 配置时留意 |
+| --- | --- | --- |
+| Claude 网页、桌面版及 Claude Code | `Claude`、`Claude Code` | 两组预设都覆盖 Anthropic 域名，通常放在同一出口 |
+| ChatGPT、OpenAI API 与 Codex | `OpenAI`、`Codex` | 两组预设共用部分域名，只按域名无法区分工具 |
+| Gemini 或 Cursor | `Gemini`、`Cursor` | 各自勾选需要的预设，无需绑定整个浏览器 |
+
+**两个工具需要不同 IP 时**，先看实际联网进程。如果进程名也相同，且工具支持单独设置代理，可以让它们分别连接不同的本机端口，例如 `127.0.0.1:18101` 和 `127.0.0.1:18102`。请使用自己设置的端口。查看[预设规则和域名示例](docs/presets.sample.json)，客户端同步后的内容以当前规则库为准。
 
 ## 与原版 Clash Verge Rev 有什么区别？
 
