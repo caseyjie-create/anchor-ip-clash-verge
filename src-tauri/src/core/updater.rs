@@ -195,7 +195,7 @@ fn download_sources(url: &tauri::Url, version: &str) -> Vec<tauri::Url> {
             .split('.')
             .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part))
         && let Ok(github) = tauri::Url::parse(&format!(
-            "https://github.com/caseyjie-create/anchor-ip/releases/download/v{version}/{filename}"
+            "https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/download/v{version}/{filename}"
         ))
     {
         sources.push(github);
@@ -477,7 +477,7 @@ mod tests {
     fn only_matching_official_installers_fall_back_to_the_same_github_release() -> anyhow::Result<()> {
         let direct = tauri::Url::parse("https://dl.anchor-ip.cc/releases/1.0.1/AnchorIP_1.0.1_x64-setup.exe")?;
         let github = tauri::Url::parse(
-            "https://github.com/caseyjie-create/anchor-ip/releases/download/v1.0.1/AnchorIP_1.0.1_x64-setup.exe",
+            "https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/download/v1.0.1/AnchorIP_1.0.1_x64-setup.exe",
         )?;
         assert_eq!(download_sources(&direct, "1.0.1"), [direct.clone(), github]);
         assert_eq!(download_sources(&direct, "1.0.2"), [direct.clone()]);

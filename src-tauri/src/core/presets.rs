@@ -9,7 +9,7 @@ use std::time::Duration;
 const CACHE_TTL_SECS: i64 = 10 * 60;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const REMOTE_PRESET_URLS: &[&str] =
-    &["https://raw.githubusercontent.com/caseyjie-create/anchor-ip/main/docs/presets.sample.json"];
+    &["https://raw.githubusercontent.com/caseyjie-create/anchor-ip-clash-verge/main/docs/presets.sample.json"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

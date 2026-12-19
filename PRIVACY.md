@@ -1,6 +1,6 @@
 # Privacy Policy (AnchorIP)
 
-**Applies to** the AnchorIP desktop client in <https://github.com/caseyjie-create/anchor-ip>.
+**Applies to** the AnchorIP desktop client in <https://github.com/caseyjie-create/anchor-ip-clash-verge>.
 
 **Last updated** 2026-12-19
 
@@ -101,6 +101,6 @@ AnchorIP bundles or depends on:
 
 ## 5. Contact
 
-Open an issue at <https://github.com/caseyjie-create/anchor-ip/issues>. Please
+Open an issue at <https://github.com/caseyjie-create/anchor-ip-clash-verge/issues>. Please
 never attach logs or config files containing proxy passwords, subscription
 tokens, or credentials to public issues.

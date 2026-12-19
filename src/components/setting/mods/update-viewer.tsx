@@ -396,7 +396,7 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
             sx={{ whiteSpace: 'nowrap' }}
             onClick={() => {
               openUrlWithNotice(
-                `https://github.com/caseyjie-create/anchor-ip/releases/tag/v${updateInfo?.version}`,
+                `https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v${updateInfo?.version}`,
               )
             }}
           >

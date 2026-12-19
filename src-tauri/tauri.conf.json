@@ -35,7 +35,7 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIyNjg0Q0U1RTZDMUI5RTIKUldUaXVjSG01VXhvSXBydDlqdVhQaDBWcVE1L3VLdno1SlhydmwzL0xOWnNYdnJtV1RNc1ZBZ2sK",
       "endpoints": [
         "https://api.anchor-ip.cc/api/v1/update.json",
-        "https://github.com/caseyjie-create/anchor-ip/releases/download/updater/update.json"
+        "https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/download/updater/update.json"
       ],
       "windows": {
         "installMode": "passive"

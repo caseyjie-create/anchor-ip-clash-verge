@@ -10,7 +10,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 static REFRESH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const REMOTE_RESOURCE_URLS: &[&str] =
-    &["https://raw.githubusercontent.com/caseyjie-create/anchor-ip/main/docs/resources.sample.json"];
+    &["https://raw.githubusercontent.com/caseyjie-create/anchor-ip-clash-verge/main/docs/resources.sample.json"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

@@ -26,7 +26,7 @@
       "dialog": false,
       "endpoints": [
         "https://api.anchor-ip.cc/api/v1/update-fixed-webview2.json",
-        "https://github.com/caseyjie-create/anchor-ip/releases/download/updater/update-fixed-webview2.json"
+        "https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/download/updater/update-fixed-webview2.json"
       ]
     }
   }

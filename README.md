@@ -8,7 +8,7 @@
 
 AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。可以用自备的跳板 VPS 和静态住宅代理配置 SOCKS5 链式代理，按需在跳板前增加订阅节点。
 
-**[下载 Windows x64](https://anchor-ip.cc/download/)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/guide/)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
+**[下载 Windows x64](https://anchor-ip.cc/download/)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/guide/)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
 
 Open-source Windows client for per-app fixed IP routing. Connect your VPS to a residential proxy for Claude Code, ChatGPT or Codex, optionally add an entry node by region and verify the exit IP.
 
@@ -59,15 +59,15 @@ Open-source Windows client for per-app fixed IP routing. Connect your VPS to a r
 2. 在固定 IP 向导中选择线路。**两跳**走「跳板 VPS → 住宅代理」，**三跳**走「订阅节点 → 跳板 VPS → 住宅代理」。软件不附送订阅、VPS 或固定 IP。
 3. 给应用或网站分配专线。先检查实际出口，再启用需要的分流规则。多个客户端同时运行时，请只让一个接管系统代理。
 
-**从 V1.0.0 起可以在软件内检查更新并校验签名。** 0.1.x 测试版需要用同一 Windows 账户手动覆盖安装。安装器会先备份并校验配置。手动下载最新版时，请核对[最新正式版的 SHA-256](https://github.com/caseyjie-create/anchor-ip/releases/latest)。[隐私说明](PRIVACY.md)
+**从 V1.0.0 起可以在软件内检查更新并校验签名。** 0.1.x 测试版需要用同一 Windows 账户手动覆盖安装。安装器会先备份并校验配置。手动下载最新版时，请核对[最新正式版的 SHA-256](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest)。[隐私说明](PRIVACY.md)
 
 ## 从源码运行
 
 建议使用 [Node.js](https://nodejs.org/) 26.15.0、pnpm 12.29.0 和 [Rust](rust-toolchain.toml) 1.100.1。先完成 [Tauri 系统环境配置](https://v2.tauri.app/start/prerequisites/)。Windows x64 需要 Visual Studio C++ 桌面开发工具和 WebView2。
 
 ```sh
-git clone https://github.com/caseyjie-create/anchor-ip.git
-cd anchor-ip
+git clone https://github.com/caseyjie-create/anchor-ip-clash-verge.git
+cd anchor-ip-clash-verge
 pnpm install --frozen-lockfile
 pnpm run prebuild
 pnpm dev
@@ -89,7 +89,7 @@ cargo test --locked -p clash-verge-config-render --lib
 
 可按需要查看[静态住宅 IP](https://anchor-ip.cc/providers/?category=residential)、[跳板 VPS](https://anchor-ip.cc/providers/?category=vps) 和[订阅服务商](https://anchor-ip.cc/providers/?category=airport)。部分链接为推广链接，项目可能获得返佣。你可以选择其他服务商。价格、支付方式和服务条款以供应商页面为准。
 
-提交 [Issue](https://github.com/caseyjie-create/anchor-ip/issues) 前请移除订阅地址、代理凭据、SSH 密钥和个人 IP，不要上传完整配置或未脱敏日志。
+提交 [Issue](https://github.com/caseyjie-create/anchor-ip-clash-verge/issues) 前请移除订阅地址、代理凭据、SSH 密钥和个人 IP，不要上传完整配置或未脱敏日志。
 
 ## 上游与许可
 

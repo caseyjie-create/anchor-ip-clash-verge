@@ -21,7 +21,7 @@ const SettingPage = () => {
   }
 
   const toGithubRepo = useLockFn(() =>
-    openExternalUrl('https://github.com/caseyjie-create/anchor-ip').catch(
+    openExternalUrl('https://github.com/caseyjie-create/anchor-ip-clash-verge').catch(
       onError,
     ),
   )
