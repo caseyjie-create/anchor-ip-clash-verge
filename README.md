@@ -2,32 +2,48 @@
   <img src="./docs/logo-banner.png" alt="AnchorIP" width="390">
 </p>
 
-# AnchorIP 锚点专线
+# AnchorIP 锚点专线 · 固定 IP 与应用分流
 
-**一台电脑，多个固定 IP。** AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 的独立开源桌面客户端。你可以为不同应用指定专线，查看入口、中转和最终出口，并在入口变化时检查出口是否仍符合预期。
+**一台电脑，多个固定 IP。** 让 Claude 走洛杉矶的住宅代理，Chrome 走阿姆斯特丹，VS Code 走东京。日本入口换了节点，怎么知道 Claude 的出口还在洛杉矶？打开应用调度，沿着连接路径查看最后一跳，再核对出口 IP。
 
-[官网](https://anchor-ip.cc) · [专线演示](https://anchor-ip.cc/#home) · [功能对比](https://anchor-ip.cc/#compare) · [上手指南](https://anchor-ip.cc/#guide) · [隐私说明](PRIVACY.md)
+AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。支持自备的静态住宅 IP、SOCKS5 代理和可选的 VPS 中转。
 
-当前版本为 **V1.0.0**。本仓库提供客户端源码和构建脚本。官方安装包与在线升级暂未开放。
+**[下载 Windows x64](https://anchor-ip.cc/#get)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/#guide)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
 
-## 它能做什么
+Open-source Windows client for fixed IP routing. Assign a static residential proxy to each app, switch entry nodes by region and check the exit IP.
 
-假设 Chrome 用于美国店铺，VS Code 用于日本开发环境。两者可以同时运行，分别使用各自的固定出口。
+![AnchorIP 多 IP 演示首页，东京入口连接洛杉矶住宅专线，四个应用各用一个出口](docs/fixed-ip-overview.png)
 
-| 应用 | 入口地区优选 | 中转 VPS | 固定出口示例 |
-| --- | --- | --- | --- |
-| Chrome | 日本，东京或大阪 | 西雅图 | 洛杉矶 · `203.0.113.18` |
-| VS Code | 新加坡 | 东京 | 大阪 · `198.51.100.67` |
+## 为什么入口显示日本，出口却在美国？
 
-入口节点不可用时，地区优选可在同地区寻找其他可用节点。固定出口单独配置。地区根据节点名称识别，出口检测是独立请求的采样结果，无法证明每一条历史连接的实际出口。
+入口负责连接到下一跳，网站看到的出口由最后一跳决定。图中 Claude 从本机端口 `18101` 出发，经东京节点和 VPS 中转，最后使用洛杉矶的住宅代理。**入口故障时可以换节点，出口配置单独保留。**
 
-- **多专线与应用调度**　按应用进程、网站或独立代理端口选择专线，保存常用场景。严格模式可在专线失效时阻断受保护流量。
-- **固定 IP 向导**　配置两跳或三跳链路，可通过 SSH 在自己的 VPS 上部署 gost，检查出口变化并排查网络故障。
-- **订阅管理**　从本机 Clash Verge 只读导入远程订阅，逐条查看结果，支持更新预检和回滚。
-- **节点与规则**　跨策略组搜索节点，查看延迟和质量评估。规则库按分类折叠，搜索时自动展开匹配项。
-- **常用 Clash 功能**　管理系统代理、TUN、策略组、连接、规则和日志。
+![应用调度显示 Claude.exe 的本机端口、东京入口、跳板 VPS 和洛杉矶固定 IP](docs/per-app-routing.png)
 
-固定 IP、VPS 和订阅需要自行准备。仅管理订阅时可以跳过专线配置。
+两张图均来自客户端内置的「多 IP 演示」。四条线路、流量和 IP 都是模拟数据。实际使用时，出口检测是一次独立请求的采样，不能证明每条历史连接的出口。
+
+## 与原版 Clash Verge Rev 有什么区别？
+
+两者都使用 Mihomo。原版可以通过规则、策略组和配置扩展完成复杂分流。AnchorIP 把固定出口的配置、分配和核对放进同一套界面。
+
+| 要做的事 | Clash Verge Rev 常见做法 | AnchorIP 的操作 |
+| --- | --- | --- |
+| 接上静态住宅代理 | 编辑代理节点和链式代理配置 | 跟随固定 IP 向导配置两跳或三跳，可通过 SSH 在自有 VPS 部署 gost |
+| 多个应用各用独立 IP | 编写进程规则并关联策略组 | 在应用调度中选进程和专线，每条专线还可使用独立代理端口 |
+| 入口只选日本 | 自行维护筛选条件、测速组和切换策略 | 选地区，自动比较匹配节点并在同地区切换，按节点名称识别地区 |
+| 确认最终出口 | 查看连接链路，再单独查询公网 IP | 查看命中规则、完整路径和出口采样，监控固定 IP 变化 |
+| 避免线路故障时走错出口 | 配置回退策略和拦截规则 | 为专线启用严格模式，失效时阻断受保护流量 |
+| 迁移和维护多个订阅 | 添加订阅并检查配置 | 只读导入本机 Clash Verge 远程订阅，逐条显示结果，更新可预检和回滚 |
+
+日常仍可管理系统代理、TUN、策略组、节点、规则、连接与日志。还可评估节点质量、运行网络诊断、保存常用场景，或在规则库搜索 AI 服务、社交网站和桌面应用。
+
+## 从已有订阅开始
+
+1. 安装后进入订阅页，从本机 Clash Verge 导入，或添加自己的订阅。导入不会改写原版文件。
+2. 在固定 IP 向导中选择入口和出口。需要第三跳时再配置 VPS。**软件不附送订阅、VPS 或固定 IP。**
+3. 给应用或网站分配专线。先检查实际出口，再启用需要的分流规则。多个客户端同时运行时，请只让一个接管系统代理。
+
+**V1.0.0 是首个正式版。** 0.1.x 测试版需要用同一 Windows 账户手动覆盖安装，安装器会先备份并校验配置。V1.0.0 起支持在软件内检查更新并校验签名。此版本未使用 Windows 发布者证书签名，手动下载请核对[发布页的 SHA-256](https://github.com/caseyjie-create/anchor-ip/releases/tag/v1.0.0)。[隐私说明](PRIVACY.md)
 
 ## 从源码运行
 

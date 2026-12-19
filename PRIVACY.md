@@ -72,7 +72,7 @@ as carefully as the original configuration.
   routing presets. Opening any external link uses your system default browser.
 - **Application update check** uses the configured update endpoints on
   `api.anchor-ip.cc` and GitHub. Automatic checks can be disabled separately
-  in settings. The current public update service is paused.
+  in settings. Installer downloads use `dl.anchor-ip.cc` or GitHub Releases.
 - **IP information card & latency/link tests**: Queries third-party IP echo
   endpoints (such as `api.ip.sb`, `ipapi.co`, `ipwho.is`) only to display or
   verify your active exit IP.
