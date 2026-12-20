@@ -1,4 +1,5 @@
-import { Box, Button, Snackbar, useTheme } from '@mui/material'
+import { CloseRounded } from '@mui/icons-material'
+import { Box, Button, IconButton, Snackbar, useTheme } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import dayjs from 'dayjs'
 import { useCallback, useImperativeHandle, useState, type Ref } from 'react'
@@ -74,10 +75,10 @@ export function ConnectionDetail({ ref }: { ref?: Ref<ConnectionDetailRef> }) {
         onClose={onClose}
         sx={{
           '.MuiSnackbarContent-root': {
-            width: '520px',
+            width: '572px',
             maxWidth: 'calc(100vw - 32px)',
             boxSizing: 'border-box',
-            maxHeight: '480px',
+            maxHeight: 'min(680px, calc(100vh - 64px))',
             overflowY: 'auto',
             backgroundColor: theme.palette.background.paper,
             color: theme.palette.text.primary,
@@ -143,7 +144,7 @@ const InnerConnectionDetail = ({
     indexLines(config?.enabled ? configuredLines(config) : []),
     closed,
   )
-  const chains = [...data.chains].reverse().join(' / ')
+  const chains = [...data.chains].reverse().join(' → ')
   const rule = rulePayload ? `${data.rule}(${rulePayload})` : data.rule
   const hostAddress =
     metadata.host || metadata.destinationIP || metadata.remoteDestination
@@ -153,7 +154,6 @@ const InnerConnectionDetail = ({
     : metadata.remoteDestination
 
   const information = [
-    { label: t('connections.components.fields.host'), value: host },
     {
       label: t('shared.labels.downloaded'),
       value: parseTraffic(data.download).join(' '),
@@ -212,27 +212,68 @@ const InnerConnectionDetail = ({
         color: theme.palette.text.secondary,
       }}
     >
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Box component="small">
+            {t(
+              closed
+                ? 'connections.components.actions.closed'
+                : 'connections.components.actions.active',
+            )}{' '}
+            · {t('connections.components.fields.host')}
+          </Box>
+          <Box
+            sx={{
+              fontSize: 15,
+              fontWeight: 600,
+              color: 'text.primary',
+              overflowWrap: 'anywhere',
+            }}
+          >
+            {host}
+          </Box>
+        </Box>
+        <IconButton size="small" aria-label="关闭连接详情" onClick={onClose}>
+          <CloseRounded />
+        </IconButton>
+      </Box>
       <ConnectionRoute
         route={route}
+        row={data}
+        closed={closed}
         source={
           metadata.process ||
           metadata.processPath?.split(/[\\/]/).pop() ||
           metadata.type
         }
       />
-      {information.map((each) => (
-        <div key={each.label}>
-          <b>{each.label}</b>
-          <span
-            style={{
-              wordBreak: 'break-all',
-              color: theme.palette.text.primary,
-            }}
-          >
-            : {each.value}
-          </span>
-        </div>
-      ))}
+      <Box
+        component="dl"
+        sx={{
+          m: 0,
+          borderBlock: '1px solid',
+          borderColor: 'divider',
+          py: 1,
+          fontSize: 13,
+          lineHeight: 1.55,
+          fontVariantNumeric: 'tabular-nums',
+          overflowWrap: 'anywhere',
+          '& > div': {
+            display: 'grid',
+            gridTemplateColumns: 'minmax(76px, 22%) minmax(0, 1fr)',
+            columnGap: 1,
+            py: 0.25,
+          },
+          '& dd': { m: 0, color: 'text.primary' },
+        }}
+      >
+        {information.map((each) => (
+          <div key={each.label}>
+            <dt>{each.label}</dt>
+            <dd>{each.value || '—'}</dd>
+          </div>
+        ))}
+      </Box>
 
       <Box
         sx={{
@@ -261,7 +302,8 @@ const InnerConnectionDetail = ({
         </Button>
         {!closed && (
           <Button
-            variant="contained"
+            variant="outlined"
+            color="error"
             title={t('connections.components.actions.closeConnection')}
             onClick={() => {
               onDelete()

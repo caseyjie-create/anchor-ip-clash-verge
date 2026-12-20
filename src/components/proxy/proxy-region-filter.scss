@@ -1,3 +1,13 @@
+.proxy-purpose .purpose-row {
+  flex-wrap: wrap;
+  .purpose-options {
+    max-width: 100%;
+    flex-wrap: wrap;
+    button:disabled { opacity: 0.55; cursor: default; }
+    button:focus-visible { outline: 2px solid var(--primary-main); outline-offset: 1px; }
+  }
+}
+
 .node-filter {
   flex-shrink: 0;
   display: flex;
@@ -39,6 +49,7 @@
     gap: 3px;
     overflow-x: auto;
     scrollbar-width: thin;
+    > span { white-space: nowrap; margin-right: 3px; }
   }
   button, select {
     flex-shrink: 0;

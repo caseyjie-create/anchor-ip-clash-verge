@@ -13,8 +13,12 @@ import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { BasePage } from '@/components/base'
+import {
+  entryRegions,
+  type EntrySelection,
+} from '@/components/fixed-ip/first-hop-options'
 import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
-import { regionLabel } from '@/utils/proxy-region'
+import { poolLabel } from '@/utils/proxy-region'
 
 import { ApplicationDispatch } from './application-dispatch'
 import { ProcessRows, RouteScene, RouteTabs } from './cockpit'
@@ -35,11 +39,14 @@ function HopExample({
   line: DemoLine
   failures: string[]
   close: () => void
-  apply: (target: string, region?: string) => void
+  apply: (selection: EntrySelection) => void
 }) {
-  const [target, setTarget] = useState(line.firstHopTarget)
-  const [region, setRegion] = useState(line.firstHopRegion)
-  const entry = demoEntry(target, region, failures)
+  const [selection, setSelection] = useState<EntrySelection>({
+    firstHopTarget: line.firstHopTarget,
+    firstHopRegion: line.firstHopRegion,
+    firstHopPool: line.firstHopPool,
+  })
+  const entry = demoEntry(selection, line.id, failures)
   return (
     <Dialog open fullWidth maxWidth="sm" onClose={close}>
       <DialogTitle>选择入口 · {line.name}</DialogTitle>
@@ -49,10 +56,9 @@ function HopExample({
         </p>
         <FirstHopPicker
           view={demoProxyView}
-          value={target}
-          onChange={setTarget}
-          autoRegion={region}
-          onAutoRegionChange={setRegion}
+          safeGroups={demoProxyView.groups.map((g) => g.name)}
+          selection={selection}
+          onChange={setSelection}
         />
         <p className="demo-route-note">
           {entry
@@ -63,7 +69,7 @@ function HopExample({
               line.name +
               ' · ' +
               line.exitIp
-            : region
+            : entryRegions(selection).length
               ? '该地区暂无可用的示例节点'
               : '请选择一个示例节点或策略组'}
         </p>
@@ -75,7 +81,7 @@ function HopExample({
         <Button
           disabled={!entry}
           variant="contained"
-          onClick={() => apply(target, region)}
+          onClick={() => apply(selection)}
         >
           应用到演示
         </Button>
@@ -93,7 +99,7 @@ export default function RouteDemoPage() {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [picker, setPicker] = useState(false)
   const line = demo.lines.find((l) => l.id === selected) ?? demo.lines[0]
-  const region = line.firstHopRegion
+  const region = poolLabel(entryRegions(line))
   const from = inferPlace(line.entry.name)
   const to = inferPlace(line.name)
   const openApp = (processName?: string) =>
@@ -147,8 +153,7 @@ export default function RouteDemoPage() {
             name={line.name}
             status={[
               region
-                ? regionLabel(region) +
-                  (line.entry.switched ? '已切换' : '优选')
+                ? region + (line.entry.switched ? '已切换' : '优选')
                 : '模拟入口',
               line.entry.name,
               line.entry.delay + ' ms',
@@ -165,7 +170,7 @@ export default function RouteDemoPage() {
                 </Button>
                 <Button onClick={() => setPicker(true)}>地区优选</Button>
                 {region && line.entry.canFailOver && (
-                  <Button onClick={() => demo.toggleFailure(region)}>
+                  <Button onClick={() => demo.toggleFailure(line.id)}>
                     {line.entry.switched ? '恢复节点' : '模拟故障'}
                   </Button>
                 )}
@@ -214,8 +219,8 @@ export default function RouteDemoPage() {
               line={line}
               failures={demo.failures}
               close={() => setPicker(false)}
-              apply={(target, region) => {
-                demo.choose(line.id, target, region)
+              apply={(selection) => {
+                demo.choose(line.id, selection)
                 setPicker(false)
               }}
             />

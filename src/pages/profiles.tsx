@@ -24,6 +24,7 @@ import {
   Grid,
   IconButton,
   Stack,
+  Typography,
 } from '@mui/material'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { readText } from '@tauri-apps/plugin-clipboard-manager'
@@ -155,10 +156,6 @@ const ProfilePage = () => {
           revalidate: [['getProfiles']],
         })
       }
-      await mutate(() => enhanceProfiles(), {
-        id: 'enhance-profiles',
-        errorNotice: false,
-      })
     })
 
     return () => {
@@ -822,6 +819,22 @@ const ProfilePage = () => {
           overflowY: 'auto',
         }}
       >
+        {currentProfile && (
+          <Stack
+            direction="row"
+            sx={{ alignItems: 'center', py: 1, gap: 1, flexWrap: 'wrap' }}
+          >
+            <Typography variant="body2">
+              当前订阅可作为固定专线的入口
+            </Typography>
+            <Button
+              size="small"
+              onClick={() => void navigate('/fixed-ip?step=airport')}
+            >
+              继续配置固定 IP
+            </Button>
+          </Stack>
+        )}
         <SubscriptionOverview
           items={profileItems}
           current={currentProfile}

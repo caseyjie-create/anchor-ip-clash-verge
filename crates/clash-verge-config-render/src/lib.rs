@@ -497,7 +497,11 @@ fn builtin_hy_alpn(mut config: Mapping) -> Mapping {
     config
 }
 
-fn cleanup_proxy_groups(mut config: Mapping) -> Mapping {
+fn cleanup_proxy_groups(config: Mapping) -> Mapping {
+    cleanup_with_reserved(config, std::iter::empty())
+}
+
+fn cleanup_with_reserved<'a>(mut config: Mapping, reserved: impl Iterator<Item = &'a str>) -> Mapping {
     // built-in proxies docs: https://wiki.metacubex.one/config/proxies/built-in
     const BUILTIN_POLICIES: &[&str] = &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "PASS-RULE"];
 
@@ -539,6 +543,7 @@ fn cleanup_proxy_groups(mut config: Mapping) -> Mapping {
         });
 
     let mut allowed_names = proxy_names;
+    allowed_names.extend(reserved.map(String::from));
     allowed_names.extend(group_names);
     allowed_names.extend(provider_names.iter().cloned());
     allowed_names.extend(BUILTIN_POLICIES.iter().map(|p| (*p).into()));
@@ -715,11 +720,12 @@ pub async fn render<Fut: Future<Output = ScriptOutcome> + Send>(
     let config = ensure_lan_bind_address(config);
 
     let config = match fixed_ip.as_ref() {
-        Some(fixed_ip) => apply_fixed_ip_chain_with_presets(config, fixed_ip, fixed_ip_presets.as_deref()),
-        None => config,
+        Some(fixed_ip) if fixed_ip.has_any_ready_chain() => {
+            apply_fixed_ip_chain_with_presets(config, fixed_ip, fixed_ip_presets.as_deref())
+        }
+        _ => cleanup_proxy_groups(config),
     };
 
-    let config = cleanup_proxy_groups(config);
     let config = use_sort(config);
 
     RenderedConfig {

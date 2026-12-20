@@ -134,6 +134,9 @@ export const ProxyGroupTools = memo(function ProxyGroupTools(props: Props) {
 
   return (
     <Box
+      className="node-toolbox"
+      data-input={!!textState}
+      data-expanded={!!headState.open}
       sx={{
         display: 'flex',
         justifyContent: side === 'left' ? 'start' : 'end',

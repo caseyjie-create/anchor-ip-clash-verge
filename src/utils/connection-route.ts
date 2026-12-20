@@ -40,6 +40,19 @@ export function connectionPort({ inboundName }: IConnectionsItem['metadata']) {
   return /^AnchorIP_In_(\d+)$/.exec(inboundName ?? '')?.[1]
 }
 
+export function isExitCheck(metadata: IConnectionsItem['metadata']) {
+  if (metadata.inboundName?.startsWith('AnchorIP_Check_')) return true
+  if (!connectionPort(metadata)) return false
+  return (
+    /^(anchorip|clash-verge)(\.exe)?$/i.test(
+      processKey(metadata.process || metadata.processPath || ''),
+    ) &&
+    /^(api\.ipapi\.is|ipwho\.is|ipinfo\.io|api\.ip\.sb|api6?\.ipify\.org)\.?$/i.test(
+      metadata.host,
+    )
+  )
+}
+
 export function endpointAddress({ server, port }: FixedIpRouteProfile['vps']) {
   const host = server.trim()
   if (!host) return '待配置'
@@ -53,6 +66,16 @@ export function endpointAddress({ server, port }: FixedIpRouteProfile['vps']) {
 
 type Connection = Pick<IConnectionsItem, 'chains' | 'metadata'>
 type Lines = ReadonlyMap<string, FixedIpRouteProfile>
+
+// Some cores include the dialer before the residential outbound in a single chain.
+export function connectionOutbound(chains: readonly string[]) {
+  return (
+    chains.find((name) => /^REJECT(-DROP)?$/i.test(name)) ??
+    chains.find((name) => name.toUpperCase() === 'DIRECT') ??
+    chains.find(isResidentialProxy) ??
+    chains[0]
+  )
+}
 
 export function residentialLine(
   { chains, metadata }: Connection,
@@ -116,7 +139,7 @@ export function routeForConnection(
   const matched = residentialLine({ chains, metadata }, lines)
   if (matched) return closed ? { historical: matched } : { matched }
   if (closed) return { note: '已关闭连接仅显示当时的内核记录。' }
-  if (isResidentialProxy(leaf)) {
+  if (isResidentialProxy(connectionOutbound(chains))) {
     return { note: '内核记录了住宅代理，无法唯一对应当前专线。' }
   }
   const process = processKey(metadata.process || metadata.processPath || '')

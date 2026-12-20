@@ -15,6 +15,7 @@ import {
   type ResolvedProxyMember,
 } from '@/types/proxy-view'
 
+import { dailyView } from './proxy-scope'
 import {
   availableRegions,
   filterSort,
@@ -128,12 +129,22 @@ export const useRenderList = (
   mode: string,
   isChainMode?: boolean,
   selectedGroup?: string | null,
+  advanced = false,
 ) => {
-  const { proxyView } = useProxiesData()
+  const { proxyView: rawView } = useProxiesData()
+  const proxyView = useMemo(
+    () => (rawView && !advanced && !isChainMode ? dailyView(rawView) : rawView),
+    [rawView, advanced, isChainMode],
+  )
   const { refreshProxy } = useAppRefreshers()
   const { verge } = useVerge()
   const { width } = useWindowWidth()
-  const [savedHeads, setHeadState] = useHeadStateNew()
+  const firstDaily =
+    !advanced && !isChainMode && mode === 'rule'
+      ? proxyView?.groups.find((group) => !group.hidden && group.members.length)
+          ?.name
+      : undefined
+  const [savedHeads, setHeadState] = useHeadStateNew(firstDaily)
   const [selectedRegion, setSelectedRegion] = useState('')
   const [query, setQuery] = useState('')
   const [currentOnly, setCurrentOnly] = useState(false)
@@ -191,9 +202,11 @@ export const useRenderList = (
     }
     const { global } = proxyView
     if (!global) return []
+    if (advanced)
+      return [global, ...proxyView.groups.filter((group) => !group.hidden)]
     const current = findCurrentGroupMember(proxyView, global)?.member
     return current?.kind === 'group' ? [global, current.group] : [global]
-  }, [mode, proxyView])
+  }, [advanced, mode, proxyView])
 
   const regions = useMemo(
     () =>

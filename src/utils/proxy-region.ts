@@ -5,7 +5,6 @@ const labels: Record<string, string> = {}
 const names = new Map<string, string>()
 const codes = new Map<string, string>()
 const byLabel = new Map<string, string>()
-const taggedRegions = new Set<string>()
 const register = (name: string, code: string) => {
   if (name) names.set(name.toLowerCase(), code)
 }
@@ -16,15 +15,18 @@ for (const [local, city, code] of cities as [
   number,
   number,
 ][]) {
-  if (/^\p{Script=Han}{2,}$/u.test(local) && !names.has(local))
-    register(local, code)
-  if (/^[a-z ]{4,}$/i.test(city) && !names.has(city.toLowerCase()))
-    register(city, code)
+  if (!(code in regions)) continue
+  for (const name of [local, city]) {
+    if (
+      /^(?:[\u3400-\u9fff]{2,}|[a-z ]{4,})$/i.test(name) &&
+      !names.has(name.toLowerCase())
+    )
+      register(name, code)
+  }
 }
 for (const [code, [label, aliases, shortCodes]] of Object.entries(
   regions as unknown as Record<string, [string, string[], string[]]>,
 )) {
-  if (shortCodes.length) taggedRegions.add(code)
   labels[code] = label
   byLabel.set(label, code)
   register(label, code)
@@ -36,6 +38,19 @@ for (const [code, [label, aliases, shortCodes]] of Object.entries(
 export const regionLabel = (code: string) => labels[code] ?? code
 export const regionCode = (label: string) => byLabel.get(label)
 export const autoGroupName = (code: string) => `AnchorIP_Auto_${code}`
+export const poolGroupName = (id: string) =>
+  'AnchorIP_Auto_Pool_' +
+  Array.from(new TextEncoder().encode(id), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('')
+export const poolLabel = (
+  pool: readonly { region: string; nodes: string[] }[],
+) => pool.map(({ region }) => regionLabel(region)).join('、')
+
+export const isSubscriptionNotice = (name: string) =>
+  /套餐(?:到期|重置|剩余|有效|流量)|订阅(?:获取|更新|到期|地址|链接)|剩余流量|流量(?:剩余|重置|用尽|已用)|到期(?:时间|日期)|官网地址|traffic\s*(?:left|reset)|expire[sd]?\s*[:：]/i.test(
+    name,
+  )
 
 const namedRegions = new RegExp(
   [...names.keys()]
@@ -52,6 +67,7 @@ const namedRegions = new RegExp(
 
 // Strip links before tokenizing. A domain suffix or subscription path is not a location.
 export function proxyRegion(name: string): string | undefined {
+  if (isSubscriptionNotice(name)) return undefined
   const text = name
     .normalize('NFKC')
     .replace(
@@ -61,6 +77,8 @@ export function proxyRegion(name: string): string | undefined {
     .replace(/(?:[a-z][a-z0-9+.-]*:\/\/|(?:[\w-]+\.)+[a-z]{2,}\b)\S*/gi, ' ')
   const flag = text.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u)?.[0]
   if (flag) {
+    if (flag === '🇺🇲') return labels.US
+    if (flag === '🇨🇳' && hasTaiwanName(text)) return labels.TW
     const code = Array.from(flag, (c) =>
       String.fromCharCode((c.codePointAt(0) ?? 0) - 0x1f1e6 + 65),
     ).join('')
@@ -75,18 +93,51 @@ export function proxyRegion(name: string): string | undefined {
   return undefined
 }
 
-// A conflicting country marker or a hostname cannot be trusted for automatic routing.
+const automaticNames = new Map(names)
+for (const [key, code] of codes) {
+  if (key !== 'TV') automaticNames.set(key.toLowerCase(), code)
+}
+const automaticTokens = new RegExp(
+  [...automaticNames.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((key) => {
+      const escaped = key.replace(/[.*+?^$}{()|[\]\\]/g, '\\$&')
+      if (!/^[a-z]/.test(key)) return escaped
+      const suffix =
+        key === 'cn'
+          ? '(?!2)'
+          : key === 'no'
+            ? '(?!\\s+(?:ping|proxy|delay|available))'
+            : ''
+      return '(?<![a-z])' + escaped + suffix + '(?![a-z])'
+    })
+    .join('|') + '|[🇦-🇿]{2}',
+  'gu',
+)
+
+function hasTaiwanName(text: string) {
+  for (const [token] of text.toLowerCase().matchAll(automaticTokens)) {
+    if (automaticNames.get(token) === 'TW') return true
+  }
+  return false
+}
+
+// Match raw names like Mihomo. Only manual search normalizes compatibility characters.
 export function automaticRegion(name: string) {
-  if (/(?::\/\/|[a-z0-9_-]+\.[a-z]{2,}\b)/i.test(name)) return undefined
-  const label = proxyRegion(name)
-  if (!label || /[\u{1F1E6}-\u{1F1FF}]{2}/u.test(name)) return label
-  const tokens = name
-    .replace(/CN2(?:GIA)?/gi, '')
-    .toUpperCase()
-    .match(/[A-Z]+/g)
-  for (const code of taggedRegions) {
-    if (label.includes(labels[code])) continue
-    if (tokens?.includes(code) || name.includes(labels[code])) return undefined
+  if (
+    isSubscriptionNotice(name) ||
+    /^(?:AnchorIP_|US_VPS_Jump|Residential_ISP)|:\/\/|[a-z0-9_-]+\.[a-z]{2,}\b/i.test(
+      name,
+    )
+  )
+    return undefined
+  let label: string | undefined
+  for (const [token] of name.toLowerCase().matchAll(automaticTokens)) {
+    if (token === '🇨🇳' && hasTaiwanName(name)) continue
+    const code = automaticNames.get(token)
+    const next = code ? labels[code] : proxyRegion(token)
+    if (!next || (label && label !== next)) return undefined
+    label = next
   }
   return label
 }

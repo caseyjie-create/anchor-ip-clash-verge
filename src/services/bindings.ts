@@ -202,14 +202,26 @@ export const commands = {
   previewFixedIpYaml: (config: FixedIpConfig_Deserialize) =>
     __TAURI_INVOKE<string>('preview_fixed_ip_yaml', { config }),
   getFixedIpDiagnostics: () =>
-    __TAURI_INVOKE<FixedIpDiagnostics>('get_fixed_ip_diagnostics'),
-  diagnoseFixedIpChain: () =>
-    __TAURI_INVOKE<FixedIpChainReport_Serialize>('diagnose_fixed_ip_chain'),
+    __TAURI_INVOKE<FixedIpDiagnostics_Serialize>('get_fixed_ip_diagnostics'),
+  diagnoseFixedIpChain: (profileId: string | null, revision: string | null) =>
+    __TAURI_INVOKE<FixedIpChainReport_Serialize>('diagnose_fixed_ip_chain', {
+      profileId,
+      revision,
+    }),
   fixFixedIpLeakSettings: () =>
-    __TAURI_INVOKE<FixedIpDiagnostics>('fix_fixed_ip_leak_settings'),
-  verifyFixedIpExit: (localPort: number | null) =>
-    __TAURI_INVOKE<FixedIpExitCheckResult>('verify_fixed_ip_exit', {
+    __TAURI_INVOKE<FixedIpDiagnostics_Serialize>('fix_fixed_ip_leak_settings'),
+  getExitRoutes: () => __TAURI_INVOKE<ExitRoutes>('get_exit_routes'),
+  verifyFixedIpExit: (
+    localPort: number | null,
+    outbound: string | null,
+    revision: string | null,
+    family: number | null,
+  ) =>
+    __TAURI_INVOKE<FixedIpExitCheckResult_Serialize>('verify_fixed_ip_exit', {
       localPort,
+      outbound,
+      revision,
+      family,
     }),
   deployVpsGost: (request: VpsDeployRequest_Deserialize) =>
     __TAURI_INVOKE<VpsDeployResult>('deploy_vps_gost', { request }),
@@ -236,6 +248,29 @@ export const commands = {
     __TAURI_INVOKE<AiSocialProbeResult_Serialize[]>('probe_ai_social_access'),
   exportFixedIpBundle: (passphrase: string) =>
     __TAURI_INVOKE<string>('export_fixed_ip_bundle', { passphrase }),
+  recoveryStatus: () =>
+    __TAURI_INVOKE<RecoveryStatus_Serialize>('recovery_status'),
+  restoreFixedSnapshot: (previous: boolean, version: string) =>
+    __TAURI_INVOKE<FixedIpConfig_Serialize>('restore_fixed_snapshot', {
+      previous,
+      version,
+    }),
+  resetUnreadableFixedIp: () =>
+    __TAURI_INVOKE<FixedIpConfig_Serialize>('reset_unreadable_fixed_ip'),
+  restoreSubscriptionSnapshot: (uid: string, version: string) =>
+    __TAURI_INVOKE<null>('restore_subscription_snapshot', { uid, version }),
+  exportTransfer: (passphrase: string) =>
+    __TAURI_INVOKE<string>('export_transfer', { passphrase }),
+  restoreTransferLines: (bundle: string, passphrase: string) =>
+    __TAURI_INVOKE<FixedIpConfig_Serialize>('restore_transfer_lines', {
+      bundle,
+      passphrase,
+    }),
+  restoreTransferSubscriptions: (bundle: string, passphrase: string) =>
+    __TAURI_INVOKE<MigrationReport>('restore_transfer_subscriptions', {
+      bundle,
+      passphrase,
+    }),
   importFixedIpBundle: (bundle: string, passphrase: string) =>
     __TAURI_INVOKE<FixedIpConfig_Serialize>('import_fixed_ip_bundle', {
       bundle,
@@ -475,12 +510,25 @@ export type ExitIpIntelligence_Serialize = {
   provider: string
 }
 
+export type ExitRoutes = {
+  revision: string
+  dialers: { [key in string]: string }
+  targets: string[]
+  safeGroups: string[]
+}
+
 /**  Operation associated with a pending failure. */
 export type FailedOperation =
   | 'systemProxyEnable'
   | 'systemProxyDisable'
   | 'systemProxyRestore'
   | 'systemProxyGuard'
+
+export type FirstHopRegionSelection = {
+  region: string
+  /**  An empty list includes future subscription nodes matching this region. */
+  nodes: string[]
+}
 
 export type FixedIpChainReport =
   | FixedIpChainReport_Serialize
@@ -508,9 +556,11 @@ export type FixedIpConfig_Deserialize = {
   useThreeHop?: boolean
   firstHopTarget?: string
   firstHopRegion?: string | null
+  firstHopPool?: FirstHopRegionSelection[] | null
   vps?: HopEndpoint_Deserialize
   residential?: HopEndpoint_Deserialize
   failClosed?: boolean
+  backupProfileId?: string | null
   presetIds?: string[]
   customDomains?: string[]
   /**  Process names (e.g. `Cursor.exe`, `Claude.exe`, `AdsPower Global.exe`) locked to the fixed IP. */
@@ -527,9 +577,11 @@ export type FixedIpConfig_Serialize = {
   useThreeHop: boolean
   firstHopTarget: string
   firstHopRegion?: string
+  firstHopPool?: FirstHopRegionSelection[]
   vps: HopEndpoint_Serialize
   residential: HopEndpoint_Serialize
   failClosed: boolean
+  backupProfileId?: string
   presetIds: string[]
   customDomains: string[]
   /**  Process names (e.g. `Cursor.exe`, `Claude.exe`, `AdsPower Global.exe`) locked to the fixed IP. */
@@ -540,23 +592,56 @@ export type FixedIpConfig_Serialize = {
   extraProfiles: FixedIpRouteProfile_Serialize[]
 }
 
-export type FixedIpDiagnostics = {
+export type FixedIpDiagnostics =
+  | FixedIpDiagnostics_Serialize
+  | FixedIpDiagnostics_Deserialize
+
+export type FixedIpDiagnostics_Deserialize = {
   chainEnabled: boolean
   chainReady: boolean
   tunEnabled: boolean
   ipv6Disabled: boolean
+  dnsEnabled?: boolean | null
+  dnsIntercept?: boolean | null
   ruleMode: boolean
   currentMode: string
   failClosed: boolean
   mixedPort: number
 }
 
-export type FixedIpExitCheckResult = {
+export type FixedIpDiagnostics_Serialize = {
+  chainEnabled: boolean
+  chainReady: boolean
+  tunEnabled: boolean
+  ipv6Disabled: boolean
+  dnsEnabled: boolean | null
+  dnsIntercept: boolean | null
+  ruleMode: boolean
+  currentMode: string
+  failClosed: boolean
+  mixedPort: number
+}
+
+export type FixedIpExitCheckResult =
+  | FixedIpExitCheckResult_Serialize
+  | FixedIpExitCheckResult_Deserialize
+
+export type FixedIpExitCheckResult_Deserialize = {
   exitIp: string
   expectedIp: string
   matched: boolean
   latencyMs: number
   endpoint: string
+  location?: string | null
+}
+
+export type FixedIpExitCheckResult_Serialize = {
+  exitIp: string
+  expectedIp: string
+  matched: boolean
+  latencyMs: number
+  endpoint: string
+  location: string | null
 }
 
 /**  Additional fixed residential IP route profile for multi-region / per-app binding. */
@@ -573,9 +658,11 @@ export type FixedIpRouteProfile_Deserialize = {
   useThreeHop?: boolean
   firstHopTarget?: string
   firstHopRegion?: string | null
+  firstHopPool?: FirstHopRegionSelection[] | null
   vps?: HopEndpoint_Deserialize
   residential?: HopEndpoint_Deserialize
   failClosed?: boolean
+  backupProfileId?: string | null
   presetIds?: string[]
   customDomains?: string[]
   processNames?: string[]
@@ -590,12 +677,36 @@ export type FixedIpRouteProfile_Serialize = {
   useThreeHop: boolean
   firstHopTarget: string
   firstHopRegion?: string
+  firstHopPool?: FirstHopRegionSelection[]
   vps: HopEndpoint_Serialize
   residential: HopEndpoint_Serialize
   failClosed: boolean
+  backupProfileId?: string
   presetIds: string[]
   customDomains: string[]
   processNames: string[]
+}
+
+export type FixedPointSummary =
+  | FixedPointSummary_Serialize
+  | FixedPointSummary_Deserialize
+
+export type FixedPointSummary_Deserialize = {
+  previous: boolean
+  saved?: number | null
+  lines: number
+  services: number
+  bindings: number
+  changes: string[]
+}
+
+export type FixedPointSummary_Serialize = {
+  previous: boolean
+  saved: number | null
+  lines: number
+  services: number
+  bindings: number
+  changes: string[]
 }
 
 export type HopDiagnosticStage =
@@ -1046,6 +1157,8 @@ export type PresetCatalogResponse =
 export type PresetCatalogResponse_Deserialize = {
   source: ResourceSource
   version: string
+  pendingVersion?: string | null
+  checkedRemote: boolean
   fetchedAt?: string | null
   categories: PresetCategory_Deserialize[]
 }
@@ -1053,6 +1166,8 @@ export type PresetCatalogResponse_Deserialize = {
 export type PresetCatalogResponse_Serialize = {
   source: ResourceSource
   version: string
+  pendingVersion: string | null
+  checkedRemote: boolean
   fetchedAt: string | null
   categories: PresetCategory_Serialize[]
 }
@@ -1415,6 +1530,32 @@ export type PurityGrade =
   | 'mismatch'
   | 'unknown'
 
+export type RecoveryStatus =
+  | RecoveryStatus_Serialize
+  | RecoveryStatus_Deserialize
+
+export type RecoveryStatus_Deserialize = {
+  readFailed: boolean
+  usingSnapshot: boolean
+  sourceValid: boolean
+  latest?: string | null
+  previous?: string | null
+  points: FixedPointSummary_Deserialize[]
+  subscriptions: SubscriptionPoint_Deserialize[]
+  invalidPoints: number
+}
+
+export type RecoveryStatus_Serialize = {
+  readFailed: boolean
+  usingSnapshot: boolean
+  sourceValid: boolean
+  latest: string | null
+  previous: string | null
+  points: FixedPointSummary_Serialize[]
+  subscriptions: SubscriptionPoint_Serialize[]
+  invalidPoints: number
+}
+
 export type ResourceCampaign =
   | ResourceCampaign_Serialize
   | ResourceCampaign_Deserialize
@@ -1606,6 +1747,24 @@ export type SidecarFailureSnapshot_Serialize = {
 }
 
 export type StageStatus = 'ok' | 'warning' | 'failed' | 'skipped'
+
+export type SubscriptionPoint =
+  | SubscriptionPoint_Serialize
+  | SubscriptionPoint_Deserialize
+
+export type SubscriptionPoint_Deserialize = {
+  uid: string
+  name: string
+  version: string
+  saved?: number | null
+}
+
+export type SubscriptionPoint_Serialize = {
+  uid: string
+  name: string
+  version: string
+  saved: number | null
+}
 
 export type SystemInfo = {
   system_name: string

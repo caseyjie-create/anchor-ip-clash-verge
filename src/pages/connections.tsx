@@ -137,7 +137,9 @@ const ConnectionsPage = () => {
         match(host || '') ||
         match(destinationIP || '') ||
         match(process || conn.metadata.processPath || '') ||
-        match(formatChains(conn))
+        match(conn.rule || '') ||
+        match(conn.rulePayload || '') ||
+        match(formatChains(conn).text)
       )
     })
 
@@ -205,12 +207,20 @@ const ConnectionsPage = () => {
         minHeight: 0,
       }}
       header={
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <Box sx={{ mx: 1 }}>
+        <Box
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            fontSize: 13,
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          <Box sx={{ color: 'text.secondary' }}>
             {t('shared.labels.downloaded')}:{' '}
             {parseTraffic(traffic?.downTotal || 0)}
           </Box>
-          <Box sx={{ mx: 1 }}>
+          <Box sx={{ color: 'text.secondary' }}>
             {t('shared.labels.uploaded')}: {parseTraffic(traffic?.upTotal || 0)}
           </Box>
           <IconButton
@@ -230,7 +240,12 @@ const ConnectionsPage = () => {
               <TableChartRounded titleAccess={t('shared.actions.tableView')} />
             )}
           </IconButton>
-          <Button size="small" variant="contained" onClick={onCloseAll}>
+          <Button
+            size="small"
+            variant="outlined"
+            color="error"
+            onClick={onCloseAll}
+          >
             <span style={{ whiteSpace: 'nowrap' }}>
               {t('shared.actions.closeAll')}
             </span>
@@ -244,6 +259,7 @@ const ConnectionsPage = () => {
           mb: 0.5,
           mx: '10px',
           minHeight: '36px',
+          flexWrap: 'wrap',
           display: 'flex',
           alignItems: 'center',
           gap: 1,
@@ -253,7 +269,7 @@ const ConnectionsPage = () => {
           zIndex: 2,
         }}
       >
-        <ButtonGroup sx={{ mr: 1, flexBasis: 'content' }}>
+        <ButtonGroup sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
           <Button
             size="small"
             variant={connectionsType === 'active' ? 'contained' : 'outlined'}
@@ -303,7 +319,8 @@ const ConnectionsPage = () => {
         </BaseStyledSelect>
         <Box
           sx={{
-            flex: 1,
+            flex: '1 1 160px',
+            minWidth: 0,
             display: 'flex',
             alignItems: 'center',
             '& > *': {
@@ -317,6 +334,17 @@ const ConnectionsPage = () => {
             onSearch={onSearch}
           />
         </Box>
+        {(hasSearch || hasFilter) && (
+          <Box
+            sx={{
+              fontSize: 12,
+              color: 'text.secondary',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {filterConn.length} / {selectedConnections.length}
+          </Box>
+        )}
         {isTableLayout && hasTableData && (
           <Tooltip title={t('connections.components.columnManager.title')}>
             <IconButton
@@ -345,7 +373,7 @@ const ConnectionsPage = () => {
         <VirtualList
           key={connectionsType}
           count={filterConn.length}
-          estimateSize={56}
+          estimateSize={76}
           renderItem={(i) => (
             <VisibleConnectionRowItem
               formatChains={formatChains}

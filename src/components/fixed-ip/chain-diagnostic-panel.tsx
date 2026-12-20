@@ -52,7 +52,7 @@ const purityBadge = (
 ): { label: string; color: 'success' | 'warning' | 'error' | 'default' } => {
   switch (grade) {
     case 'residentialClean':
-      return { label: '✓ 住宅 ISP 纯净出口', color: 'success' }
+      return { label: '检测服务标记为住宅 ISP', color: 'success' }
     case 'datacenterWarning':
       return { label: '⚠ 机房 / 高风控属性警告', color: 'error' }
     case 'mismatch':
@@ -68,12 +68,11 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
 
   return (
     <Stack spacing={1.5} sx={{ mt: 1.5 }}>
-      <Alert
-        severity={report.overallOk ? 'success' : 'warning'}
-        sx={{ py: 0.5, borderRadius: 1.5 }}
-      >
-        <strong>专线诊断</strong> {report.summary}
-      </Alert>
+      {(!report.overallOk || !intel?.ipMatched) && (
+        <Alert severity="warning" sx={{ py: 0.5, borderRadius: 1.5 }}>
+          {report.summary}
+        </Alert>
+      )}
 
       <Grid container spacing={1.25}>
         {report.stages.map((stage) => (
@@ -82,6 +81,7 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
               sx={(theme) => ({
                 p: 1.25,
                 height: '100%',
+                boxSizing: 'border-box',
                 borderRadius: 2,
                 border: `1px solid ${theme.palette.divider}`,
                 bgcolor: alpha(
@@ -89,7 +89,9 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
                     ? theme.palette.error.main
                     : stage.status === 'warning'
                       ? theme.palette.warning.main
-                      : theme.palette.success.main,
+                      : stage.status === 'skipped'
+                        ? theme.palette.text.secondary
+                        : theme.palette.success.main,
                   0.04,
                 ),
               })}
@@ -113,7 +115,7 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
                       {stage.title}
                     </Typography>
                   </Stack>
-                  {stage.latencyMs !== null && (
+                  {typeof stage.latencyMs === 'number' && (
                     <Chip
                       size="small"
                       color={stageColor(stage.status)}
@@ -170,7 +172,7 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
               >
                 <PublicRounded fontSize="small" color="primary" />
                 <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                  出口纯净度与环境风控体检
+                  专线出口信息
                 </Typography>
                 <Chip size="small" color={badge.color} label={badge.label} />
               </Stack>
@@ -204,7 +206,7 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
                   label={`ISP：${[intel.asn, intel.org].filter(Boolean).join(' ')}`}
                 />
               )}
-              {intel.isDatacenter !== null && (
+              {typeof intel.isDatacenter === 'boolean' && (
                 <Chip
                   size="small"
                   color={intel.isDatacenter ? 'error' : 'success'}
@@ -244,9 +246,9 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
             >
               <ShieldOutlined fontSize="small" />
               <Typography variant="caption">
-                WebRTC 防泄漏提示：建议在浏览器中关闭 WebRTC 暴露本地真实
-                IP（或使用指纹浏览器 / WebRTC Leak Prevent 插件），搭配 AnchorIP
-                的 TUN + 关闭 IPv6 + Fail-Closed 实现全链路隔离。
+                本次检测仅代表 IP
+                查询请求。请在「应用调度」核对实际应用连接，浏览器 WebRTC 和
+                IPv6 可能使用其他网络路径。
               </Typography>
             </Stack>
           </Stack>

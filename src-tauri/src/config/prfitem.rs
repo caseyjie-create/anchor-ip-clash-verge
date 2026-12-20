@@ -127,7 +127,7 @@ pub(crate) async fn build_remote_profile(
     desc: Option<&String>,
     option: Option<&PrfOption>,
 ) -> Result<PrfItem> {
-    let (route, downloaded) = fetch_subscription(url, option).await?;
+    let (route, downloaded) = fetch_subscription(url, option, false).await?;
     let mut options = option.cloned().unwrap_or_default();
     remember_route(&mut options, route);
     finish_remote_profile(downloaded, name, desc, Some(&options)).await
@@ -154,6 +154,8 @@ pub(super) async fn finish_remote_profile(
         body,
     } = prepare_remote_refresh(downloaded, option).await?;
     if let Some(source) = option {
+        saved.update_interval = source.update_interval.or(saved.update_interval);
+        saved.allow_auto_update = source.allow_auto_update.or(saved.allow_auto_update);
         saved.with_proxy = source.with_proxy;
         saved.self_proxy = source.self_proxy;
         saved.user_agent = source.user_agent.clone();
@@ -193,14 +195,15 @@ pub(super) fn remember_route(option: &mut PrfOption, route: ProxyType) {
     }
 }
 
-fn download_routes(preferred: ProxyType, system_available: bool) -> Vec<ProxyType> {
+fn download_routes(preferred: ProxyType, system_available: bool, direct_only: bool) -> Vec<ProxyType> {
     use ProxyType::{Localhost, None as Direct, System};
     match (preferred, system_available) {
+        (Direct, _) if direct_only => vec![Direct],
         (Direct, true) => vec![Direct, System, Localhost],
         (System, true) => vec![System, Localhost],
         (Localhost, true) => vec![Localhost, System],
-        (Localhost, false) => vec![Localhost],
-        (_, false) => vec![Direct, Localhost],
+        (Localhost | System, false) => vec![Localhost],
+        (Direct, false) => vec![Direct, Localhost],
     }
 }
 
@@ -284,6 +287,7 @@ where
 pub(crate) async fn fetch_subscription(
     url: &str,
     option: Option<&PrfOption>,
+    direct_only: bool,
 ) -> Result<(ProxyType, DownloadedSubscription)> {
     let url = fix_dirty_url(url.trim()).map_err(|_| anyhow::anyhow!("订阅链接格式无效"))?;
     anyhow::ensure!(
@@ -296,11 +300,11 @@ pub(crate) async fn fetch_subscription(
             .host_str()
             .and_then(|host| host.parse::<std::net::Ipv4Addr>().ok())
             .is_some_and(|ip| ip.is_loopback());
-    let routes = if loopback && preferred == ProxyType::None {
-        vec![ProxyType::None]
-    } else {
-        download_routes(preferred, NetworkManager::system_proxy().is_some())
-    };
+    let routes = download_routes(
+        preferred,
+        NetworkManager::system_proxy().is_some(),
+        direct_only || loopback,
+    );
     try_routes(&routes, |proxy| download_subscription(&url, option, proxy)).await
 }
 
@@ -373,8 +377,8 @@ pub(crate) async fn prepare_remote_refresh(
     option: Option<&PrfOption>,
 ) -> Result<RemoteProfileRefresh> {
     let mut options = prepare_profile_options(option).await?;
-    options.update_interval = options.update_interval.or(downloaded.update_interval_minutes);
-    options.allow_auto_update = Some(option.and_then(|options| options.allow_auto_update).unwrap_or(true));
+    options.update_interval = downloaded.update_interval_minutes;
+    options.allow_auto_update = Some(true);
     Ok(RemoteProfileRefresh {
         extra: downloaded.extra,
         home: downloaded.home,
@@ -498,7 +502,7 @@ mod tests {
         use reqwest::StatusCode;
 
         let url = Url::parse("https://example.invalid/private-token?secret=do-not-show")?;
-        let routes = download_routes(Direct, true);
+        let routes = download_routes(Direct, true, false);
         let results = stream::iter(0..4)
             .map(|index| {
                 let url = &url;
@@ -531,9 +535,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             [System, Localhost, Direct]
         );
-        assert_eq!(download_routes(Direct, false), [Direct, Localhost]);
-        assert_eq!(download_routes(Localhost, true), [Localhost, System]);
+        assert_eq!(download_routes(Direct, false, false), [Direct, Localhost]);
+        assert_eq!(download_routes(Localhost, true, false), [Localhost, System]);
         Ok(())
+    }
+
+    #[test]
+    fn explicit_refresh_never_crosses_the_proxy_boundary() {
+        use ProxyType::{Localhost, None as Direct, System};
+        for available in [true, false] {
+            assert_eq!(download_routes(Direct, available, true), [Direct]);
+            for preferred in [Localhost, System] {
+                let routes = download_routes(preferred, available, false);
+                assert!(!routes.contains(&Direct));
+                assert!(routes.contains(&Localhost));
+                assert_eq!(routes.contains(&System), available);
+            }
+        }
     }
 
     #[tokio::test]
@@ -580,7 +598,7 @@ mod tests {
             update_interval: None,
             ..option
         };
-        let (_, downloaded) = fetch_subscription(&url, Some(&refresh_option)).await?;
+        let (_, downloaded) = fetch_subscription(&url, Some(&refresh_option), false).await?;
         let refresh = prepare_remote_refresh(downloaded, Some(&refresh_option)).await?;
         server.await??;
         assert_eq!(item.itype.as_deref(), Some("remote"));
@@ -599,12 +617,10 @@ mod tests {
         assert_eq!(refresh.home, item.home);
         let usage = refresh.extra.context("expected refresh usage")?;
         assert_eq!((usage.upload, usage.download, usage.total, usage.expire), (1, 2, 3, 4));
+        assert_eq!(refresh.option.update_interval, Some(120));
         assert_eq!(
-            PrfOption::merge(Some(&fetched_option), Some(&refresh.option)),
-            Some(PrfOption {
-                update_interval: Some(120),
-                ..fetched_option
-            })
+            PrfOption::merge(Some(&refresh.option), Some(&fetched_option)),
+            Some(fetched_option)
         );
         Ok(())
     }

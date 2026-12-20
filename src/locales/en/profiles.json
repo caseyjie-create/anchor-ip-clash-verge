@@ -81,7 +81,7 @@
       "extendConfig": "Extend Config",
       "extendScript": "Extend Script",
       "openFile": "Open File",
-      "update": "Update",
+      "update": "Update directly",
       "updateViaProxy": "Update via proxy"
     },
     "more": {

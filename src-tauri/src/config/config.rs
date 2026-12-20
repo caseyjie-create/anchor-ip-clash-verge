@@ -265,6 +265,7 @@ impl Config {
             config.insert(MIXED_PORT_KEY.into(), port.into());
         }
         fixed_ip::check_rendered_ports(&config)?;
+        super::exit_probe::attach(&mut config);
 
         Self::runtime().await.edit_draft(|d| {
             *d = IRuntime {

@@ -269,7 +269,7 @@ impl Tray {
                         runtime_proxy_groups_order,
                         proxy_nodes_data,
                     )?;
-                    logging_error!(Type::Tray, tray.set_menu(Some(menu)));
+                    tray.set_menu(Some(menu))?;
                     Ok(())
                 })());
             })
@@ -417,9 +417,14 @@ impl Tray {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let builder = builder.show_menu_on_left_click(show_menu_on_left_click);
 
-        let tray = builder.build(app_handle)?;
-        tray.on_tray_icon_event(on_tray_icon_event);
-        tray.on_menu_event(on_menu_event);
+        // The full menu waits for core initialization and can fail on a configured shortcut.
+        #[cfg(target_os = "windows")]
+        let builder = builder.menu(&startup_menu(app_handle)?);
+
+        builder
+            .on_tray_icon_event(on_tray_icon_event)
+            .on_menu_event(on_menu_event)
+            .build(app_handle)?;
         Ok(())
     }
 
@@ -435,6 +440,16 @@ impl Tray {
     pub fn update_speed_task(&self, enable_tray_speed: bool) {
         self.speed_controller.update_task(enable_tray_speed);
     }
+}
+
+#[cfg(target_os = "windows")]
+fn startup_menu(app_handle: &AppHandle) -> Result<tauri::menu::Menu<Wry>> {
+    let texts = MenuTexts::new();
+    Ok(tauri::menu::MenuBuilder::new(app_handle)
+        .text(MenuIds::DASHBOARD, &texts.dashboard)
+        .separator()
+        .text(MenuIds::EXIT, format!("{} AnchorIP", texts.exit))
+        .build()?)
 }
 
 fn create_hotkeys(hotkeys: &Option<Vec<String>>) -> HashMap<&str, &str> {
@@ -810,11 +825,20 @@ fn build_tray_menu(
     #[cfg(target_os = "macos")]
     let quit_accelerator = quit_accelerator.or(Some("Cmd+Q"));
 
-    let quit = &MenuItem::with_id(app_handle, MenuIds::EXIT, &texts.exit, true, quit_accelerator)?;
+    #[cfg(target_os = "windows")]
+    let exit_label = format!("{} AnchorIP", texts.exit);
+    #[cfg(not(target_os = "windows"))]
+    let exit_label = &texts.exit;
+    let quit = &MenuItem::with_id(app_handle, MenuIds::EXIT, exit_label, true, quit_accelerator)?;
 
     let separator = &PredefinedMenuItem::separator(app_handle)?;
 
     let mut menu_items: Vec<&dyn IsMenuItem<Wry>> = vec![open_window, separator];
+
+    let exit_before_groups = cfg!(target_os = "windows") && !inline_proxy_items.is_empty();
+    if exit_before_groups {
+        menu_items.extend_from_slice(&[quit, separator]);
+    }
 
     if show_outbound_modes_inline {
         menu_items.extend_from_slice(&[
@@ -846,9 +870,10 @@ fn build_tray_menu(
         lightweight_mode as &dyn IsMenuItem<Wry>,
         open_dir as &dyn IsMenuItem<Wry>,
         more as &dyn IsMenuItem<Wry>,
-        separator,
-        quit as &dyn IsMenuItem<Wry>,
     ]);
+    if !exit_before_groups {
+        menu_items.extend_from_slice(&[separator, quit]);
+    }
 
     let menu = tauri::menu::MenuBuilder::new(app_handle).items(&menu_items).build()?;
     Ok(menu)
@@ -911,7 +936,10 @@ fn on_tray_icon_event(_tray_icon: &TrayIcon, tray_event: TrayIconEvent) {
 }
 
 fn on_menu_event(_: &AppHandle, event: MenuEvent) {
-    if !Tray::global().should_handle_tray_click() {
+    if handle::Handle::global().is_exiting() {
+        return;
+    }
+    if event.id.as_ref() != MenuIds::EXIT && !Tray::global().should_handle_tray_click() {
         return;
     }
     if event.id.as_ref().is_empty() {

@@ -961,7 +961,7 @@ mod tests {
     #[test]
     fn debug_redacts_ssh_and_socks_secrets() {
         let req = VpsDeployRequest {
-            host: "198.51.100.18".to_owned(),
+            host: "198.23.214.88".to_owned(),
             ssh_port: 22,
             username: "root".to_owned(),
             auth_method: VpsAuthMethod::Password,

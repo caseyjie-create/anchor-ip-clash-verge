@@ -41,10 +41,14 @@ fn derive_key(passphrase: &str, salt: &[u8; 16]) -> Zeroizing<[u8; 32]> {
 }
 
 pub fn export_encrypted_bundle(config: &FixedIpConfig, passphrase: &str) -> Result<String> {
+    encrypt(config, passphrase, BACKUP_FORMAT)
+}
+
+pub(super) fn encrypt(config: &impl Serialize, passphrase: &str, format: &str) -> Result<String> {
     if passphrase.len() < 4 {
         bail!("加密口令长度至少为 4 个字符");
     }
-    let plaintext = Zeroizing::new(serde_json::to_vec(config).context("failed to serialize FixedIpConfig")?);
+    let plaintext = Zeroizing::new(serde_json::to_vec(config).context("failed to serialize backup")?);
 
     let mut salt = [0u8; 16];
     let mut nonce_bytes = [0u8; 12];
@@ -59,7 +63,7 @@ pub fn export_encrypted_bundle(config: &FixedIpConfig, passphrase: &str) -> Resu
         .map_err(|err| anyhow!("failed to encrypt backup bundle: {err}"))?;
 
     let envelope = EncryptedEnvelope {
-        format: BACKUP_FORMAT.to_owned(),
+        format: format.to_owned(),
         kdf: KDF_NAME.to_owned(),
         salt: BASE64.encode(salt),
         nonce: BASE64.encode(nonce_bytes),
@@ -70,13 +74,21 @@ pub fn export_encrypted_bundle(config: &FixedIpConfig, passphrase: &str) -> Resu
 }
 
 pub fn import_encrypted_bundle(bundle_json: &str, passphrase: &str) -> Result<FixedIpConfig> {
+    let value: serde_json::Value = decrypt(bundle_json, passphrase, BACKUP_FORMAT)?;
+    if !value["enabled"].is_boolean() || !value["vps"].is_object() || !value["residential"].is_object() {
+        bail!("专线备份不完整，请选择正确的文件");
+    }
+    serde_json::from_value(value).context("备份中的专线配置无法识别")
+}
+
+pub(super) fn decrypt<T: serde::de::DeserializeOwned>(bundle_json: &str, passphrase: &str, format: &str) -> Result<T> {
     if passphrase.is_empty() {
         bail!("请输入解密口令");
     }
     let envelope: EncryptedEnvelope =
         serde_json::from_str(bundle_json.trim()).context("无效的 .anchorip 备份文件格式")?;
-    if envelope.format != BACKUP_FORMAT {
-        bail!("不支持的备份格式版本：{}", envelope.format);
+    if envelope.format != format || envelope.kdf != KDF_NAME {
+        bail!("不支持的备份格式，请选择对应的配置文件");
     }
 
     let salt_vec = BASE64.decode(&envelope.salt).context("备份文件 salt 损坏")?;
@@ -95,7 +107,7 @@ pub fn import_encrypted_bundle(bundle_json: &str, passphrase: &str) -> Result<Fi
             .map_err(|_| anyhow!("解密失败：口令错误或备份文件已被篡改"))?,
     );
 
-    serde_json::from_slice::<FixedIpConfig>(&plaintext).context("解密成功但配置结构无法解析")
+    serde_json::from_slice(&plaintext).context("解密成功但配置结构无法解析")
 }
 
 #[cfg(test)]
@@ -110,13 +122,13 @@ mod tests {
             process_names: vec!["Cursor.exe".to_owned()],
             ..Default::default()
         };
-        cfg.vps.server = "198.51.100.18".to_owned();
+        cfg.vps.server = "198.23.214.88".to_owned();
         cfg.vps.password = Some("s3cr3t-vps".to_owned());
-        cfg.residential.server = "192.0.2.24".to_owned();
+        cfg.residential.server = "104.222.58.14".to_owned();
 
         let bundle = export_encrypted_bundle(&cfg, "my-team-pass").expect("export should succeed");
         assert!(!bundle.contains("s3cr3t-vps"));
-        assert!(!bundle.contains("198.51.100.18"));
+        assert!(!bundle.contains("198.23.214.88"));
 
         let decoded = import_encrypted_bundle(&bundle, "my-team-pass").expect("import should succeed");
         assert_eq!(decoded, cfg);

@@ -234,8 +234,47 @@ pub(crate) async fn current_mapping(profiles: &IProfiles) -> Result<Mapping> {
 use crate::config::Config;
 
 pub(crate) async fn create_profile(item: &PrfItem, file_data: Option<String>) -> Result<()> {
-    let item = &mut build_profile(item, file_data).await?;
-    append_profile(item).await
+    let item = build_profile(item, file_data).await?;
+    commit_new_profile(item).await
+}
+
+pub(crate) async fn commit_new_profile(mut item: PrfItem) -> Result<()> {
+    let _write = PROFILE_WRITE_LOCK.lock().await;
+    let file = item.file.clone();
+    let result = Config::profiles()
+        .await
+        .with_data_modify::<_, _, _, anyhow::Error>(|mut candidate| async move {
+            let original = candidate.clone();
+            append_item(&mut candidate, &mut item).await?;
+            // Appending the first local/remote profile also selects it.
+            if candidate.current == original.current {
+                save_profiles(&candidate).await?;
+                return Ok((candidate, None));
+            }
+            match crate::core::CoreManager::global()
+                .update_config_forced_with_profiles(&candidate, &original)
+                .await?
+            {
+                Ok(guard) => Ok((candidate, Some(guard))),
+                Err(outcome) => bail!("无法激活首份配置，请检查后重试：{outcome}"),
+            }
+        })
+        .await;
+    match result {
+        Ok(Some(_guard)) => {
+            activate_selected_nodes();
+            announce(Refresh::Clash);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            if let Some(file) = file {
+                cleanup_profile_files(vec![file]).await;
+            }
+            return Err(error);
+        }
+    }
+    announce(Refresh::Profiles);
+    Ok(())
 }
 
 /// Applies `edit` to the committed profiles; commits only when the edit succeeds.
@@ -307,10 +346,12 @@ pub(crate) async fn save_remote_refresh(uid: &str, url: &str, refresh: RemotePro
                 profile.itype.as_deref() == Some("remote") && profile.url.as_deref() == Some(url),
                 "profile source changed during refresh"
             );
+            let snapshot = crate::core::recovery::snapshot_subscription(profile, &refresh.body).await?;
             profile.extra = refresh.extra;
             profile.updated = Some(refresh.updated);
             profile.home = refresh.home;
-            profile.option = PrfOption::merge(profile.option.as_ref(), Some(&refresh.option));
+            // Transport overrides apply to this download only. Edits committed while fetching win.
+            profile.option = PrfOption::merge(Some(&refresh.option), profile.option.as_ref());
             let old_file = profile.file.replace(candidate_file);
             staged.write_all(refresh.body.as_bytes()).await?;
             staged.flush().await?;
@@ -338,8 +379,21 @@ pub(crate) async fn save_remote_refresh(uid: &str, url: &str, refresh: RemotePro
                 save_profiles(&candidate).await?;
                 None
             };
+            let published = if let Some(snapshot) = snapshot {
+                snapshot.commit().await.is_ok()
+            } else {
+                true
+            };
+            if !published {
+                logging!(
+                    warn,
+                    Type::Config,
+                    "Could not commit subscription restore point. Preserving previous file."
+                );
+            }
             let unused = old_file.filter(|name| {
-                validate_profile_file(name).is_ok()
+                published
+                    && validate_profile_file(name).is_ok()
                     && !candidate
                         .items
                         .iter()

@@ -2,7 +2,11 @@ import { expect, it } from 'vitest'
 
 import type { FixedIpRouteProfile } from '@/services/cmds'
 
-import { indexLines, routeForConnection } from './connection-route'
+import {
+  connectionOutbound,
+  indexLines,
+  routeForConnection,
+} from './connection-route'
 
 it('keeps a shared Tokyo dialer separate from each application exit', () => {
   const line = {
@@ -49,6 +53,8 @@ it('keeps a shared Tokyo dialer separate from each application exit', () => {
     metadata: { type: 'HTTP' } as IConnectionsItem['metadata'],
   }
   expect(routeForConnection(record, lines, false).matched).toBe(line)
+  expect(connectionOutbound(record.chains)).toBe('Residential_ISP')
   record.chains.unshift('REJECT')
+  expect(connectionOutbound(record.chains)).toBe('REJECT')
   expect(routeForConnection(record, lines, false).matched).toBeUndefined()
 })

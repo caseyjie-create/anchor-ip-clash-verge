@@ -1,10 +1,9 @@
-use crate::utils::dirs;
+use crate::utils::{dirs, help};
+use anyhow::Result;
 use chrono::Local;
-use clash_verge_logging::{Type, logging};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::{collections::HashMap, io::ErrorKind, path::Path};
+use tokio::sync::Mutex;
 
 const DEFAULT_MONTHLY_LIMIT_MB: u64 = 5120; // 5 GB default soft budget
 const MAX_TRACKED_KEYS: usize = 200;
@@ -143,92 +142,82 @@ fn current_dates() -> (String, String) {
     (now.format("%Y-%m-%d").to_string(), now.format("%Y-%m").to_string())
 }
 
-fn load_from_disk() -> TrafficLedgerSnapshot {
+static LEDGER: Mutex<Option<TrafficLedgerSnapshot>> = Mutex::const_new(None);
+
+async fn snapshot_at(path: &Path, ledger: &mut Option<TrafficLedgerSnapshot>) -> Result<TrafficLedgerSnapshot> {
     let (today, month) = current_dates();
-    let Ok(path) = dirs::traffic_ledger_path() else {
-        return TrafficLedgerSnapshot::new_for(today, month);
+    let mut snapshot = if let Some(current) = ledger {
+        current.clone()
+    } else {
+        let loaded = match tokio::fs::read(path).await {
+            Ok(raw) => serde_json::from_slice(&raw)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                TrafficLedgerSnapshot::new_for(today.clone(), month.clone())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        *ledger = Some(loaded.clone());
+        loaded
     };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return TrafficLedgerSnapshot::new_for(today, month);
-    };
-    match serde_json::from_str::<TrafficLedgerSnapshot>(&raw) {
-        Ok(mut snapshot) => {
-            snapshot.rollover_if_needed(&today, &month);
-            snapshot
-        }
-        Err(err) => {
-            logging!(warn, Type::File, "failed to parse traffic_ledger.json: {err}");
-            TrafficLedgerSnapshot::new_for(today, month)
-        }
-    }
+    snapshot.rollover_if_needed(&today, &month);
+    Ok(snapshot)
 }
 
-static LEDGER: LazyLock<Mutex<TrafficLedgerSnapshot>> = LazyLock::new(|| Mutex::new(load_from_disk()));
+pub async fn get_snapshot() -> Result<TrafficLedgerSnapshot> {
+    let mut ledger = LEDGER.lock().await;
+    snapshot_at(&dirs::traffic_ledger_path()?, &mut ledger).await
+}
 
-async fn persist_snapshot(snapshot: TrafficLedgerSnapshot) {
-    let Ok(path) = dirs::traffic_ledger_path() else {
-        return;
-    };
+async fn commit(edit: impl FnOnce(&mut TrafficLedgerSnapshot)) -> Result<TrafficLedgerSnapshot> {
+    let mut ledger = LEDGER.lock().await;
+    let path = dirs::traffic_ledger_path()?;
+    let mut snapshot = snapshot_at(&path, &mut ledger).await?;
+    edit(&mut snapshot);
     if let Some(parent) = path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
+        tokio::fs::create_dir_all(parent).await?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(&snapshot)
-        && let Err(err) = tokio::fs::write(&path, json).await
-    {
-        logging!(warn, Type::File, "failed to save traffic_ledger.json: {err}");
-    }
+    help::save_yaml_str(&path, &serde_json::to_string(&snapshot)?, None).await?;
+    *ledger = Some(snapshot.clone());
+    drop(ledger);
+    Ok(snapshot)
 }
 
-pub fn get_snapshot() -> TrafficLedgerSnapshot {
-    let (today, month) = current_dates();
-    let mut guard = LEDGER.lock();
-    guard.rollover_if_needed(&today, &month);
-    guard.clone()
+pub async fn record_delta(delta: TrafficLedgerDelta) -> Result<TrafficLedgerSnapshot> {
+    commit(|snapshot| {
+        apply_delta_to_buckets(&mut snapshot.daily, &delta);
+        apply_delta_to_buckets(&mut snapshot.monthly, &delta);
+    })
+    .await
 }
 
-pub async fn record_delta(delta: TrafficLedgerDelta) -> TrafficLedgerSnapshot {
-    let (today, month) = current_dates();
-    let snapshot = {
-        let mut guard = LEDGER.lock();
-        guard.rollover_if_needed(&today, &month);
-        apply_delta_to_buckets(&mut guard.daily, &delta);
-        apply_delta_to_buckets(&mut guard.monthly, &delta);
-        guard.clone()
-    };
-    persist_snapshot(snapshot.clone()).await;
-    snapshot
+pub async fn set_monthly_limit_mb(limit_mb: u64) -> Result<TrafficLedgerSnapshot> {
+    commit(|snapshot| snapshot.monthly_residential_limit_mb = limit_mb).await
 }
 
-pub async fn set_monthly_limit_mb(limit_mb: u64) -> TrafficLedgerSnapshot {
-    let (today, month) = current_dates();
-    let snapshot = {
-        let mut guard = LEDGER.lock();
-        guard.rollover_if_needed(&today, &month);
-        guard.monthly_residential_limit_mb = limit_mb;
-        guard.clone()
-    };
-    persist_snapshot(snapshot.clone()).await;
-    snapshot
-}
-
-pub async fn reset_ledger(scope: &str) -> TrafficLedgerSnapshot {
-    let (today, month) = current_dates();
-    let snapshot = {
-        let mut guard = LEDGER.lock();
-        guard.rollover_if_needed(&today, &month);
-        guard.daily = TrafficBuckets::default();
-        if scope != "daily" {
-            guard.monthly = TrafficBuckets::default();
+pub async fn reset_ledger(scope: &str) -> Result<TrafficLedgerSnapshot> {
+    anyhow::ensure!(matches!(scope, "daily" | "all"), "Invalid traffic ledger reset scope");
+    commit(|snapshot| {
+        snapshot.daily = TrafficBuckets::default();
+        if scope == "all" {
+            snapshot.monthly = TrafficBuckets::default();
         }
-        guard.clone()
-    };
-    persist_snapshot(snapshot.clone()).await;
-    snapshot
+    })
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unreadable_or_invalid_ledger_is_not_loaded_as_an_empty_snapshot() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut ledger = None;
+        for path in [root.to_path_buf(), root.join("Cargo.toml")] {
+            assert!(snapshot_at(&path, &mut ledger).await.is_err());
+            assert!(ledger.is_none());
+        }
+    }
 
     #[test]
     fn delta_accumulates_and_rolls_over_daily_independently() {

@@ -91,6 +91,8 @@ export const ProxyGroupNavigator = ({
 
   return (
     <Box
+      component="nav"
+      aria-label="快速定位策略组"
       sx={{
         position: 'absolute',
         right: 2,
@@ -100,8 +102,8 @@ export const ProxyGroupNavigator = ({
         display: 'flex',
         flexDirection: 'column',
         gap: 0.25,
-        bgcolor: 'transparent',
-        borderRadius: 0.5,
+        bgcolor: 'action.hover',
+        borderRadius: 2,
         boxShadow: 0,
         p: 0.25,
         maxHeight: '70vh',
@@ -119,6 +121,7 @@ export const ProxyGroupNavigator = ({
           <Button
             size="small"
             variant="text"
+            aria-label={name}
             onClick={() => handleGroupClick(name)}
             onMouseEnter={() => handleGroupHover(name)}
             onFocus={() => handleGroupHover(name)}

@@ -23,6 +23,7 @@ import { useState } from 'react'
 
 import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
 import { LocalPortField } from '@/components/fixed-ip/local-ports'
+import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import { RouteLocationEditor } from '@/components/home/route-locations'
 import type {
   FixedIpRouteProfile,
@@ -36,6 +37,7 @@ import { processKey } from '@/utils/process-bindings'
 
 interface ExtraProfilesPanelProps {
   view?: ProxyViewV1
+  safeGroups?: readonly string[]
   profiles: FixedIpRouteProfile[]
   openPrimary?: () => void
   openVps: (id: string, activity: 'deploy' | 'maintain') => void
@@ -44,6 +46,7 @@ interface ExtraProfilesPanelProps {
   updateProcesses: (id: string, names: string[], editing?: boolean) => void
   defaultFirstHop: string
   defaultRegion?: string
+  defaultPool?: FixedIpRouteProfile['firstHopPool']
   onChange: (next: FixedIpRouteProfile[]) => void
 }
 
@@ -51,6 +54,7 @@ const createEmptyProfile = (
   existing: readonly FixedIpRouteProfile[],
   defaultFirstHop: string,
   firstHopRegion?: string,
+  firstHopPool?: FixedIpRouteProfile['firstHopPool'],
 ): FixedIpRouteProfile => {
   const usedNames = new Set(existing.map((p) => p.name.trim()))
   let num = existing.length + 1
@@ -62,8 +66,10 @@ const createEmptyProfile = (
     name: `地区专线 ${num}`,
     enabled: true,
     useThreeHop: true,
-    firstHopTarget: defaultFirstHop || 'PROXY',
+    firstHopTarget:
+      firstHopRegion || firstHopPool ? '' : defaultFirstHop || 'PROXY',
     firstHopRegion,
+    firstHopPool,
     vps: {
       proxyType: 'socks5',
       server: '',
@@ -140,7 +146,12 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
   const handleAdd = () => {
     onChange([
       ...profiles,
-      createEmptyProfile(profiles, defaultFirstHop, props.defaultRegion),
+      createEmptyProfile(
+        profiles,
+        defaultFirstHop,
+        props.defaultRegion,
+        props.defaultPool,
+      ),
     ])
   }
 
@@ -260,21 +271,6 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     }
                     label="启用"
                   />
-                  <FormControlLabel
-                    control={
-                      <Switch
-                        size="small"
-                        checked={profile.failClosed}
-                        onChange={(e) =>
-                          handleUpdate(idx, (prev) => ({
-                            ...prev,
-                            failClosed: e.target.checked,
-                          }))
-                        }
-                      />
-                    }
-                    label="断线阻止回退"
-                  />
                 </Stack>
 
                 <Stack
@@ -333,24 +329,10 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                           }
                         />
                       }
-                      label="通过订阅节点中转"
-                    />
-                    <FirstHopPicker
-                      view={props.view}
-                      disabled={!profile.useThreeHop}
-                      value={profile.firstHopTarget}
-                      autoRegion={profile.firstHopRegion}
-                      onAutoRegionChange={(firstHopRegion) =>
-                        handleUpdate(idx, (prev) => ({
-                          ...prev,
-                          firstHopRegion,
-                        }))
-                      }
-                      onChange={(firstHopTarget) =>
-                        handleUpdate(idx, (prev) => ({
-                          ...prev,
-                          firstHopTarget,
-                        }))
+                      label={
+                        profile.useThreeHop
+                          ? '三跳 · 经订阅节点中转'
+                          : '两跳 · 本机直连 VPS'
                       }
                     />
                     <Button
@@ -366,6 +348,16 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                       VPS 运维
                     </Button>
                   </Stack>
+                  {profile.useThreeHop && (
+                    <FirstHopPicker
+                      view={props.view}
+                      safeGroups={props.safeGroups}
+                      selection={profile}
+                      onChange={(choice) =>
+                        handleUpdate(idx, (prev) => ({ ...prev, ...choice }))
+                      }
+                    />
+                  )}
                   <Typography
                     variant="body2"
                     color="text.secondary"
@@ -374,6 +366,15 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     多条专线可共用一台
                     VPS。填写已有跳板的地址、端口和凭据即可，重复部署可能让其他专线断开。
                   </Typography>
+                  <ProtectionChoice
+                    line={profile}
+                    profiles={profiles}
+                    view={props.view}
+                    safeGroups={props.safeGroups}
+                    onChange={(patch) =>
+                      handleUpdate(idx, (prev) => ({ ...prev, ...patch }))
+                    }
+                  />
                 </Grid>
                 <Grid size={{ xs: 4, sm: 2 }}>
                   <TextField

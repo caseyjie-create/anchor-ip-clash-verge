@@ -1,0 +1,66 @@
+.connection-chain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.4;
+
+  .connection-kind {
+    --accent: var(--subtle);
+    flex: none;
+    color: color-mix(in srgb, var(--accent) 74%, var(--ink));
+    background: color-mix(in srgb, var(--accent) 11%, var(--panel));
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 5px;
+    border-radius: 4px;
+
+    &[data-kind='住宅'] { --accent: #179878; }
+    &[data-kind='中转'] { --accent: #0b94a9; }
+    &[data-kind='代理'] { --accent: var(--primary-main); }
+    &[data-kind='拦截'] { --accent: #cb7711; }
+  }
+
+  .connection-route-name {
+    min-width: 0;
+
+    strong,
+    small {
+      display: block;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    strong { font-weight: 500; }
+    small {
+      color: var(--subtle);
+      font-size: 11px;
+    }
+  }
+
+  &[data-inline='true'] .connection-route-name {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    strong { flex-shrink: 0; max-width: 100%; }
+  }
+}
+
+.connection-table-row {
+  box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+
+  &:hover {
+    background: color-mix(in srgb, var(--primary-main) 6%, transparent);
+  }
+
+  .connection-cell {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}

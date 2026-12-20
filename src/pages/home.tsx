@@ -1,4 +1,9 @@
-import { ArrowBackRounded, MoreHorizRounded } from '@mui/icons-material'
+import {
+  ArrowBackRounded,
+  MoreHorizRounded,
+  VisibilityOffOutlined,
+  VisibilityOutlined,
+} from '@mui/icons-material'
 import {
   Box,
   Button,
@@ -33,9 +38,10 @@ import { EnhancedTrafficStats } from '@/components/home/enhanced-traffic-stats'
 import { FixedIpStatusCard } from '@/components/home/fixed-ip-status-card'
 import { HomeProfileCard } from '@/components/home/home-profile-card'
 import { ProxyTunCard } from '@/components/home/proxy-tun-card'
+import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useVerge } from '@/hooks/use-verge'
-import { entry_lightweight_mode } from '@/services/cmds'
+import { entry_lightweight_mode, exitApp } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
@@ -262,6 +268,8 @@ const LiveHome = () => {
   const view = new URLSearchParams(search).get('view') || 'network'
   const [selected, setSelected] = useState('')
   const [menu, setMenu] = useState<HTMLElement | null>(null)
+  const { masked, toggle } = useRoutePrivacy()
+  const [confirmExit, setConfirmExit] = useState(false)
   const go = (target: string, processName?: string) => {
     setMenu(null)
     void navigate(target === 'network' ? '/' : '/?view=' + target, {
@@ -358,6 +366,29 @@ const LiveHome = () => {
       }
       header={
         <Box className="network-controls">
+          {['network', 'apps', 'lines'].includes(view) && (
+            <Tooltip
+              title={
+                masked
+                  ? '显示地址和端口'
+                  : '截图隐私 · 隐藏概览和应用调度中的地址与端口'
+              }
+            >
+              <IconButton
+                size="small"
+                aria-label="截图隐私"
+                aria-pressed={masked}
+                onClick={toggle}
+                color={masked ? 'primary' : 'default'}
+              >
+                {masked ? (
+                  <VisibilityOffOutlined fontSize="small" />
+                ) : (
+                  <VisibilityOutlined fontSize="small" />
+                )}
+              </IconButton>
+            </Tooltip>
+          )}
           {homeCards.mode && <ClashModeCard />}
           {homeCards.network && <ProxyTunCard />}
           <Tooltip title="更多操作">
@@ -408,10 +439,44 @@ const LiveHome = () => {
             >
               {t('home.page.tooltips.lightweightMode')}
             </MenuItem>
+            <Divider />
+            <MenuItem
+              onClick={() => {
+                setMenu(null)
+                setConfirmExit(true)
+              }}
+            >
+              退出 AnchorIP
+            </MenuItem>
           </Menu>
         </Box>
       }
     >
+      <Dialog
+        open={confirmExit}
+        onClose={() => setConfirmExit(false)}
+        maxWidth="xs"
+      >
+        <DialogTitle>退出 AnchorIP？</DialogTitle>
+        <DialogContent>
+          退出会停止代理和专线，正在使用它们的应用可能断网。只想在后台继续运行，请关闭主窗口。
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirmExit(false)}>取消</Button>
+          <Button
+            color="error"
+            onClick={() => {
+              setConfirmExit(false)
+              void mutate(() => exitApp(), {
+                id: 'exit-app',
+                errorNotice: false,
+              }).catch(showNotice.error)
+            }}
+          >
+            退出 AnchorIP
+          </Button>
+        </DialogActions>
+      </Dialog>
       {view === 'apps' ? (
         <ApplicationDispatch
           initialProcess={state?.processName}
@@ -432,6 +497,25 @@ const LiveHome = () => {
         </>
       ) : view === 'tools' || view === 'nodes' ? (
         <Grid container spacing={2} columns={{ xs: 6, sm: 12 }}>
+          {view === 'nodes' && (
+            <Grid size={12}>
+              <div className="nodes-purpose">
+                <div>
+                  <b>这里调整日常代理</b>
+                  <span>
+                    只影响跟随对应策略组的流量。固定专线的第一跳请在专线入口单独选择。
+                  </span>
+                </div>
+                <Button
+                  variant="outlined"
+                  size="small"
+                  onClick={() => void navigate('/proxies?purpose=entry')}
+                >
+                  选择专线中转节点
+                </Button>
+              </div>
+            </Grid>
+          )}
           {view === 'nodes' ? criticalCards : nonCriticalCards}
           {!(view === 'nodes' ? criticalCards : nonCriticalCards).some(
             Boolean,
@@ -442,10 +526,10 @@ const LiveHome = () => {
                 管理订阅
               </Button>
               <Button onClick={() => void navigate('/proxies')}>
-                代理节点
+                管理日常代理组
               </Button>
               <Button onClick={() => void navigate('/fixed-ip?step=airport')}>
-                第一跳质量评估
+                专线入口与质量评估
               </Button>
             </Grid>
           )}

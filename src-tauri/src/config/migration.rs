@@ -43,7 +43,7 @@ async fn read_source() -> Result<Vec<u8>> {
     ] {
         match tokio::fs::read(root.join(id).join("profiles.yaml")).await {
             Ok(data) => return Ok(data),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => bail!("无法读取 Clash Verge 的 profiles.yaml，请检查文件权限"),
         }
     }
@@ -124,14 +124,17 @@ fn candidates(data: &[u8], existing: &IProfiles, report: &mut MigrationReport) -
 }
 
 pub(crate) async fn migrate() -> Result<MigrationReport> {
+    migrate_from(&read_source().await?).await
+}
+
+pub(crate) async fn migrate_from(data: &[u8]) -> Result<MigrationReport> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = LOCK.lock().await;
     let mut report = MigrationReport::default();
-    let data = read_source().await?;
-    let pending = candidates(&data, &Config::profiles().await.data_arc(), &mut report)?;
+    let pending = candidates(data, &Config::profiles().await.data_arc(), &mut report)?;
     // Download concurrently, but create local companions and select the first profile in source order.
     let mut downloads = stream::iter(pending.into_iter().map(|candidate| async move {
-        let result = fetch_subscription(candidate.url.as_str(), candidate.item.option.as_ref()).await;
+        let result = fetch_subscription(candidate.url.as_str(), candidate.item.option.as_ref(), false).await;
         (candidate.index, candidate.item, result)
     }))
     .buffered(4);

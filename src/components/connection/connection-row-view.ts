@@ -2,7 +2,9 @@ import { configuredPath } from '@/components/fixed-ip/line-status'
 import type { FixedIpConfig } from '@/services/cmds'
 import {
   configuredLines,
+  connectionOutbound,
   connectionPort,
+  endpointAddress,
   indexLines,
   isResidentialProxy,
   residentialLine,
@@ -16,7 +18,7 @@ export interface ConnectionRowView {
   process: string
   network: string
   type: string
-  chains: string
+  chains: ChainDisplay
   rule: string
   time: string
   source: string
@@ -47,45 +49,55 @@ export const formatConnectionTraffic = (value?: number) => {
   return `${text} ${TRAFFIC_UNITS[exp]}`
 }
 
-export const formatConnectionChains = (chains: string[], type?: string) => {
-  let value = ''
-  for (let i = chains.length - 1; i >= 0; i -= 1) {
-    if (value) value += ' / '
-    value += chains[i]
-  }
-  if (type === 'Inner') return '内部中转 · ' + value
-  if (isResidentialProxy(chains[0])) return '住宅代理 · ' + value
-  return value
-}
-
 export function connectionChainFormatter(config?: FixedIpConfig) {
   const lines = indexLines(config?.enabled ? configuredLines(config) : [])
   const paths = new Map(
     [...lines.values()].map((line) => [
       line,
-      line.name +
-        ' · 配置 ' +
-        configuredPath(line)
-          .slice(1)
-          .map(([, value]) => value)
-          .join(' → '),
+      configuredPath(line)
+        .slice(1)
+        .map(([name, value]) => name + ' ' + value)
+        .join(' → '),
     ]),
   )
   return (row: IConnectionsItem) => {
+    const { chains, metadata } = row
     const line = residentialLine(row, lines)
-    const path = line && paths.get(line)
-    const port = connectionPort(row.metadata)
-    return [
+    const port = connectionPort(metadata)
+    const outlet = connectionOutbound(chains)
+    const kind =
+      metadata.type === 'Inner'
+        ? '中转'
+        : !outlet
+          ? '未知'
+          : /^REJECT(-DROP)?$/i.test(outlet)
+            ? '拦截'
+            : outlet.toUpperCase() === 'DIRECT'
+              ? '直连'
+              : isResidentialProxy(outlet)
+                ? '住宅'
+                : '代理'
+    const label = line?.name || outlet || '未提供出站'
+    const raw = chains.slice().reverse()
+    const via = line
+      ? '配置 ' + endpointAddress(line.residential)
+      : raw.filter((hop) => hop !== outlet).join(' → ')
+    const detail = [port && '端口 ' + port, via].filter(Boolean).join(' · ')
+    const text = [
+      kind,
+      line?.name,
       port && '端口 ' + port,
-      path,
-      formatConnectionChains(row.chains, row.metadata.type),
+      line && '当前配置 ' + paths.get(line),
+      raw.length ? '内核记录 ' + raw.join(' → ') : label,
     ]
       .filter(Boolean)
       .join(' · ')
+    return { kind, label, detail, text }
   }
 }
 
 export type ChainFormatter = ReturnType<typeof connectionChainFormatter>
+export type ChainDisplay = ReturnType<ChainFormatter>
 
 export const getConnectionDestination = (connection: IConnectionsItem) => {
   const { metadata } = connection
@@ -126,7 +138,7 @@ export const getConnectionStartTime = (connection: IConnectionsItem) =>
 
 export const createConnectionRowView = (
   connection: IConnectionsItem,
-  formatChains?: ChainFormatter,
+  formatChains: ChainFormatter,
 ) => {
   const uploadSpeed = connection.curUpload ?? 0
   const downloadSpeed = connection.curDownload ?? 0
@@ -137,9 +149,7 @@ export const createConnectionRowView = (
     process: getConnectionProcess(connection),
     network: connection.metadata.network,
     type: connection.metadata.type,
-    chains:
-      formatChains?.(connection) ??
-      formatConnectionChains(connection.chains, connection.metadata.type),
+    chains: formatChains(connection),
     rule: getConnectionRule(connection),
     time: connection.start,
     source: getConnectionSource(connection),

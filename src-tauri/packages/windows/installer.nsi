@@ -399,10 +399,23 @@ Var RoboCopy
 !define COPY_CONFIG '"$RoboCopy" "$ConfigSource" "$Snapshot.partial" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NP /NFL /NDL /NJH /NJS /XD "$ConfigSource\logs" "$ConfigSource\service-logs" "$ConfigSource\anchor-ip-backup"'
 
 Function BackupConfiguration
-  SetShellVarContext current
-  StrCpy $ConfigSource "$APPDATA\${BUNDLEID}"
-  StrCpy $BackupRoot "$APPDATA\${BUNDLEID}.upgrade-backups"
-  !insertmacro SetContext
+  ; Over-the-shoulder elevation changes $APPDATA. Resolve the interactive shell's
+  ; roaming folder and abort if it cannot be identified, before replacing any files.
+  System::Call 'user32::GetShellWindow() p .r0'
+  StrCmp $0 0 backupFailed
+  System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i .r2'
+  StrCmp $2 0 backupFailed
+  System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r1) p .r2'
+  StrCmp $2 0 backupFailed
+  System::Call 'advapi32::OpenProcessToken(p r2, i 0xE, *p .r3) i .r4'
+  System::Call 'kernel32::CloseHandle(p r2)'
+  StrCmp $4 0 backupFailed
+  System::Call 'shell32::SHGetFolderPathW(p 0, i 0x1A, p r3, i 0, w .r5) i .r4'
+  System::Call 'kernel32::CloseHandle(p r3)'
+  StrCmp $4 0 0 backupFailed
+  StrCmp $5 "" backupFailed
+  StrCpy $ConfigSource "$5\${BUNDLEID}"
+  StrCpy $BackupRoot "$5\${BUNDLEID}.upgrade-backups"
 
   ; Only a missing source is a clean install. Access errors must stop the upgrade.
   System::Call 'kernel32::GetFileAttributesW(w "$ConfigSource") i .r0 ?e'

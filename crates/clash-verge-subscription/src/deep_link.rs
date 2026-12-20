@@ -8,7 +8,13 @@ pub struct SubscriptionLink<'a> {
 }
 
 pub fn decode_subscription_link(link: &Url) -> Option<SubscriptionLink<'_>> {
-    if !matches!(link.scheme(), "clash" | "clash-verge") {
+    if !matches!(link.scheme(), "clash" | "clash-verge" | "anchor-ip")
+        || (link.scheme() == "anchor-ip"
+            && (!link
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("install-config"))
+                || !matches!(link.path(), "" | "/")))
+    {
         return None;
     }
 
@@ -56,6 +62,11 @@ mod tests {
 
     #[test]
     fn preserves_nested_query_separators_and_decodes_wrapped_links() -> Result<(), url::ParseError> {
+        let anchor = Url::parse("anchor-ip://install-config?url=https%3A%2F%2Fexample.invalid%2Fsub&name=Home")?;
+        let link = decode_subscription_link(&anchor).expect("AnchorIP subscription link");
+        assert_eq!(link.name.as_deref(), Some("Home"));
+        assert_eq!(link.url, "https://example.invalid/sub");
+        assert!(decode_subscription_link(&Url::parse("anchor-ip://other?url=https://example.invalid")?).is_none());
         let plain = Url::parse("clash://install-config?name=Work%20VPN&url=https://example.invalid/sub?a=1&b=2")?;
         let link = decode_subscription_link(&plain).expect("plain subscription link");
         assert_eq!(link.name.as_deref(), Some("Work VPN"));

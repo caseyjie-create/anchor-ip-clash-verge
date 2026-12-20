@@ -65,8 +65,9 @@ export function ProxyRegionFilter({
         <div
           className="node-regions"
           role="group"
-          aria-label="按国家或地区筛选"
+          aria-label="按国家或地区筛选列表，不切换节点"
         >
+          <span>筛选</span>
           {['', ...regions.slice(0, 5)].map((name) => (
             <button
               type="button"

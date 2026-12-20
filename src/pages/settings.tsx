@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router'
 
 import { BasePage } from '@/components/base'
+import { RecoveryCenter } from '@/components/setting/mods/recovery-center'
 import SettingClash from '@/components/setting/setting-clash'
 import SettingSystem from '@/components/setting/setting-system'
 import SettingVergeAdvanced from '@/components/setting/setting-verge-advanced'
@@ -21,9 +22,9 @@ const SettingPage = () => {
   }
 
   const toGithubRepo = useLockFn(() =>
-    openExternalUrl('https://github.com/caseyjie-create/anchor-ip-clash-verge').catch(
-      onError,
-    ),
+    openExternalUrl(
+      'https://github.com/caseyjie-create/anchor-ip-clash-verge',
+    ).catch(onError),
   )
 
   const toGithubDoc = useLockFn(() =>
@@ -52,6 +53,11 @@ const SettingPage = () => {
               }}
             >
               {searchHeader}
+              <RecoveryCenter
+                initialOpen={
+                  new URLSearchParams(location.search).get('recovery') === '1'
+                }
+              />
               <ButtonGroup
                 variant="contained"
                 aria-label={t('settings.page.actionsGroupLabel')}

@@ -53,14 +53,23 @@ fn restore_default_size_if_needed(window: &WebviewWindow) {
 pub(crate) struct DeferredWindowState(std::sync::atomic::AtomicBool);
 
 #[cfg(target_os = "windows")]
+fn restore_window_state(window: &WebviewWindow, flags: StateFlags) {
+    // The plugin holds its cache lock while querying monitors. Window creation needs that lock on the UI thread.
+    let target = window.clone();
+    logging_error!(
+        Type::Window,
+        window.run_on_main_thread(move || {
+            logging_error!(Type::Window, target.restore_state(flags));
+        })
+    );
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn restore_on_activation(window: &WebviewWindow) {
     if let Some(state) = window.try_state::<DeferredWindowState>()
         && state.0.swap(false, std::sync::atomic::Ordering::AcqRel)
     {
-        logging_error!(
-            Type::Window,
-            window.restore_state(StateFlags::MAXIMIZED | StateFlags::FULLSCREEN)
-        );
+        restore_window_state(window, StateFlags::MAXIMIZED | StateFlags::FULLSCREEN);
     }
 }
 
@@ -139,7 +148,7 @@ pub async fn build_new_window(show_on_load: bool) -> Result<WebviewWindow, Strin
                 } else {
                     StateFlags::POSITION | StateFlags::SIZE | StateFlags::DECORATIONS
                 };
-                logging_error!(Type::Window, window.restore_state(flags));
+                restore_window_state(&window, flags);
             }
             logging_error!(Type::Window, window.set_background_color(Some(background_color)));
             restore_default_size_if_needed(&window);

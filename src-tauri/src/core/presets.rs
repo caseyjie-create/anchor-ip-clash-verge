@@ -1,5 +1,5 @@
 use crate::core::resources::ResourceSource;
-use crate::utils::dirs;
+use crate::utils::{dirs, help};
 use chrono::{DateTime, Utc};
 use clash_verge_config_render::{PresetCategory, preset_categories};
 use clash_verge_logging::{Type, logging};
@@ -25,6 +25,8 @@ pub struct PresetCatalogPayload {
 pub struct PresetCatalogResponse {
     pub source: ResourceSource,
     pub version: String,
+    pub pending_version: Option<String>,
+    pub checked_remote: bool,
     pub fetched_at: Option<String>,
     pub categories: Vec<PresetCategory>,
 }
@@ -35,10 +37,16 @@ struct CachedPresets {
     etag: Option<String>,
     fetched_at: DateTime<Utc>,
     payload: PresetCatalogPayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<PresetCatalogPayload>,
 }
 
-fn builtin_payload() -> PresetCatalogPayload {
-    serde_json::from_str(include_str!("../../../docs/presets.sample.json")).expect("invalid embedded presets")
+tokio::task_local! {
+    static CANDIDATE: Vec<PresetCategory>;
+}
+
+fn builtin_payload() -> serde_json::Result<PresetCatalogPayload> {
+    serde_json::from_str(include_str!("../../../docs/presets.sample.json"))
 }
 
 fn effective_categories(payload: PresetCatalogPayload) -> Vec<PresetCategory> {
@@ -86,18 +94,12 @@ async fn read_cache() -> Option<CachedPresets> {
     serde_json::from_str(&raw).ok()
 }
 
-async fn write_cache(entry: &CachedPresets) {
-    let Ok(path) = dirs::presets_cache_path() else {
-        return;
-    };
+async fn write_cache(entry: &CachedPresets) -> anyhow::Result<()> {
+    let path = dirs::presets_cache_path()?;
     if let Some(parent) = path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
+        tokio::fs::create_dir_all(parent).await?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(entry)
-        && let Err(err) = tokio::fs::write(&path, json).await
-    {
-        logging!(warn, Type::File, "failed to persist presets cache: {err}");
-    }
+    help::save_yaml_str(&path, &serde_json::to_string(entry)?, None).await
 }
 
 enum FetchOutcome {
@@ -166,6 +168,10 @@ async fn fetch_remote_presets(etag: Option<&str>) -> Option<FetchOutcome> {
 
 /// Fast local read for the config render pipeline (never blocks rendering on network I/O).
 pub async fn load_cached_or_builtin_presets() -> Vec<PresetCategory> {
+    // Only the update attempting to apply a staged catalog may render with it.
+    if let Ok(categories) = CANDIDATE.try_with(Clone::clone) {
+        return categories;
+    }
     if let Some(entry) = read_cache().await
         && !entry.payload.categories.is_empty()
     {
@@ -174,76 +180,79 @@ pub async fn load_cached_or_builtin_presets() -> Vec<PresetCategory> {
     preset_categories()
 }
 
-pub async fn get_preset_catalog(force_refresh: bool) -> PresetCatalogResponse {
+impl CachedPresets {
+    fn stage(&mut self, outcome: FetchOutcome, now: DateTime<Utc>) {
+        self.fetched_at = now;
+        if let FetchOutcome::Updated { payload, etag } = outcome {
+            self.etag = etag;
+            self.pending = (*payload != self.payload).then_some(*payload);
+        }
+    }
+
+    fn response(self, source: ResourceSource, checked_remote: bool) -> PresetCatalogResponse {
+        PresetCatalogResponse {
+            source,
+            version: self.payload.version.clone(),
+            pending_version: self.pending.map(|payload| payload.version),
+            checked_remote,
+            fetched_at: (source != ResourceSource::Embedded).then(|| self.fetched_at.to_rfc3339()),
+            categories: effective_categories(self.payload),
+        }
+    }
+}
+
+pub async fn get_preset_catalog(force_refresh: bool) -> anyhow::Result<(PresetCatalogResponse, bool)> {
+    static SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _sync = SYNC.lock().await;
     let now = Utc::now();
     let cached = read_cache().await;
-
+    let mut source = if cached.is_some() {
+        ResourceSource::Cache
+    } else {
+        ResourceSource::Embedded
+    };
     if !force_refresh
-        && let Some(ref entry) = cached
+        && let Some(entry) = &cached
         && (now - entry.fetched_at).num_seconds() < CACHE_TTL_SECS
     {
-        return PresetCatalogResponse {
-            source: ResourceSource::Cache,
-            version: entry.payload.version.clone(),
-            fetched_at: Some(entry.fetched_at.to_rfc3339()),
-            categories: effective_categories(entry.payload.clone()),
-        };
+        return Ok((entry.clone().response(source, false), false));
     }
 
-    let etag = cached.as_ref().and_then(|c| c.etag.as_deref());
-    match fetch_remote_presets(etag).await {
-        Some(FetchOutcome::Updated { payload, etag }) => {
-            let payload = *payload;
-            let entry = CachedPresets {
-                etag,
-                fetched_at: now,
-                payload: payload.clone(),
-            };
-            write_cache(&entry).await;
-            PresetCatalogResponse {
-                source: ResourceSource::Remote,
-                version: payload.version.clone(),
-                fetched_at: Some(now.to_rfc3339()),
-                categories: effective_categories(payload),
-            }
+    let mut entry = match cached {
+        Some(entry) => entry,
+        None => CachedPresets {
+            etag: None,
+            payload: builtin_payload()?,
+            fetched_at: now,
+            pending: None,
+        },
+    };
+    let was_pending = entry.pending.is_some();
+    let fetched = fetch_remote_presets(entry.etag.as_deref()).await;
+    let checked = fetched.is_some();
+    if let Some(outcome) = fetched {
+        if matches!(outcome, FetchOutcome::Updated { .. }) {
+            source = ResourceSource::Remote;
         }
-        Some(FetchOutcome::NotModified) => {
-            if let Some(mut entry) = cached {
-                entry.fetched_at = now;
-                write_cache(&entry).await;
-                return PresetCatalogResponse {
-                    source: ResourceSource::Cache,
-                    version: entry.payload.version.clone(),
-                    fetched_at: Some(now.to_rfc3339()),
-                    categories: effective_categories(entry.payload),
-                };
-            }
-            let payload = builtin_payload();
-            PresetCatalogResponse {
-                source: ResourceSource::Embedded,
-                version: payload.version.clone(),
-                fetched_at: None,
-                categories: effective_categories(payload),
-            }
-        }
-        None => {
-            if let Some(entry) = cached {
-                return PresetCatalogResponse {
-                    source: ResourceSource::Cache,
-                    version: entry.payload.version.clone(),
-                    fetched_at: Some(entry.fetched_at.to_rfc3339()),
-                    categories: effective_categories(entry.payload),
-                };
-            }
-            let payload = builtin_payload();
-            PresetCatalogResponse {
-                source: ResourceSource::Embedded,
-                version: payload.version.clone(),
-                fetched_at: None,
-                categories: effective_categories(payload),
-            }
-        }
+        entry.stage(outcome, now);
+        write_cache(&entry).await?;
     }
+
+    if let Some(candidate) = &entry.pending {
+        let _config = crate::config::Config::lock_config_write().await;
+        let applied = CANDIDATE
+            .scope(
+                effective_categories(candidate.clone()),
+                super::cloud_sync::reload_fixed_ip_rules_if_active(),
+            )
+            .await;
+        if applied && let Some(payload) = entry.pending.take() {
+            entry.payload = payload;
+            write_cache(&entry).await?;
+        }
+        return Ok((entry.response(source, checked), true));
+    }
+    Ok((entry.response(source, checked), was_pending))
 }
 
 #[cfg(test)]
@@ -251,8 +260,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_presets_are_completed_but_published_removals_are_respected() {
-        let mut legacy = builtin_payload();
+    fn unchanged_etag_keeps_rejected_catalog_pending() -> serde_json::Result<()> {
+        let mut entry = CachedPresets {
+            etag: None,
+            fetched_at: Utc::now(),
+            payload: builtin_payload()?,
+            pending: None,
+        };
+        let original = entry.payload.version.clone();
+        let mut next = entry.payload.clone();
+        next.version = "pending".into();
+        entry.stage(
+            FetchOutcome::Updated {
+                payload: Box::new(next),
+                etag: Some("same".into()),
+            },
+            Utc::now(),
+        );
+        let mut saved: CachedPresets = serde_json::from_str(&serde_json::to_string(&entry)?)?;
+        saved.stage(FetchOutcome::NotModified, Utc::now());
+        let response = saved.response(ResourceSource::Cache, true);
+        assert_eq!(response.version, original);
+        assert_eq!(response.pending_version.as_deref(), Some("pending"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_presets_are_completed_but_published_removals_are_respected() -> serde_json::Result<()> {
+        let mut legacy = builtin_payload()?;
         legacy.catalog_revision = None;
         legacy.categories.truncate(1);
         legacy.categories[0].items.truncate(1);
@@ -269,37 +304,6 @@ mod tests {
         );
         legacy.catalog_revision = Some(2);
         assert_eq!(effective_categories(legacy).len(), 1);
-    }
-}
-
-/// Conditional background check using `If-None-Match`. Returns `true` only when
-/// remote preset domains or ETag actually changed and local cache was refreshed.
-pub async fn sync_if_changed() -> bool {
-    let now = Utc::now();
-    let cached = read_cache().await;
-    let etag = cached.as_ref().and_then(|c| c.etag.as_deref());
-
-    match fetch_remote_presets(etag).await {
-        Some(FetchOutcome::Updated { payload, etag }) => {
-            let payload = *payload;
-            let changed = cached
-                .as_ref()
-                .is_none_or(|prev| prev.payload != payload || prev.etag != etag);
-            let entry = CachedPresets {
-                etag,
-                fetched_at: now,
-                payload,
-            };
-            write_cache(&entry).await;
-            changed
-        }
-        Some(FetchOutcome::NotModified) => {
-            if let Some(mut entry) = cached {
-                entry.fetched_at = now;
-                write_cache(&entry).await;
-            }
-            false
-        }
-        None => false,
+        Ok(())
     }
 }

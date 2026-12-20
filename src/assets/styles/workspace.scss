@@ -421,6 +421,21 @@
   row-gap: 12px;
 }
 
+.route-track[data-blocked='true'] .station {
+  --primary-main: var(--subtle);
+
+  &:nth-child(2) {
+    --primary-main: light-dark(#ae3620, #ffab97);
+    strong { color: var(--primary-main); }
+  }
+
+  &:nth-child(n+3) {
+    > div::before { background: repeating-linear-gradient(to right, var(--subtle) 0 4px, transparent 4px 9px); }
+    > div span { background: var(--panel); color: var(--subtle); }
+    strong { color: var(--subtle); font-weight: 500; }
+  }
+}
+
 .station {
   flex: 1 1 80px;
   text-align: center;

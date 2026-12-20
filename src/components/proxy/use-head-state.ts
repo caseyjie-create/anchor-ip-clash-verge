@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { useLocalStorage } from '@/hooks/use-local-storage'
 import { useProfiles } from '@/hooks/use-profiles'
@@ -35,6 +35,7 @@ export const DEFAULT_STATE: HeadState = {
   textState: null,
   testUrl: '',
 }
+const EXPANDED_STATE: HeadState = { ...DEFAULT_STATE, open: true }
 
 const parseStorage = (raw: string): HeadStateStorage => {
   const value = JSON.parse(raw) as HeadStateStorage | null
@@ -50,7 +51,7 @@ const getProfileState = (storage: HeadStateStorage, profile: string) => {
     : EMPTY_PROFILE
 }
 
-export function useHeadStateNew() {
+export function useHeadStateNew(firstDaily?: string) {
   const { profiles } = useProfiles()
   const current = profiles?.current || ''
 
@@ -86,15 +87,24 @@ export function useHeadStateNew() {
     (groupName: string, patch: Partial<HeadState>) => {
       setState((previous) => {
         if (previous.profile !== profile) return previous
-        const group = previous.groups[groupName] ?? DEFAULT_STATE
+        const group =
+          previous.groups[groupName] ??
+          (groupName === firstDaily ? EXPANDED_STATE : DEFAULT_STATE)
         return {
           profile,
           groups: { ...previous.groups, [groupName]: { ...group, ...patch } },
         }
       })
     },
-    [profile],
+    [profile, firstDaily],
   )
 
-  return [groups, setHeadState] as const
+  const visible = useMemo(
+    () =>
+      firstDaily && !groups[firstDaily]
+        ? { ...groups, [firstDaily]: EXPANDED_STATE }
+        : groups,
+    [groups, firstDaily],
+  )
+  return [visible, setHeadState] as const
 }

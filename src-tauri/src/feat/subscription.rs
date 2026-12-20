@@ -56,7 +56,9 @@ async fn perform_profile_update(
         .and_then(|item| item.name.clone())
         .unwrap_or_else(|| String::from("UnKnown Profile"));
 
-    let last_err = match fetch_subscription(url, options).await {
+    let direct_only =
+        overrides.is_some_and(|option| option.with_proxy == Some(false) && option.self_proxy == Some(false));
+    let last_err = match fetch_subscription(url, options, direct_only).await {
         Ok((route, downloaded)) => {
             // A persistence error must not replay a successful download with another transport.
             let profiles = Config::profiles().await;
@@ -66,7 +68,7 @@ async fn perform_profile_update(
                 current.itype.as_deref() == Some("remote") && current.url.as_deref() == Some(url),
                 "profile source changed during refresh"
             );
-            let refresh = prepare_remote_refresh(downloaded, options).await?;
+            let refresh = prepare_remote_refresh(downloaded, current.option.as_ref()).await?;
             save_remote_refresh(uid, url, refresh).await?;
             if route != configured_proxy && route != crate::utils::network::ProxyType::None {
                 handle::Handle::notice(NoticeStatus::UpdateWithClashProxy, profile_name.as_str());

@@ -26,6 +26,7 @@ export type {
   AiSocialProbeResult,
   BucketBytes,
   ExitIpIntelligence,
+  ExitRoutes,
   FixedIpChainReport,
   FixedIpConfig_Serialize as FixedIpConfig,
   FixedIpDiagnostics,
@@ -118,7 +119,7 @@ export async function migrateVergeProfiles() {
 }
 
 export async function importProfile(url: string, option?: IProfileOption) {
-  return commands.importProfile(url, option || { with_proxy: true })
+  return commands.importProfile(url, option ?? null)
 }
 
 export async function reorderProfile(activeId: string, overId: string) {
@@ -555,6 +556,21 @@ export async function getFixedIpConfig(): Promise<FixedIpConfig_Serialize> {
   return commands.getFixedIpConfig()
 }
 
+export const recoveryStatus = () => commands.recoveryStatus()
+export const resetUnreadableFixedIp = () => commands.resetUnreadableFixedIp()
+export const restoreFixedSnapshot = (previous: boolean, version: string) =>
+  commands.restoreFixedSnapshot(previous, version)
+export const restoreSubscriptionSnapshot = (uid: string, version: string) =>
+  commands.restoreSubscriptionSnapshot(uid, version)
+export const exportTransfer = (passphrase: string) =>
+  commands.exportTransfer(passphrase)
+export const restoreTransferLines = (bundle: string, passphrase: string) =>
+  commands.restoreTransferLines(bundle, passphrase)
+export const restoreTransferSubscriptions = (
+  bundle: string,
+  passphrase: string,
+) => commands.restoreTransferSubscriptions(bundle, passphrase)
+
 export async function saveFixedIpConfig(
   config: FixedIpConfig_Deserialize,
 ): Promise<FixedIpConfig_Serialize> {
@@ -577,16 +593,31 @@ export async function getFixedIpDiagnostics() {
   return commands.getFixedIpDiagnostics()
 }
 
-export async function diagnoseFixedIpChain() {
-  return commands.diagnoseFixedIpChain()
+export async function diagnoseFixedIpChain(
+  profileId?: string,
+  revision?: string,
+) {
+  return commands.diagnoseFixedIpChain(profileId ?? null, revision ?? null)
 }
 
 export async function fixFixedIpLeakSettings() {
   return commands.fixFixedIpLeakSettings()
 }
 
-export async function verifyFixedIpExit(localPort?: number) {
-  return commands.verifyFixedIpExit(localPort ?? null)
+export const getExitRoutes = () => commands.getExitRoutes()
+
+export async function verifyFixedIpExit(
+  localPort?: number,
+  outbound?: string,
+  revision?: string,
+  family?: 4 | 6,
+) {
+  return commands.verifyFixedIpExit(
+    localPort ?? null,
+    outbound ?? null,
+    revision ?? null,
+    family ?? null,
+  )
 }
 
 export async function deployVpsGost(request: VpsDeployRequest_Deserialize) {

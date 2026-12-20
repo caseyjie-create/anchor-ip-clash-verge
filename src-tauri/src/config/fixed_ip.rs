@@ -1,42 +1,109 @@
-use crate::utils::{dirs, help};
-use anyhow::{Context as _, Result, bail};
+use crate::{
+    core::recovery,
+    utils::{dirs, help},
+};
+use anyhow::{Context as _, Result, bail, ensure};
 use clash_verge_config_render::FixedIpConfig;
 use clash_verge_logging::{Type, logging};
 use serde_yaml_ng::{Mapping, Value};
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
-pub async fn load_fixed_ip_config() -> FixedIpConfig {
-    let Ok(path) = dirs::fixed_ip_path() else {
-        return FixedIpConfig::default();
-    };
-    if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
-        return FixedIpConfig::default();
-    }
-    match help::read_yaml::<FixedIpConfig>(&path).await {
-        Ok(config) => config,
-        Err(err) => {
-            logging!(
-                warn,
-                Type::Config,
-                "failed to load fixed_ip.yaml, falling back to default: {err:#}"
-            );
-            FixedIpConfig::default()
-        }
+static READ_FAILED: AtomicBool = AtomicBool::new(false);
+static BLOCK_TRAFFIC: AtomicBool = AtomicBool::new(false);
+tokio::task_local! {
+    pub(crate) static APPLYING_RECOVERY: ();
+}
+
+pub(crate) fn needs_recovery() -> bool {
+    READ_FAILED.load(Ordering::Acquire)
+}
+
+pub(crate) fn ensure_readable() -> Result<()> {
+    ensure!(
+        !needs_recovery(),
+        "专线文件读取失败，已锁定写入。请到设置中的恢复中心处理。"
+    );
+    Ok(())
+}
+
+pub(crate) fn protect_runtime(config: &mut Mapping, emergency: bool) {
+    if APPLYING_RECOVERY.try_with(|_| ()).is_err()
+        && (BLOCK_TRAFFIC.load(Ordering::Acquire) || emergency && needs_recovery())
+    {
+        config.insert("mode".into(), "rule".into());
+        config.insert("rules".into(), Value::Sequence(vec!["MATCH,REJECT".into()]));
     }
 }
 
-pub fn validate_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
-    for code in config
-        .first_hop_region
-        .iter()
-        .chain(config.extra_profiles.iter().filter_map(|p| p.first_hop_region.as_ref()))
-    {
-        if !clash_verge_config_render::fixed_ip::supports_first_hop_region(code) {
-            bail!("未知的入口地区，请重新选择国家或地区");
+async fn read_config(path: &Path) -> Result<Option<FixedIpConfig>> {
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let yaml: Value = serde_yaml_ng::from_slice(&bytes).map_err(|_| anyhow::anyhow!("专线文件内容无法解析"))?;
+    // A truncated mapping otherwise deserializes to the field defaults.
+    ensure!(
+        yaml["enabled"].is_bool() && yaml["vps"].is_mapping() && yaml["residential"].is_mapping(),
+        "专线文件不完整"
+    );
+    let config = serde_yaml_ng::from_value(yaml).map_err(|_| anyhow::anyhow!("专线字段格式错误"))?;
+    validate_fixed_ip_config(&config)?;
+    Ok(Some(config))
+}
+
+pub(crate) async fn verify_on_disk(expected: &FixedIpConfig) -> Result<()> {
+    ensure_readable()?;
+    let current = read_config(&dirs::fixed_ip_path()?).await?;
+    ensure!(
+        current.unwrap_or_default() == *expected,
+        "专线配置已在外部更改，请重新启动后再操作"
+    );
+    Ok(())
+}
+
+pub async fn load_fixed_ip_config() -> FixedIpConfig {
+    let source = async { read_config(&dirs::fixed_ip_path()?).await }.await;
+    let latest = recovery::fixed_snapshot(false).await;
+    match source {
+        Ok(Some(config)) => {
+            if latest.ok().flatten().as_ref().is_none_or(|point| point.0 != config)
+                && recovery::save_fixed_snapshot(&config, false).await.is_err()
+            {
+                logging!(warn, Type::Config, "Could not snapshot fixed IP settings");
+            }
+            return config;
         }
+        Ok(None) if matches!(latest, Ok(None)) => return FixedIpConfig::default(),
+        _ => {}
     }
+    READ_FAILED.store(true, Ordering::Release);
+    logging!(
+        error,
+        Type::Config,
+        "Cannot load fixed_ip.yaml. Changes locked pending recovery."
+    );
+    if let Ok(Some((config, _))) = latest
+        && config.enabled
+    {
+        return config;
+    }
+    BLOCK_TRAFFIC.store(true, Ordering::Release);
+    FixedIpConfig::default()
+}
+
+pub fn validate_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
+    use clash_verge_config_render::fixed_ip::validate_first_hop_selection;
+    validate_first_hop_selection(config.first_hop_region.as_deref(), config.first_hop_pool.as_deref())
+        .map_err(anyhow::Error::msg)?;
     let mut ids = HashSet::new();
     for profile in &config.extra_profiles {
+        validate_first_hop_selection(profile.first_hop_region.as_deref(), profile.first_hop_pool.as_deref())
+            .map_err(anyhow::Error::msg)?;
         if profile.id.trim().is_empty() || profile.id == "main" || !ids.insert(profile.id.as_str()) {
             bail!("地区专线标识为空或重复，请检查导入的专线配置");
         }
@@ -44,6 +111,7 @@ pub fn validate_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
     if !config.enabled {
         return Ok(());
     }
+    clash_verge_config_render::fixed_ip::validate_backups(config).map_err(anyhow::Error::msg)?;
     let mut seen = HashSet::new();
     for port in config.local_ports() {
         if port < 1024 || !seen.insert(port) {
@@ -111,7 +179,10 @@ pub(crate) fn check_rendered_ports(config: &Mapping) -> Result<()> {
     Ok(())
 }
 
-pub async fn save_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
+pub(crate) async fn save_fixed_ip_config(
+    config: &FixedIpConfig,
+    snapshot: Option<recovery::PendingPoint>,
+) -> Result<()> {
     let path = dirs::fixed_ip_path().context("failed to resolve fixed_ip.yaml path")?;
     help::save_yaml(&path, config, Some("# AnchorIP Fixed Residential IP Config")).await?;
 
@@ -123,12 +194,37 @@ pub async fn save_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
         }
     }
 
+    READ_FAILED.store(false, Ordering::Release);
+    BLOCK_TRAFFIC.store(false, Ordering::Release);
+    if let Some(point) = snapshot
+        && point.commit().await.is_err()
+    {
+        logging!(warn, Type::Config, "Could not publish previous fixed IP settings");
+    }
+    if recovery::save_fixed_snapshot(config, false).await.is_err() {
+        logging!(warn, Type::Config, "Could not snapshot new fixed IP settings");
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_file_is_new_but_corruption_is_not() -> Result<()> {
+        let path = std::env::temp_dir().join(help::get_uid("aip-recovery-"));
+        assert_eq!(read_config(&path).await?, None);
+        for body in ["", "{}", "enabled: false", "vps: [", "unrelated: true"] {
+            tokio::fs::write(&path, body).await?;
+            assert!(read_config(&path).await.is_err());
+        }
+        let config = FixedIpConfig::default();
+        help::save_yaml(&path, &config, None).await?;
+        assert_eq!(read_config(&path).await?, Some(config));
+        tokio::fs::remove_file(path).await?;
+        Ok(())
+    }
 
     #[test]
     fn rejects_duplicate_inbounds_and_mixed_port_collisions() -> Result<()> {

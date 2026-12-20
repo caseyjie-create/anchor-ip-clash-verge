@@ -3,9 +3,10 @@ mod clash;
 mod config;
 pub(crate) mod dns;
 mod encrypt;
+pub(crate) mod exit_probe;
 pub mod fixed_ip;
-pub(crate) mod mihomo_yaml;
 pub(crate) mod migration;
+pub(crate) mod mihomo_yaml;
 mod mixed_port;
 mod port;
 mod prfitem;
@@ -20,6 +21,19 @@ pub(crate) use self::prfitem::{
 };
 pub use self::{clash::*, encrypt::*, mixed_port::*, profiles::*, verge::*};
 pub use clash_verge_profile::{PrfExtra, PrfItem, PrfOption, PrfSelected};
+
+pub(crate) async fn restore_subscription_body(item: &PrfItem, body: String, updated: usize) -> anyhow::Result<()> {
+    let uid = item.uid.as_deref().ok_or_else(|| anyhow::anyhow!("无法识别订阅"))?;
+    let url = item.url.as_deref().ok_or_else(|| anyhow::anyhow!("找不到订阅地址"))?;
+    let refresh = prfitem::RemoteProfileRefresh {
+        body: body.into(),
+        updated,
+        home: item.home.clone(),
+        extra: item.extra,
+        option: PrfOption::default(),
+    };
+    profiles::save_remote_refresh(uid, url, refresh).await
+}
 
 macro_rules! patch_opt_field {
     ($lv:expr, $rv:expr, $key:tt) => {

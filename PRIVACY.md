@@ -2,7 +2,7 @@
 
 **Applies to** the AnchorIP desktop client in <https://github.com/caseyjie-create/anchor-ip-clash-verge>.
 
-**Last updated** 2026-12-19
+**Last updated** 2026-12-20
 
 AnchorIP is a free and open-source derivative of
 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)
@@ -48,6 +48,14 @@ snapshots in `%APPDATA%\io.github.caseyjie-create.anchor-ip.upgrade-backups`.
 These can contain credentials and remain after uninstall. Protect backups
 as carefully as the original configuration.
 
+**Recovery Center.** The local `recovery` directory can contain the last
+valid and previous fixed-IP settings, the previous contents of a remote
+subscription, and a copy of a damaged source file. These local recovery
+points can contain credentials. The separate encrypted migration file
+includes fixed-IP settings and remote subscription details. Importing
+subscriptions requests their current content from the providers. Local
+scripts and general application preferences are excluded from this transfer.
+
 **Application routing.** With an active fixed-IP line, AnchorIP asks the
 local Mihomo core to identify the process behind each connection unless
 the profile already specifies `find-process-mode`. The client uses process
@@ -60,6 +68,15 @@ requests, installation statistics or provider click reports.
 
 - **Proxy traffic & subscriptions**: Routed strictly according to the profiles,
   VPS jump host, and residential ISP proxy you configure.
+- **Regional entry selection** uses Mihomo to test eligible subscription nodes
+  against `https://www.gstatic.com/generate_204` every minute. A whole region
+  can include newly added nodes. Selecting names limits the candidate list
+  to the chosen names, including duplicates across providers.
+- **Automatic fallback** checks both candidate paths against
+  `https://www.gstatic.com/generate_204` at one-minute intervals. This applies
+  when a backup line or ordinary proxy fallback is enabled, including existing
+  lines configured to allow fallback. Strict protection does not enable these
+  fallback checks. Dedicated local ports stay on the original residential proxy.
 - **Anonymous install / daily active heartbeat (opt-out)**: When enabled and a
   control-plane URL is configured, AnchorIP sends a lightweight JSON ping at
   startup and once per 24 hours containing only:
@@ -84,9 +101,19 @@ requests, installation statistics or provider click reports.
 - **Application update check** uses the configured update endpoints on
   `api.anchor-ip.cc` and GitHub. Automatic checks can be disabled separately
   in settings. Installer downloads use `dl.anchor-ip.cc` or GitHub Releases.
+- **Fixed IP protection check** compares connections and DNS and IPv6 settings
+  locally. Starting a check also queries an external IP service such as
+  `api.ipapi.is` through the selected line. The screenshot control masks
+  address fields in the overview and application routing views. It does not
+  change what the network or external services can see.
 - **IP information card & latency/link tests**: Queries third-party IP echo
   endpoints (such as `api.ip.sb`, `ipapi.co`, `ipwho.is`) only to display or
-  verify your active exit IP.
+  verify your active exit IP. IPv4 and IPv6 checks query api.ipify.org and
+  api6.ipify.org through the selected route. An exit check can also obtain
+  the approximate city and country from ipinfo.io. Periodic checks require
+  enabling monitoring for that line. While monitoring is enabled, the client
+  keeps the last successful IP for that line and port in local WebView storage
+  to compare across restarts. Disabling monitoring clears that reference.
 - **mihomo core update / WebDAV backup**: Only triggered when you explicitly
   initiate or configure them.
 

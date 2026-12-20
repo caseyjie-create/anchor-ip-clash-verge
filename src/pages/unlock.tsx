@@ -204,11 +204,11 @@ const UnlockPage = () => {
           </Button>
           <Button
             component={Link}
-            to="/fixed-ip?step=review"
+            to="/fixed-ip?step=review&diag=1"
             variant="outlined"
             size="small"
           >
-            专线诊断
+            运行主专线诊断
           </Button>
         </div>
       }

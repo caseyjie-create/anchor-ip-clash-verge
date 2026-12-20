@@ -266,7 +266,7 @@ pub async fn render_runtime_config(
     );
     let dns_config = read_dns_settings(dns_override.enabled).await;
     let RenderedConfig {
-        config,
+        mut config,
         exists_keys,
         logs,
         discarded_keys,
@@ -278,6 +278,7 @@ pub async fn render_runtime_config(
     )
     .await;
     notify_discarded_keys(discarded_keys);
+    crate::config::fixed_ip::protect_runtime(&mut config, false);
 
     Ok((config, exists_keys, logs, dns_override))
 }

@@ -4,7 +4,12 @@ import { regionLabel } from '@/utils/proxy-region'
 
 export type MapRoute = Pick<
   FixedIpConfig,
-  'vps' | 'residential' | 'useThreeHop' | 'firstHopTarget' | 'firstHopRegion'
+  | 'vps'
+  | 'residential'
+  | 'useThreeHop'
+  | 'firstHopTarget'
+  | 'firstHopRegion'
+  | 'firstHopPool'
 > & { id?: string; name?: string }
 export type Place = {
   name: string
@@ -85,7 +90,12 @@ export function routePlaces(route: MapRoute, labels: Labels = {}, node = '') {
   const parts = (route.name ?? '').split(/→|➜|⇒|[-=]+>|至|到|\bto\b|\s[-–—]\s/i)
   const start = parts.length > 1 ? parts[0] : ''
   const end = parts[parts.length - 1]
-  const auto = route.useThreeHop && route.firstHopRegion
+  const auto =
+    route.useThreeHop &&
+    (route.firstHopRegion ??
+      (route.firstHopPool?.length === 1
+        ? route.firstHopPool[0].region
+        : undefined))
   const source = route.useThreeHop
     ? node || (auto ? '' : route.firstHopTarget)
     : route.vps.server

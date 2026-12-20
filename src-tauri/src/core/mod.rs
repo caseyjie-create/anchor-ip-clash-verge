@@ -16,6 +16,7 @@ pub mod notify;
 pub(crate) mod owner_identity;
 pub mod presets;
 pub mod proxy_control;
+pub(crate) mod recovery;
 pub mod resources;
 pub mod runstate;
 pub mod service;

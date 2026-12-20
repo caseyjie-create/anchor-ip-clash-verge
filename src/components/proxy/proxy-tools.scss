@@ -1,0 +1,46 @@
+.node-toolbox {
+  .node-current {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 13px;
+    color: var(--subtle);
+    b { color: var(--ink); }
+  }
+
+  > .MuiIconButton-root {
+    border-radius: 6px;
+    color: var(--subtle);
+    font-size: 18px;
+    flex-shrink: 0;
+    &:hover, &:focus-visible { color: var(--primary-main); }
+    &::after {
+      display: none;
+      content: attr(title);
+      margin-inline-start: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      max-width: 88px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  &[data-input='false'] {
+    @container (min-width: 560px) {
+      > .MuiIconButton-root:nth-of-type(2)::after,
+      > .MuiIconButton-root:nth-of-type(3)::after { display: block; }
+    }
+    @container (min-width: 660px) {
+      > .MuiIconButton-root:last-of-type::after { display: block; }
+    }
+    @container (min-width: 760px) {
+      &:not([data-expanded='false']) > .MuiIconButton-root:first-of-type::after { display: block; }
+    }
+    @container (min-width: 860px) {
+      &:not([data-expanded='false']) > .MuiIconButton-root::after { display: block; }
+    }
+  }
+}

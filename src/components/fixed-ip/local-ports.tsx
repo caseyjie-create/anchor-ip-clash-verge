@@ -10,13 +10,21 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
 
+import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import { getFixedIpConfig } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 
-import { sampleExit, useExitSample, useSampleKey } from './line-status'
+import {
+  sampleExit,
+  useExitRoutes,
+  useExitSample,
+  useExitTarget,
+} from './line-status'
 type Line = { port?: number; profileId?: string }
 const monitorKey = (profileId?: string, port?: number) =>
   'anchor_ip_monitor_' + JSON.stringify([profileId ?? null, port ?? null])
+const baselineKey = (profileId?: string, port?: number) =>
+  monitorKey(profileId, port) + '_last_ip'
 
 const useMonitor = (profileId?: string, port?: number) => {
   const key = monitorKey(profileId, port)
@@ -27,10 +35,10 @@ const useMonitor = (profileId?: string, port?: number) => {
 
 const ExitMonitor = ({ port, profileId, name }: Line & { name: string }) => {
   const { data: enabled } = useMonitor(profileId, port)
-  const sampleKey = useSampleKey({ port, profileId })
-  return enabled && sampleKey ? (
+  const { key: sampleKey } = useExitTarget({ port, profileId })
+  return enabled ? (
     <ActiveMonitor
-      key={sampleKey[3]}
+      profileId={profileId}
       port={port}
       sampleKey={sampleKey}
       name={name}
@@ -39,23 +47,30 @@ const ExitMonitor = ({ port, profileId, name }: Line & { name: string }) => {
 }
 
 const ActiveMonitor = ({
+  profileId,
   port,
   sampleKey,
   name,
 }: Line & {
   name: string
-  sampleKey: NonNullable<ReturnType<typeof useSampleKey>>
+  sampleKey: ReturnType<typeof useExitTarget>['key']
 }) => {
+  const savedKey = baselineKey(profileId, port)
+  const { masked } = useRoutePrivacy()
   const previousRef = useRef<string | null>(null)
   const [change, setChange] = useState<string>()
-  const { data: result } = useSWR(sampleKey, () => sampleExit(port), {
-    refreshInterval: 300000,
-    refreshWhenHidden: true,
-    errorRetryInterval: 300000,
-    errorRetryCount: Infinity,
-    revalidateOnReconnect: true,
-    revalidateOnFocus: true,
-  })
+  const { data: result } = useSWR(
+    sampleKey,
+    sampleKey ? () => sampleExit(port, sampleKey[4], sampleKey[5]) : null,
+    {
+      refreshInterval: 300000,
+      refreshWhenHidden: true,
+      errorRetryInterval: 300000,
+      errorRetryCount: Infinity,
+      revalidateOnReconnect: true,
+      revalidateOnFocus: true,
+    },
+  )
   const error = result && 'error' in result ? result.error : undefined
   const data = result && 'exitIp' in result ? result : undefined
   useEffect(() => {
@@ -63,11 +78,18 @@ const ActiveMonitor = ({
       return
     }
     if (!data) return
-    if (previousRef.current && previousRef.current !== data.exitIp) {
-      setChange(`${previousRef.current} → ${data.exitIp}`)
+    let previous = previousRef.current
+    try {
+      previous ??= localStorage.getItem(savedKey)
+      localStorage.setItem(savedKey, data.exitIp)
+    } catch {
+      // Keep comparing within this session if WebView storage is unavailable.
+    }
+    if (previous && previous !== data.exitIp) {
+      setChange(`${previous} → ${data.exitIp}`)
     }
     previousRef.current = data.exitIp
-  }, [data, error])
+  }, [data, error, savedKey])
   const [dismissedError, setDismissedError] = useState<unknown>()
   if (error ? dismissedError === error : !change) return null
   return (
@@ -76,24 +98,30 @@ const ActiveMonitor = ({
       sx={{ py: 0 }}
       onClose={() => (error ? setDismissedError(error) : setChange(undefined))}
     >
-      {name} · {port ?? '默认分流'}{' '}
-      {error ? '出口检测失败，请检查专线' : `出口已变更，${change}`}
+      {name} · {masked ? '指定线路' : (port ?? '指定线路')}{' '}
+      {error
+        ? '出口检测失败，请检查专线'
+        : masked
+          ? '出口已变更'
+          : `出口已变更，${change}`}
     </Alert>
   )
 }
 
 export const ExitMonitors = () => {
+  useExitRoutes(true)
   const { data } = useSWR('getFixedIpConfig', getFixedIpConfig)
   if (!data?.enabled) return null
   return (
     <>
-      {(data.localPort || data.presetIds.includes('ipcheck')) && (
+      {data.vps.server && data.residential.server && (
         <ExitMonitor port={data.localPort} name="主专线" key={data.localPort} />
       )}
       {data.extraProfiles.map(
         (p) =>
           p.enabled &&
-          p.localPort && (
+          p.vps.server &&
+          p.residential.server && (
             <ExitMonitor
               key={monitorKey(p.id, p.localPort)}
               profileId={p.id}
@@ -106,20 +134,28 @@ export const ExitMonitors = () => {
   )
 }
 
-export function MonitorToggle({ port, profileId }: Line) {
+export function MonitorToggle({
+  port,
+  profileId,
+  compact,
+}: Line & { compact?: boolean }) {
   const { data: enabled, mutate: toggle } = useMonitor(profileId, port)
+  const { blocked } = useExitTarget({ port, profileId })
   return (
     <FormControlLabel
       control={
         <Checkbox
           size="small"
           checked={!!enabled}
+          disabled={blocked && !enabled}
           onChange={(_, checked) => {
             try {
               localStorage.setItem(
                 monitorKey(profileId, port),
                 checked ? 'on' : 'off',
               )
+              if (!checked)
+                localStorage.removeItem(baselineKey(profileId, port))
               void toggle(checked, false)
             } catch {
               showNotice.error('未能保存监控设置')
@@ -128,7 +164,14 @@ export function MonitorToggle({ port, profileId }: Line) {
         />
       }
       sx={{ '.MuiFormControlLabel-label': { fontSize: 13 } }}
-      label={port ? '每 5 分钟检测出口变化' : '每 5 分钟检查默认分流出口'}
+      title="开启后立即并每 5 分钟查询公网 IP。本机仅保留上次 IP 用于比较，关闭监控后清除。"
+      label={
+        blocked
+          ? '入口受阻，监控暂停'
+          : compact
+            ? '每 5 分钟自动检测'
+            : '每 5 分钟通过此专线查询公网 IP，变化时提醒'
+      }
     />
   )
 }
@@ -136,6 +179,8 @@ export function MonitorToggle({ port, profileId }: Line) {
 const ExitControls = ({ port, profileId }: Line) => {
   const {
     data,
+    available,
+    blocked,
     isValidating,
     mutate: check,
     error,
@@ -144,20 +189,25 @@ const ExitControls = ({ port, profileId }: Line) => {
     <>
       <Button
         size="small"
+        disabled={!available}
         loading={isValidating}
         onClick={() => void check().catch(() => {})}
       >
-        检测出口
+        检测已保存专线
       </Button>
       <MonitorToggle port={port} profileId={profileId} />
       <Typography variant="caption" color={error ? 'error' : 'text.secondary'}>
-        {error
-          ? '检测失败，请检查端口及线路'
-          : data
-            ? `${data.exitIp} · ${data.latencyMs} ms${data.matched ? ' · 与配置一致' : ''}`
-            : port
-              ? '检测将通过此端口访问外部 IP 查询服务'
-              : '按当前分流规则访问外部 IP 查询服务，建议使用独立端口核对专线'}
+        {blocked
+          ? '请先重选订阅中转入口'
+          : error
+            ? '检测失败，请检查规则模式和线路可用性'
+            : !available
+              ? '线路正在更新，暂不可测'
+              : data
+                ? `${data.exitIp} · ${data.latencyMs} ms${data.matched ? ' · 与配置一致' : ''}`
+                : port
+                  ? '检测将通过此端口访问外部 IP 查询服务'
+                  : '通过已保存的专线查询公网 IP，无需设置独立端口'}
       </Typography>
     </>
   )
@@ -176,11 +226,15 @@ export const LocalPortField = ({
   const saved =
     data?.enabled &&
     (profileId
-      ? port &&
-        data.extraProfiles.some(
-          (p) => p.id === profileId && p.enabled && p.localPort === port,
+      ? data.extraProfiles.some(
+          (p) =>
+            p.id === profileId &&
+            p.enabled &&
+            p.localPort === port &&
+            p.vps.server &&
+            p.residential.server,
         )
-      : data.localPort === port && (port || data.presetIds.includes('ipcheck')))
+      : data.localPort === port && data.vps.server && data.residential.server)
   return (
     <Stack
       direction="row"
@@ -210,15 +264,6 @@ export const LocalPortField = ({
           port={port}
         />
       ) : null}
-      {profileId === undefined &&
-        data?.enabled &&
-        !port &&
-        !data.localPort &&
-        !data.presetIds.includes('ipcheck') && (
-          <Typography variant="caption">
-            分配独立端口或启用 IP 出口检测网站规则后可监控出口
-          </Typography>
-        )}
     </Stack>
   )
 }

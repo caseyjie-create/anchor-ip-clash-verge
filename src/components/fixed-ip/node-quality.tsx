@@ -5,18 +5,25 @@ import delayManager from '@/services/delay'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import { matchesRegion } from '@/utils/proxy-region'
 
-import { firstHopGroup, firstHopNode } from './first-hop-options'
+import {
+  firstHopGroup,
+  firstHopNode,
+  poolMatches,
+  type RegionChoice,
+} from './first-hop-options'
 
 type Score = { name: string; successes: number; median: number; spread: number }
 
 export const NodeQuality = ({
   view,
   region,
+  pool,
   target,
   choose,
 }: {
   view: ProxyViewV1
   region: string
+  pool?: RegionChoice[]
   target: string
   choose: (name: string) => void
 }) => {
@@ -39,7 +46,9 @@ export const NodeQuality = ({
   const nodes = Object.values(view.records).filter(
     (node) =>
       firstHopNode(node) &&
-      matchesRegion(node.name, region) &&
+      (pool && !region
+        ? poolMatches(pool, node.name)
+        : matchesRegion(node.name, region)) &&
       (!group || members.has(node.recordId)),
   )
   if (!nodes.length)
@@ -47,7 +56,7 @@ export const NodeQuality = ({
       <Typography variant="caption" color="text.secondary">
         {region
           ? `当前范围没有可直接绑定的${region}节点，请更改筛选或策略组。`
-          : '当前策略组没有可直接绑定的节点，请选择包含订阅节点的策略组。'}
+          : '没有可固定的订阅节点，请使用地区优选。'}
       </Typography>
     )
 
@@ -144,8 +153,8 @@ const QualityResults = ({
           : `评估入口节点 · ${nodes.length} 个`}
       </Button>
       <Typography variant="caption" color="text.secondary">
-        每个节点测 3
-        次，按成功次数、延迟中位数和波动排序。仅更改第一跳，保存后生效。
+        每个节点访问测速地址 3
+        次，按成功次数、延迟和波动排序。点选后将固定该节点，应用时生效。
       </Typography>
       {scores.map((s, index) => (
         <Button

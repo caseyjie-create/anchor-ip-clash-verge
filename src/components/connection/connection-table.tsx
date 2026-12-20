@@ -14,12 +14,14 @@ import { useTranslation } from 'react-i18next'
 
 import { useLocalStorage } from '@/hooks/use-local-storage'
 
+import { ConnectionChain } from './connection-chain'
 import {
   ConnectionColumnManager,
   type ConnectionColumnOption,
 } from './connection-column-manager'
 import { RelativeTime } from './connection-relative-time'
 import {
+  type ChainDisplay,
   type ChainFormatter,
   formatConnectionTraffic,
   getConnectionDestination,
@@ -32,7 +34,7 @@ import {
 } from './connection-row-view'
 import type { ConnectionRuleKind } from './connection-rule'
 
-const ROW_HEIGHT = 40
+const ROW_HEIGHT = 50
 const RESIZE_HANDLE_WIDTH = 6
 const OVERSCAN_ROWS = 6
 const MAX_ROW_SNAPSHOT_CACHE_SIZE = 2_000
@@ -101,7 +103,7 @@ interface TableRowSnapshot {
   process: string
   source: string
   destination: string
-  chainsText: string
+  chains: ChainDisplay
   ruleText: string
   typeLabel: string
   startTime: number
@@ -170,8 +172,7 @@ const createTableRowSnapshot = (
       sameStatic && previous
         ? previous.destination
         : getConnectionDestination(row),
-    chainsText:
-      sameStatic && previous ? previous.chainsText : formatChains(row),
+    chains: sameStatic && previous ? previous.chains : formatChains(row),
     ruleText:
       sameStatic && previous ? previous.ruleText : getConnectionRule(row),
     typeLabel:
@@ -213,7 +214,7 @@ const getConnectionCellValue = (
     case 'ulSpeed':
       return snapshot.row.curUpload ?? 0
     case 'chains':
-      return snapshot.chainsText
+      return snapshot.chains.text
     case 'rule':
       return snapshot.ruleText
     case 'process':
@@ -277,10 +278,18 @@ const renderCell = (
   row: IConnectionsItem,
   snapshot: TableRowSnapshot,
 ) => {
-  if (column.cell) return column.cell(row, snapshot)
+  if (column.field === 'chains')
+    return <ConnectionChain chain={snapshot.chains} />
   if (column.field === 'time')
     return <RelativeTime start={snapshot.row.start} />
-  return getConnectionCellValue(column.field, snapshot)
+  const value =
+    column.cell?.(row, snapshot) ??
+    getConnectionCellValue(column.field, snapshot)
+  return (
+    <span className="connection-cell" title={String(value)}>
+      {value}
+    </span>
+  )
 }
 
 interface RowComponentProps {
@@ -324,6 +333,7 @@ const RowComponent = memo(
 
     return (
       <div
+        className="connection-table-row"
         style={{
           display: 'flex',
           position: 'absolute',
@@ -340,7 +350,6 @@ const RowComponent = memo(
           <div
             key={column.field}
             data-connection-field={column.field}
-            title={column.field === 'chains' ? snapshot.chainsText : undefined}
             style={{
               boxSizing: 'border-box',
               flex: `0 0 ${column.size}px`,
@@ -424,6 +433,24 @@ export const ConnectionTable = (props: Props) => {
         minWidth: 140,
       },
       {
+        field: 'process',
+        headerName: t('connections.components.fields.process'),
+        width: 144,
+        minWidth: 100,
+      },
+      {
+        field: 'chains',
+        headerName: t('connections.components.fields.chains'),
+        width: 242,
+        minWidth: 150,
+      },
+      {
+        field: 'rule',
+        headerName: t('connections.components.fields.rule'),
+        width: 186,
+        minWidth: 122,
+      },
+      {
         field: 'download',
         headerName: t('shared.labels.downloaded'),
         width: 96,
@@ -454,24 +481,6 @@ export const ConnectionTable = (props: Props) => {
         minWidth: 60,
         align: 'right',
         cell: (_, snapshot) => snapshot.uploadSpeedText,
-      },
-      {
-        field: 'chains',
-        headerName: t('connections.components.fields.chains'),
-        width: 280,
-        minWidth: 160,
-      },
-      {
-        field: 'rule',
-        headerName: t('connections.components.fields.rule'),
-        width: 220,
-        minWidth: 160,
-      },
-      {
-        field: 'process',
-        headerName: t('connections.components.fields.process'),
-        width: 180,
-        minWidth: 140,
       },
       {
         field: 'time',
@@ -816,7 +825,10 @@ export const ConnectionTable = (props: Props) => {
   )
 
   const borderColor = theme.palette.divider
-  const headerBackground = theme.palette.background.paper
+  const headerBackground =
+    'color-mix(in srgb, var(--primary-main) 5%, ' +
+    theme.palette.background.paper +
+    ')'
   const textSecondary = theme.palette.text.secondary
 
   return (

@@ -4,9 +4,9 @@ import {
   ExpandMoreRounded,
   FileDownloadOutlined,
   HubOutlined,
+  ImportExportRounded,
   LanguageRounded,
   LinkRounded,
-  RouteRounded,
 } from '@mui/icons-material'
 import {
   Button,
@@ -22,11 +22,27 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
+import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import {
   autoEntry,
-  configuredPath,
-  useExitSample,
+  memberName,
+  useLineVerdict,
+  useSampleExpired,
+  useLinePath,
 } from '@/components/fixed-ip/line-status'
+import { LineVerdict } from '@/components/fixed-ip/line-verdict'
+import {
+  ExitLabel,
+  LivePath,
+  VerifyExits,
+} from '@/components/fixed-ip/live-exit'
+import { MonitorToggle } from '@/components/fixed-ip/local-ports'
+import { ProtectionCheck } from '@/components/fixed-ip/protection-check'
+import {
+  protectedApps,
+  websiteCount,
+} from '@/components/fixed-ip/protection-scope'
 import { useClashModeController } from '@/hooks/use-clash-mode-controller'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useProfiles } from '@/hooks/use-profiles'
@@ -34,40 +50,38 @@ import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
 import { useProxiesData, useRulesData } from '@/providers/app-data-context'
-import { getFixedIpConfig, type FixedIpConfig } from '@/services/cmds'
+import {
+  getFixedIpConfig,
+  getFixedIpPresetCatalog,
+  type FixedIpConfig,
+} from '@/services/cmds'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
   configuredLines,
+  connectionOutbound,
   connectionPort,
-  endpointAddress,
   indexLines,
+  isExitCheck,
   residentialLine,
 } from '@/utils/connection-route'
 import parseTraffic from '@/utils/parse-traffic'
-import { classifyConnectionChains } from '@/utils/traffic-classifier'
+import { processKey } from '@/utils/process-bindings'
+import {
+  classifyConnectionChains,
+  isAuthorizedBackup,
+} from '@/utils/traffic-classifier'
 
 import { DispatchIcon } from './application-dispatch'
+import { LinePower } from './fixed-ip-status-card'
 import type { RouteDemo } from './route-demo'
 import { inferPlace, type Place } from './route-geo'
 import { LabeledRoute, RouteLocationEditor } from './route-locations'
 import { RouteMap } from './route-map'
 import { RouteTrack } from './route-track'
+import { useProcessBinding } from './use-process-binding'
+import { useRoutePrivacy } from './use-route-privacy'
 
 type Line = FixedIpConfig['extraProfiles'][number]
-function memberName(view: ProxyViewV1 | undefined, name: string) {
-  const seen = new Set<string>()
-  while (view && name && !seen.has(name)) {
-    seen.add(name)
-    const group =
-      view.global?.name === name
-        ? view.global
-        : view.groups.find((g) => g.name === name)
-    if (!group?.now || group.type === 'LoadBalance') break
-    name = group.now
-  }
-  return name
-}
-
 export function RouteTabs({
   lines,
   selected,
@@ -77,6 +91,7 @@ export function RouteTabs({
   selected?: string
   select: (id: string) => void
 }) {
+  const { masked } = useRoutePrivacy()
   return (
     <nav className="flight-lanes" aria-label="查看不同出口">
       {lines.map((l) => (
@@ -85,84 +100,105 @@ export function RouteTabs({
           aria-pressed={selected === l.id}
           key={l.id}
           onClick={() => select(l.id)}
-          title={l.name + (l.localPort ? ' · 端口 ' + l.localPort : '')}
+          title={
+            l.name + (l.localPort && !masked ? ' · 端口 ' + l.localPort : '')
+          }
         >
           <span>{l.name.replace(/住宅专线$/, '') || l.name}</span>
-          <small>{!l.enabled ? '暂停' : l.localPort || '规则'}</small>
+          <small>
+            {!l.enabled
+              ? '暂停'
+              : masked && l.localPort
+                ? '端口'
+                : l.localPort || '规则'}
+          </small>
         </button>
       ))}
     </nav>
   )
 }
 
-function LineAddress({ line }: { line: Line }) {
-  const { data, error } = useExitSample({
-    port: line.localPort,
-    profileId: line.id === 'main' ? undefined : line.id,
-  })
-  const sample =
-    line.localPort && data?.expectedIp === line.residential.server.trim()
-      ? data
-      : undefined
-  const text =
-    line.localPort && error
-      ? '上次检测失败'
-      : sample
-        ? '上次 ' + sample.exitIp
-        : '配置 ' + endpointAddress(line.residential)
-  return (
-    <span
-      className="flight-address"
-      title={
-        sample && !error
-          ? text + ' · ' + new Date(sample.checkedAt).toLocaleTimeString()
-          : text
-      }
-    >
-      {text}
-    </span>
-  )
-}
-
 function ProcessList({
   lines,
   open,
+  selected,
 }: {
   lines: Line[]
   open: (process?: string) => void
+  selected?: Line
 }) {
   const {
     response: { data },
   } = useConnectionData({ enabled: true })
+  const { masked } = useRoutePrivacy()
+  const { blockedLines, requestBinding, dialog } = useProcessBinding(
+    lines,
+    masked,
+  )
   return (
-    <ProcessRows
-      lines={lines}
-      open={open}
-      connections={data.activeConnections}
-    />
+    <>
+      <ProcessRows
+        bindTo={
+          selected?.enabled &&
+          !blockedLines.has(selected.id) &&
+          [...indexLines(lines).values()].some((l) => l.id === selected.id)
+            ? selected
+            : undefined
+        }
+        onBind={requestBinding}
+        blockedLines={blockedLines}
+        lines={lines}
+        open={open}
+        connections={data.activeConnections}
+      />
+      {dialog}
+    </>
   )
 }
 
 export function ProcessRows({
   lines,
+  blockedLines,
   open,
   connections,
   demo,
+  bindTo,
+  onBind,
 }: {
   lines: Line[]
   open: (process?: string) => void
+  blockedLines?: Set<string>
   connections: readonly IConnectionsItem[]
   demo?: RouteDemo
+  bindTo?: Line
+  onBind?: (name: string, line: Line) => void
 }) {
   const navigate = useNavigate()
+  const { masked } = useRoutePrivacy()
   const byLeaf = indexLines(lines)
-  const showExit = !!demo || byLeaf.size > 0
+  const [expanded, setExpanded] = useState(false)
+  const targets = new Map<string, Line | undefined>()
+  type Path = { line?: Line; path: string; count: number }
   const byApp = new Map<
     string,
-    { name: string; paths: Set<string>; fixed: Set<Line>; bytes: number }
+    {
+      name: string
+      routes: Map<string, Path>
+      paths: Set<string>
+      fixed: Set<Line>
+      bytes: number
+      count: number
+      hits: number
+      viaBackup: number
+      canBind: boolean
+    }
   >()
+  const bindings = new Map<string, Line>()
+  for (const l of lines)
+    if (l.enabled)
+      for (const process of l.processNames) bindings.set(processKey(process), l)
   for (const conn of connections) {
-    if (conn.metadata.type === 'Inner') continue
+    if (conn.metadata.type === 'Inner' || isExitCheck(conn.metadata)) continue
     const port = connectionPort(conn.metadata)
     const name = (
       conn.metadata.process ||
@@ -172,17 +208,40 @@ export function ProcessRows({
       .split(/[\\/]/)
       .pop()
     if (!name) continue
-    const key = name.toLowerCase()
+    const key = processKey(name)
     const group = byApp.get(key) ?? {
       name,
+      routes: new Map<string, Path>(),
       paths: new Set<string>(),
       fixed: new Set<Line>(),
       bytes: 0,
+      count: 0,
+      hits: 0,
+      viaBackup: 0,
+      canBind: false,
     }
+    if (!port) group.canBind = true
+    const bound = bindings.get(key)
+    if (bound && !port && isAuthorizedBackup(conn.chains, bound, byLeaf))
+      group.viaBackup++
     const path = classifyConnectionChains(conn.chains)
     const line = residentialLine(conn, byLeaf)
-    if (line) group.fixed.add(line)
-    else
+    const leaf = connectionOutbound(conn.chains) ?? ''
+    const pathLabel =
+      path.lane === 'reject'
+        ? '已拦截'
+        : leaf === 'DIRECT'
+          ? '本地直连'
+          : conn.chains.slice().reverse().join(' → ') || '内核未提供路径'
+    const prev = group.routes.get(leaf)
+    if (prev) prev.count++
+    else group.routes.set(leaf, { line, path: pathLabel, count: 1 })
+    if (leaf && path.lane !== 'reject') targets.set(leaf, line)
+    group.count++
+    if (line) {
+      group.fixed.add(line)
+      group.hits++
+    } else
       group.paths.add(
         demo
           ? conn.chains[0]
@@ -192,7 +251,7 @@ export function ProcessRows({
               ? '本地直连'
               : path.lane === 'reject'
                 ? '已拦截'
-                : conn.chains[0],
+                : leaf,
       )
     group.bytes += conn.upload + conn.download
     byApp.set(key, group)
@@ -201,23 +260,70 @@ export function ProcessRows({
     (a, b) =>
       Number(!!b.fixed.size) - Number(!!a.fixed.size) || b.bytes - a.bytes,
   )
-  const list = active.map(({ name, paths, bytes, fixed }) => ({
-    fixed: [...fixed],
-    name,
-    path: [...[...fixed].map((line) => line.name), ...paths].join('、'),
-    usage: parseTraffic(bytes).join(' '),
-    idle: false,
-  }))
+  const list = active.map(
+    ({
+      name,
+      paths,
+      routes,
+      bytes,
+      fixed,
+      count,
+      hits,
+      viaBackup,
+      canBind,
+    }) => {
+      const binding = bindings.get(processKey(name))
+      const mixed =
+        fixed.size +
+          [...paths].filter((p) => p !== '已拦截' && p !== '未知路径').length >
+        1
+      const backup =
+        binding?.backupProfileId &&
+        viaBackup === count &&
+        [...fixed].find((l) => l.id === binding.backupProfileId)
+      const summary = hits + '/' + count + ' 命中专线'
+      return {
+        state: demo
+          ? ''
+          : backup && !mixed
+            ? '备用专线 · ' + backup.name
+            : binding && !fixed.has(binding) && !mixed
+              ? '绑定未命中'
+              : mixed
+                ? '混合出口 · ' + summary
+                : hits && hits < count
+                  ? '部分未命中 · ' + summary
+                  : binding
+                    ? '整应用绑定'
+                    : hits
+                      ? '规则命中 · ' + hits + '/' + count
+                      : '',
+        routes,
+        name,
+        path: [...[...fixed].map((line) => line.name), ...paths].join('、'),
+        usage: parseTraffic(bytes).join(' '),
+        idle: false,
+        quick:
+          canBind &&
+          !binding &&
+          !!bindTo &&
+          !!onBind &&
+          (mixed || fixed.has(bindTo)),
+      }
+    },
+  )
   for (const line of lines) {
     for (const name of line.processNames) {
       const appName = name.trim().replace(/^"|"$/g, '').split(/[\\/]/).pop()
-      if (!appName || byApp.has(appName.toLowerCase())) continue
+      if (!appName || byApp.has(processKey(appName))) continue
       list.push({
         name: appName,
+        state: blockedLines?.has(line.id) ? line.name + ' · 中转已阻断' : '',
         path: line.name,
         usage: line.enabled ? '已绑定' : '已暂停',
-        fixed: [line],
+        routes: new Map<string, Path>(),
         idle: true,
+        quick: false,
       })
     }
   }
@@ -225,6 +331,7 @@ export function ProcessRows({
     <div className="flight-section">
       <div className="flight-title">
         <h3>应用分流</h3>
+        {!demo && <VerifyExits targets={targets} />}
         {demo ? (
           <span className="demo-count">{connections.length} 条模拟连接</span>
         ) : (
@@ -239,41 +346,94 @@ export function ProcessRows({
           应用调度
         </Button>
       </div>
-      {list.slice(0, 4).map(({ name, path, usage, fixed, idle }) => (
-        <button
-          key={name + '-' + path}
-          className={showExit ? 'flight-app with-exit' : 'flight-app'}
-          onClick={() => open(name)}
-        >
-          <DispatchIcon name={name} />
-          <b title={name}>{name.replace(/\.exe$/i, '')}</b>
-          <span title={path}>{path}</span>
-          {showExit &&
-            (demo ? (
-              <span className="flight-address">
-                {demo.lines.find((l) => l.name === path)?.exitIp}
-              </span>
-            ) : fixed.length ? (
-              <span className="flight-addresses">
-                {fixed.map((line) =>
-                  idle ? (
-                    <span className="flight-address" key={line.id}>
-                      配置 {endpointAddress(line.residential)}
-                    </span>
-                  ) : (
-                    <LineAddress key={line.id} line={line} />
-                  ),
-                )}
-              </span>
-            ) : (
-              <span className="flight-address">
-                {path === '已拦截' ? '无出口' : '未命中专线'}
-              </span>
-            ))}
-          <small>{usage}</small>
-          <ChevronRightRounded />
-        </button>
-      ))}
+      {!demo && active.length > 0 && (
+        <small className="flight-legend">
+          点击应用查看分流原因。应用按已有连接统计，IP 为线路单独实测。
+        </small>
+      )}
+      {list
+        .slice(0, expanded ? list.length : 4)
+        .map(({ name, path, usage, routes, idle, state, quick }) => (
+          <div className="flight-app-row" key={name}>
+            <button
+              type="button"
+              className={demo ? 'flight-app with-exit' : 'flight-app live-app'}
+              onClick={() => open(name)}
+            >
+              <DispatchIcon name={name} />
+              <b title={masked ? undefined : name}>
+                {masked && /^独立端口 \d+$/.test(name)
+                  ? '独立端口'
+                  : name.replace(/\.exe$/i, '') || name}
+              </b>
+              {demo ? (
+                <>
+                  <span title={path}>{path}</span>
+                  <span className="flight-address">
+                    {demo.lines.find((l) => l.name === path)?.exitIp}
+                  </span>
+                </>
+              ) : (
+                <span
+                  className={
+                    state.startsWith('混合') ||
+                    state.startsWith('备用') ||
+                    state.includes('未命中') ||
+                    state.includes('已阻断')
+                      ? 'flight-warning'
+                      : 'flight-hit'
+                  }
+                >
+                  {state || (idle ? path + ' · 等待连接' : '按规则分流')}
+                </span>
+              )}
+              <small>{usage}</small>
+              <ChevronRightRounded />
+              {!demo && !idle && (
+                <span className="app-routes">
+                  {[...routes]
+                    .sort((a, b) => Number(!!b[1].line) - Number(!!a[1].line))
+                    .map(([leaf, route]) => (
+                      <span key={leaf} className="app-path">
+                        <span className="app-hops">
+                          <em>{route.count} 条</em>
+                          {route.line ? (
+                            <>
+                              <b>{route.line.name}</b> ·{' '}
+                              <LivePath line={route.line} />
+                            </>
+                          ) : masked &&
+                            !['本地直连', '已拦截', '内核未提供路径'].includes(
+                              route.path,
+                            ) ? (
+                            '普通代理'
+                          ) : (
+                            route.path
+                          )}
+                        </span>
+                        <ExitLabel line={route.line} outbound={leaf} />
+                      </span>
+                    ))}
+                </span>
+              )}
+            </button>
+            {quick && bindTo && onBind && (
+              <Button
+                className="bind-quick"
+                size="small"
+                onClick={() => onBind(name, bindTo)}
+                title={'确认后将 ' + name + ' 的新连接绑定到' + bindTo.name}
+              >
+                整个应用使用{bindTo.name}
+              </Button>
+            )}
+          </div>
+        ))}
+      {list.length > 4 && (
+        <Button size="small" onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起应用' : '展开全部 ' + list.length + ' 个应用'}
+        </Button>
+      )}
       {!list.length && (
         <button
           className="flight-step"
@@ -352,6 +512,12 @@ function FirstRun() {
   const [examples, setExamples] = useState(false)
   const steps = [
     {
+      icon: <ImportExportRounded />,
+      title: '从加密备份恢复',
+      text: '恢复以前保存的专线与分流设置',
+      href: '/fixed-ip?restore=1',
+    },
+    {
       icon: <FileDownloadOutlined />,
       title: '从 Clash Verge 导入',
       text: '只读迁移本机订阅，保留原版文件',
@@ -362,12 +528,6 @@ function FirstRun() {
       title: '使用订阅链接',
       text: '导入机场订阅或添加本地配置',
       href: '/profile?import=url',
-    },
-    {
-      icon: <RouteRounded />,
-      title: '设置固定 IP',
-      text: '连接跳板 VPS 和住宅代理，为应用分配独立出口',
-      href: '/fixed-ip?step=airport',
     },
     {
       icon: <LanguageRounded />,
@@ -389,17 +549,17 @@ function FirstRun() {
         </button>
         <div className="flight-copy">
           <span className="flight-status">尚未配置</span>
-          <h2>添加第一条线路</h2>
-          <p>已有 Clash Verge 订阅可以直接迁移。</p>
+          <h2>设置第一条固定专线</h2>
+          <p>准备跳板和住宅代理，按网站或整个应用分配出口。</p>
           <div className="flight-controls">
             <Button
               variant="contained"
-              onClick={() => void navigate('/profile')}
+              onClick={() => void navigate('/fixed-ip?step=airport')}
             >
-              导入订阅
+              开始配置
             </Button>
-            <Button onClick={() => void navigate('/resources?cat=airport')}>
-              查找服务商
+            <Button onClick={() => void navigate('/profile')}>
+              只使用订阅
             </Button>
           </div>
         </div>
@@ -459,7 +619,7 @@ export function RouteScene({
 }) {
   return (
     <section className="flight-hero">
-      <RouteMap from={from} to={to} active={ready} />
+      {from || to ? <RouteMap from={from} to={to} active={ready} /> : null}
       <div className="flight-copy">
         <span
           className={'flight-status' + (ready ? ' online' : '')}
@@ -478,65 +638,399 @@ export function RouteScene({
 
 function FixedRouteHero({
   line,
+  lines,
+  openApp,
+  excluded,
   enabled,
   view,
+  network,
   controls,
+  showNodes,
+  showLines,
+  ruleMode,
 }: {
   line: Line
+  lines: Line[]
+  openApp: (name?: string) => void
+  excluded: string[]
   enabled: boolean
   view?: ProxyViewV1
+  network: string
   controls: React.ReactNode
+  showNodes: () => void
+  showLines: () => void
+  ruleMode: boolean
 }) {
-  const { data, error } = useExitSample({
-    port: line.localPort,
-    profileId: line.id === 'main' ? undefined : line.id,
-  })
+  const navigate = useNavigate()
+  const { masked } = useRoutePrivacy()
+  const {
+    response: { data },
+  } = useConnectionData({ enabled })
+  const { data: catalog } = useSWR(
+    ['getFixedIpPresetCatalog'],
+    () => getFixedIpPresetCatalog(false),
+    { revalidateOnFocus: false },
+  )
+  const apps = protectedApps(line, lines, data.activeConnections)
+  const count = websiteCount(line, catalog, excluded)
+  const {
+    sample: measured,
+    steps,
+    entry: node,
+    blocked,
+    routes,
+    outbound,
+    error,
+    mutate: check,
+    isValidating,
+    available,
+  } = useLinePath(line)
+  const [more, setMore] = useState(false)
   const configured =
     enabled && line.enabled && !!line.vps.server && !!line.residential.server
+  const primary = line.id === 'main'
+  const configure = (step: string) =>
+    void navigate(
+      primary
+        ? step === 'airport' && configured
+          ? '/proxies?purpose=entry'
+          : '/fixed-ip?step=' + step
+        : '/fixed-ip?tab=multi',
+    )
+  const jump = outbound && routes?.dialers[outbound]
+  const upstream = jump && routes?.dialers[jump]
   const auto =
-    line.useThreeHop && line.firstHopRegion
-      ? autoEntry(view, line.firstHopRegion)
+    line.useThreeHop && (line.firstHopRegion || line.firstHopPool?.length)
+      ? autoEntry(view, line.firstHopRegion, line.firstHopPool, line.id)
       : undefined
-  const node = auto ? (auto.node ?? '') : memberName(view, line.firstHopTarget)
-  const ready = configured && (!auto || !!auto.available)
-  const steps = configuredPath(line)
-  if (node && line.useThreeHop) steps[1] = ['订阅节点', node]
+  const unsafe = configured && blocked
+  const directSelected =
+    unsafe && memberName(view, line.firstHopTarget) === 'DIRECT'
+  const pending = configured && line.useThreeHop && (!upstream || !view)
+  const usable =
+    configured &&
+    !unsafe &&
+    !pending &&
+    !!view &&
+    (ruleMode || !!line.localPort)
+  const sample = usable ? measured : undefined
+  const expired = useSampleExpired(sample?.checkedAt)
+  const verdict = useLineVerdict(line, outbound, view, ruleMode)
+  const { policy, evidence } = verdict
+  const location = sample?.location || ''
+  const mismatch =
+    !!sample &&
+    !sample.matched &&
+    /^(?:\d{1,3}\.){3}\d{1,3}$|:/.test(sample.expectedIp)
+  const status = !configured
+    ? '未启用'
+    : policy.state === 'direct' ||
+        policy.state === 'blocked' ||
+        verdict.fallback
+      ? verdict.policyText
+      : unsafe
+        ? '中转已阻断'
+        : !view || pending
+          ? '等候内核'
+          : !ruleMode
+            ? '规则分流未生效'
+            : policy.state === 'pending'
+              ? '规则出站待确认'
+              : evidence.misses
+                ? '应用未全部命中'
+                : error
+                  ? '检测失败'
+                  : mismatch
+                    ? '出口待核对'
+                    : !sample
+                      ? '住宅出口待实测'
+                      : expired
+                        ? '上次检测已过 5 分钟'
+                        : !evidence.hits || evidence.waiting
+                          ? '等待应用验证'
+                          : sample.matched
+                            ? '本线出口一致'
+                            : '本线出口已测'
+  const reason = !configured
+    ? '专线设置已保留，确认后启用。'
+    : verdict.issue || verdict.fallback
+      ? verdict.warning
+      : unsafe
+        ? line.firstHopRegion || line.firstHopPool?.length
+          ? '所选范围没有可用的中转节点，已阻止直连 VPS。'
+          : directSelected
+            ? '「' +
+              (masked ? '当前入口' : line.firstHopTarget) +
+              '」当前选中 DIRECT，已阻止直连 VPS。请改选地区或具体节点。'
+            : '原入口缺失或可能切至直连，已阻止直连 VPS。请改选地区或具体节点。'
+        : !ruleMode
+          ? '当前模式不使用专线的应用和网站规则。请在顶部切回规则模式。'
+          : mismatch
+            ? '实测出口与住宅代理地址不同，请向服务商核对。'
+            : error
+              ? '本次查询失败，请检查入口节点、跳板及住宅代理。'
+              : verdict.warning
   return (
-    <>
-      <LabeledRoute route={line} node={node}>
-        {(from, to) => (
-          <RouteScene
-            from={from}
-            to={to}
-            ready={ready}
-            name={line.id === 'main' && to ? to.name + '住宅专线' : line.name}
-            status={
-              (configured ? (auto?.status ?? '专线配置已启用') : '专线未启用') +
-              (line.localPort ? ' · 端口 ' + line.localPort : '')
-            }
-            description={
-              data && ready && !error && line.localPort
-                ? '上次检测 ' +
-                  data.exitIp +
-                  ' · ' +
-                  new Date(data.checkedAt).toLocaleTimeString()
-                : to && from
-                  ? from.name + ' → ' + to.name + ' · 地区示意'
-                  : '住宅代理 ' + endpointAddress(line.residential)
-            }
-            controls={
-              <>
-                {controls}
-                <RouteLocationEditor route={line} />
-              </>
-            }
-          />
-        )}
-      </LabeledRoute>
-      <div className="flight-chain" aria-label="当前专线配置">
-        <RouteTrack steps={steps} />
+    <section className="line-overview" aria-label="固定专线概览">
+      <div className="line-toolbar">
+        <h2>{line.name}</h2>
+        <span
+          className="line-health"
+          data-tone={
+            !configured
+              ? 'neutral'
+              : verdict.issue || (unsafe && !verdict.fallback) || error
+                ? 'bad'
+                : mismatch ||
+                    policy.state !== 'primary' ||
+                    evidence.misses ||
+                    !evidence.hits ||
+                    evidence.waiting ||
+                    expired ||
+                    !sample?.matched
+                  ? 'warn'
+                  : 'ok'
+          }
+          aria-live="polite"
+        >
+          {status}
+        </span>
+        <div className="line-commands">
+          {controls}
+          {configured && (
+            <ProtectionCheck
+              line={line}
+              apps={apps}
+              entry={node}
+              verdict={verdict}
+              openApp={openApp}
+            />
+          )}
+          <Button
+            size="small"
+            onClick={() => configure(configured ? 'all' : 'review')}
+          >
+            管理专线
+          </Button>
+          <Button
+            size="small"
+            aria-expanded={more}
+            endIcon={<ExpandMoreRounded />}
+            onClick={() => setMore(!more)}
+          >
+            更多
+          </Button>
+        </div>
       </div>
-    </>
+      {more && (
+        <div className="line-more">
+          {configured && (
+            <Button
+              size="small"
+              onClick={() =>
+                void navigate(
+                  '/fixed-ip?step=review&diag=1&line=' +
+                    encodeURIComponent(line.id),
+                )
+              }
+              title="检查订阅中转、跳板、住宅出口和应用连接，访问外部 IP 查询服务"
+            >
+              专线体检
+            </Button>
+          )}
+          <Button size="small" onClick={showNodes}>
+            日常代理与订阅
+          </Button>
+          <Button size="small" onClick={showLines}>
+            出口与诊断
+          </Button>
+          <Button
+            size="small"
+            onClick={() => void navigate('/fixed-ip?tab=multi')}
+          >
+            多 IP 与端口
+          </Button>
+          <RouteLocationEditor route={line} />
+          <LinePower />
+        </div>
+      )}
+      {reason && (
+        <div className="line-note" role="status">
+          <span>
+            {masked && verdict.fallback
+              ? verdict.policyText + '。下方实测仅适用于原住宅代理。'
+              : reason}
+          </span>
+          {unsafe ? (
+            <Button
+              size="small"
+              variant="contained"
+              onClick={() => configure('airport')}
+            >
+              重选中转入口
+            </Button>
+          ) : !configured ? (
+            <Button size="small" onClick={() => configure('review')}>
+              检查并启用
+            </Button>
+          ) : (
+            (!!error || mismatch) && (
+              <Button size="small" onClick={showLines}>
+                检查专线
+              </Button>
+            )
+          )}
+        </div>
+      )}
+      <div className="line-board">
+        <div className="flight-chain">
+          <RouteTrack steps={steps} blocked={unsafe} />
+          <div className="line-transport">
+            {!unsafe && (
+              <Button size="small" onClick={() => configure('airport')}>
+                {line.useThreeHop ? '选择中转节点' : '改用订阅中转'}
+              </Button>
+            )}
+            <span>
+              {!line.useThreeHop
+                ? '两跳 · 本机直连 VPS'
+                : unsafe
+                  ? '三跳 · 配置路径未接通'
+                  : masked
+                    ? '订阅入口已隐藏'
+                    : (auto?.status ??
+                      (upstream && upstream !== node
+                        ? '策略组 · ' + upstream
+                        : '三跳 · 订阅中转'))}
+            </span>
+          </div>
+        </div>
+        <div className="line-exit-area">
+          <LabeledRoute route={line} node={node ?? ''}>
+            {(from, to) => (
+              <div className="line-number">
+                <div className="line-reading">
+                  <small>
+                    {verdict.issue || verdict.fallback
+                      ? '本线住宅实测 · 非当前规则出口'
+                      : expired
+                        ? '上次检测 · 建议复测'
+                        : '住宅出口实测'}
+                  </small>
+                  <strong data-read={!!sample} aria-live="polite">
+                    {isValidating
+                      ? '检测中…'
+                      : masked && sample
+                        ? '••••••'
+                        : (sample?.exitIp ??
+                          (unsafe
+                            ? '入口不可用'
+                            : error
+                              ? '未取得地址'
+                              : !configured
+                                ? '已暂停'
+                                : '尚未检测'))}
+                  </strong>
+                  <span>
+                    {sample
+                      ? [
+                          masked ? '' : location,
+                          sample.latencyMs + ' ms',
+                          new Date(sample.checkedAt).toLocaleTimeString(),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : configured && !unsafe
+                        ? '请通过当前路径重新核对公网 IP'
+                        : unsafe
+                          ? '重选中转入口后可检测'
+                          : '启用专线后可检测'}
+                  </span>
+                </div>
+                {(from || to || location) && !unsafe && !masked && (
+                  <RouteMap
+                    from={from}
+                    to={inferPlace(location) ?? to}
+                    active={
+                      !!sample &&
+                      !expired &&
+                      !mismatch &&
+                      policy.state === 'primary'
+                    }
+                  />
+                )}
+              </div>
+            )}
+          </LabeledRoute>
+          {configured && (
+            <div className="line-check">
+              <Button
+                variant="contained"
+                size="small"
+                loading={isValidating}
+                disabled={!usable || !available}
+                title="通过此专线访问外部 IP 查询服务"
+                onClick={() => void check().catch(() => {})}
+              >
+                {sample ? '重新实测' : '实测出口'}
+              </Button>
+              <MonitorToggle
+                port={line.localPort}
+                profileId={primary ? undefined : line.id}
+                compact
+              />
+            </div>
+          )}
+        </div>
+      </div>
+      {configured && (
+        <div className="line-scope">
+          <span>本线范围</span>
+          <button
+            type="button"
+            onClick={() =>
+              void navigate(
+                primary ? '/fixed-ip?tab=rules' : '/fixed-ip?tab=multi',
+              )
+            }
+          >
+            {count === undefined ? '查看网站规则' : count + ' 条网站规则'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void navigate(
+                primary ? '/fixed-ip?tab=apps' : '/fixed-ip?tab=multi',
+              )
+            }
+          >
+            {apps.bound} 个整应用绑定
+          </button>
+          {apps.mixed > 0 ? (
+            <button
+              className="scope-warning"
+              type="button"
+              onClick={() =>
+                openApp(apps.rows.find((r) => r.outlets.size > 1)?.name)
+              }
+            >
+              {apps.mixed} 个应用使用多个出口
+            </button>
+          ) : (
+            !apps.bound && <small>仅按规则或独立端口保护</small>
+          )}
+        </div>
+      )}
+      {configured && <LineVerdict result={verdict} />}
+      <div className="line-facts">
+        <span>
+          {network} · {protectionLabel(line)}
+        </span>
+        {configured && (
+          <ExitFamilyCheck profileId={primary ? undefined : line.id} />
+        )}
+      </div>
+    </section>
   )
 }
 export function NetworkOverview({
@@ -554,10 +1048,11 @@ export function NetworkOverview({
 }) {
   const navigate = useNavigate()
   const { current, profiles, error } = useProfiles()
-  const { data: config, isLoading } = useSWR(
-    'getFixedIpConfig',
-    getFixedIpConfig,
-  )
+  const {
+    data: config,
+    isLoading,
+    error: configError,
+  } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const { proxyView, isProxyViewError } = useProxiesData()
   const { rules } = useRulesData()
   const { currentMode } = useClashModeController()
@@ -565,6 +1060,7 @@ export function NetworkOverview({
   const { runningMode } = useSystemState()
   const { verge } = useVerge()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const { masked } = useRoutePrivacy()
   const lines = configuredLines(config)
   const configured = lines.filter(
     (l) =>
@@ -579,7 +1075,7 @@ export function NetworkOverview({
       ? undefined
       : (configured.find((l) => l.id === selected) ??
         active[0] ??
-        (!current ? configured[0] : undefined))
+        configured[0])
   const group =
     currentMode === 'global'
       ? proxyView?.global?.name
@@ -590,6 +1086,17 @@ export function NetworkOverview({
   const activeMode = ready && (indicator || verge?.enable_tun_mode)
   const title =
     chosen === 'DIRECT' ? '本地直连' : chosen || current?.name || '未选择节点'
+  if (configError)
+    return (
+      <div className="line-note" role="alert">
+        <span>
+          无法读取专线设置，原文件已保留。请前往恢复中心检查可用备份。
+        </span>
+        <Button onClick={() => void navigate('/settings?recovery=1')}>
+          打开恢复中心
+        </Button>
+      </div>
+    )
   if ((!profiles && !error) || isLoading)
     return <div className="flight-hero flight-loading">读取线路…</div>
   if (
@@ -600,7 +1107,7 @@ export function NetworkOverview({
     return <FirstRun />
   const choose = (
     <Button
-      variant="contained"
+      size="small"
       endIcon={<ExpandMoreRounded />}
       onClick={(e) => setAnchor(e.currentTarget)}
     >
@@ -611,8 +1118,32 @@ export function NetworkOverview({
     <>
       {line ? (
         <FixedRouteHero
+          key={line.id}
+          lines={lines}
+          openApp={openApp}
+          excluded={config?.excludedDomains ?? []}
           line={line}
           enabled={!!config?.enabled}
+          ruleMode={currentMode === 'rule'}
+          showLines={showLines}
+          showNodes={showNodes}
+          network={
+            !ready
+              ? '内核未运行'
+              : (currentMode === 'rule'
+                  ? '规则模式'
+                  : currentMode === 'global'
+                    ? '全局模式'
+                    : currentMode === 'direct'
+                      ? '直连模式'
+                      : '模式待确认') +
+                ' · ' +
+                (verge?.enable_tun_mode
+                  ? 'TUN 已开'
+                  : indicator
+                    ? '系统代理已开'
+                    : '系统接管未开')
+          }
           view={ready && !isProxyViewError ? proxyView : undefined}
           controls={choose}
         />
@@ -629,7 +1160,7 @@ export function NetworkOverview({
                     : '系统代理已启用'
                   : '仅本地代理'}
             </span>
-            <h2 title={title}>{title}</h2>
+            <h2>{masked ? '地址已隐藏' : title}</h2>
             <p>
               {currentMode === 'global'
                 ? '全局代理'
@@ -638,7 +1169,7 @@ export function NetworkOverview({
                   : group
                     ? '默认规则'
                     : '当前订阅'}
-              {current?.name && ' · ' + current.name}
+              {!masked && current?.name && ' · ' + current.name}
             </p>
             <div className="flight-controls">
               {configured.length ? (
@@ -676,7 +1207,11 @@ export function NetworkOverview({
           >
             {l.name}
             {' · '}
-            {l.localPort ? '端口 ' + l.localPort : '规则分流'}
+            {l.localPort
+              ? masked
+                ? '独立端口'
+                : '端口 ' + l.localPort
+              : '规则分流'}
           </MenuItem>
         ))}
         <MenuItem onClick={() => void navigate('/fixed-ip?tab=multi')}>
@@ -686,16 +1221,19 @@ export function NetworkOverview({
       {configured.length > 1 && (
         <RouteTabs lines={configured} selected={line?.id} select={select} />
       )}
-      <div className="flight-links">
-        <Button onClick={showNodes}>
-          {current ? '切换订阅与节点' : '导入订阅'}
-        </Button>
-        <Button onClick={showLines}>专线状态与出口检测</Button>
-        <Button onClick={() => void navigate('/fixed-ip?tab=multi')}>
-          多 IP 与端口
-        </Button>
-      </div>
+      {!line && (
+        <div className="flight-links">
+          <Button onClick={showNodes}>
+            {current ? '日常代理与订阅' : '导入订阅'}
+          </Button>
+          <Button onClick={showLines}>专线状态与出口检测</Button>
+          <Button onClick={() => void navigate('/fixed-ip?tab=multi')}>
+            多 IP 与端口
+          </Button>
+        </div>
+      )}
       <ProcessList
+        selected={config?.enabled && currentMode === 'rule' ? line : undefined}
         lines={
           config?.enabled ? lines : lines.map((l) => ({ ...l, enabled: false }))
         }

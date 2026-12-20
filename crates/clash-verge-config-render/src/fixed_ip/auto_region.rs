@@ -1,5 +1,7 @@
+use super::{FirstHopRegionSelection, eligible_first_hop};
 use serde_yaml_ng::Value;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 pub(super) const PREFIX: &str = "AnchorIP_Auto_";
@@ -10,7 +12,11 @@ static REGIONS: LazyLock<Regions> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../../../src/assets/geo/regions.json")).expect("bundled region aliases");
     let cities: Vec<(&str, &str, &str, f64, f64)> =
         serde_json::from_str(include_str!("../../../../src/assets/geo/cities.json")).expect("bundled city list");
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<_> = regions
+        .values()
+        .flat_map(|(label, names, _)| std::iter::once(label).chain(names))
+        .map(|name| name.to_lowercase())
+        .collect();
     for (local, city, code, ..) in cities {
         let Some((_, names, _)) = regions.get_mut(code) else {
             continue;
@@ -29,78 +35,180 @@ static REGIONS: LazyLock<Regions> = LazyLock::new(|| {
     regions
 });
 
-pub fn supported(code: &str) -> bool {
-    REGIONS.contains_key(code)
-}
-
-pub(super) fn target(code: &str) -> String {
-    if supported(code) {
-        format!("{PREFIX}{code}")
-    } else {
-        "REJECT".to_owned()
+pub fn validate_selection(region: Option<&str>, pool: Option<&[FirstHopRegionSelection]>) -> Result<(), &'static str> {
+    if region.is_some_and(|code| !REGIONS.contains_key(code)) {
+        return Err("未知的入口地区，请重新选择国家或地区");
     }
-}
-
-fn filter(code: &str) -> String {
-    let (label, names, tags) = &REGIONS[code];
-    let token = |country: &str| match country {
-        "CN" => "CN(?!2)".to_owned(),
-        "TV" => "(?!)".to_owned(),
-        "NO" => r"NO(?!\s+(?:ping|proxy|delay|available))".to_owned(),
-        _ => country.to_owned(),
-    };
-    let mut words = vec![token(code)];
-    let mut local = vec![label.to_string()];
-    for name in names.iter().chain(tags) {
-        if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            words.push(name.replace('(', r"\(").replace(')', r"\)"));
-        } else {
-            local.push(if *name == "中国" {
-                "中国(?!香港|澳门|澳門|台湾|台灣|臺灣)".to_owned()
-            } else {
-                name.to_string()
-            });
+    let Some(pool) = pool else { return Ok(()) };
+    if region.is_some() || pool.is_empty() {
+        return Err("入口地区选择为空或冲突，请重新选择");
+    }
+    let mut regions = HashSet::new();
+    let mut names = HashSet::new();
+    for part in pool {
+        if !REGIONS.contains_key(part.region.as_str()) || !regions.insert(&part.region) {
+            return Err("入口地区未知或重复，请重新选择");
+        }
+        if part
+            .nodes
+            .iter()
+            .any(|node| !eligible_first_hop(node) || node.contains(char::is_control) || !names.insert(node))
+        {
+            return Err("入口节点无效或重复，请重新勾选");
         }
     }
-    let flag: String = code
-        .bytes()
+    Ok(())
+}
+
+fn flag(code: &str) -> String {
+    code.bytes()
         .filter_map(|b| char::from_u32(0x1f1e6 + u32::from(b - b'A')))
-        .collect();
-    let mut other_labels = Vec::new();
-    let mut other_codes = Vec::new();
-    for (&other, (other_label, _, airports)) in REGIONS.iter() {
-        if other != code && !airports.is_empty() {
-            if !label.contains(other_label) {
-                other_labels.push(*other_label);
-            }
-            other_codes.push(token(other));
-        }
-    }
-    let conflicts = format!(
-        r"{}|(?<![a-z])(?:{})(?![a-z])",
-        other_labels.join("|"),
-        other_codes.join("|")
-    );
-    let words = words.join("|");
-    let local = local.join("|");
-    // Exclusions must run in the positive filter too. Mihomo can probe an excluded proxy before removing it.
-    format!(
-        r"(?i)^(?!AnchorIP_|US_VPS_Jump|Residential_ISP)(?!.*(?:://|[a-z0-9_-]+\.[a-z]{{2,}}\b))(?:[^🇦-🇿]*{flag}|(?!.*(?:[🇦-🇿]{{2}}|{conflicts})).*(?:{local}|(?<![a-z])(?:{words})(?![a-z])))"
-    )
+        .collect()
 }
 
-pub(super) fn groups<'a>(targets: impl Iterator<Item = &'a str>) -> Vec<Value> {
-    targets
-        .filter_map(|target| target.strip_prefix(PREFIX))
-        .filter(|code| supported(code))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|code| {
+fn literal(value: &str) -> String {
+    value.replace('.', r"\.").replace('(', r"\(").replace(')', r"\)")
+}
+
+// Match the longest name, as the picker does. E.g. 印度 in 印度尼西亚 is not a second country.
+fn guard_substrings(pattern: &mut String, name: &str, own: &[String]) {
+    let token = name.to_lowercase();
+    for parent in own {
+        for (index, _) in parent.match_indices(&token) {
+            let guard = if index == 0 {
+                format!("(?!{})", literal(parent))
+            } else {
+                let (prefix, tail) = parent.split_at(index);
+                format!("(?!(?<={}){})", literal(prefix), literal(tail))
+            };
+            pattern.insert_str(0, &guard);
+        }
+    }
+}
+
+fn region_filter(code: &str) -> String {
+    let (label, names, _) = &REGIONS[code];
+    let own = std::iter::once(label)
+        .chain(names)
+        .map(|name| name.to_lowercase())
+        .collect::<Vec<_>>();
+    let (mut words, mut local, mut other_words, mut other_local) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (&country, (title, aliases, tags)) in REGIONS.iter() {
+        let (word_list, local_list) = if code == country {
+            (&mut words, &mut local)
+        } else {
+            (&mut other_words, &mut other_local)
+        };
+        for &name in std::iter::once(&country)
+            .chain(tags)
+            .chain(std::iter::once(title))
+            .chain(aliases)
+        {
+            let mut pattern = match name {
+                "CN" => "CN(?!2)".to_owned(),
+                "TV" => continue,
+                "NO" => r"NO(?!\s+(?:ping|proxy|delay|available))".to_owned(),
+                _ => literal(name),
+            };
+            if country != code {
+                guard_substrings(&mut pattern, name, &own);
+            }
+            if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                word_list.push(pattern);
+            } else {
+                local_list.push(pattern);
+            }
+        }
+    }
+    let flag = flag(code);
+    let pattern = |local: Vec<String>, words: Vec<String>| {
+        format!(r"{}|(?<![a-z])(?:{})(?![a-z])", local.join("|"), words.join("|"))
+    };
+    let conflicts = pattern(other_local, other_words);
+    let matches = pattern(local, words);
+    let accepted = match code {
+        "US" => "🇺🇸|🇺🇲",
+        "TW" => "🇹🇼|🇨🇳",
+        _ => &flag,
+    };
+    let positive = match code {
+        "US" => format!(".*(?:{accepted})"),
+        "TW" => "(?!.*🇨🇳).*🇹🇼".to_owned(),
+        _ => format!(".*{flag}"),
+    };
+    format!(r"(?=(?:{positive}|.*(?:{matches})))(?!.*(?:(?!(?:{accepted}))[🇦-🇿]{{2}}|{conflicts}))")
+}
+
+fn exact_node(name: &str) -> String {
+    // Mihomo splits filters at backticks before parsing regular expressions.
+    let mut literal = String::new();
+    for c in name.chars() {
+        if c.is_ascii_punctuation() {
+            write!(literal, r"\x{:02x}", u32::from(c)).expect("writing to String");
+        } else {
+            literal.push(c);
+        }
+    }
+    literal
+}
+
+fn pool_filter(pool: &[FirstHopRegionSelection]) -> String {
+    pool.iter()
+        .map(|part| {
+            let region = region_filter(&part.region);
+            if part.nodes.is_empty() {
+                return region;
+            }
+            let names = part
+                .nodes
+                .iter()
+                .map(|name| exact_node(name))
+                .collect::<Vec<_>>()
+                .join("|");
+            format!(r"(?=(?-i:{names})\z){region}")
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+const INFO: &str = r"套餐(?:到期|重置|剩余|有效|流量)|订阅(?:获取|更新|到期|地址|链接)|剩余流量|流量(?:剩余|重置|用尽|已用)|到期(?:时间|日期)|官网地址|traffic\s*(?:left|reset)|expire[sd]?\s*[:：]";
+
+#[derive(Default)]
+pub(super) struct Groups(BTreeMap<String, Value>);
+
+impl Groups {
+    pub(super) fn register(
+        &mut self,
+        id: &str,
+        region: Option<&str>,
+        pool: Option<&[FirstHopRegionSelection]>,
+    ) -> Option<String> {
+        if validate_selection(region, pool).is_err() {
+            return Some("REJECT".into());
+        }
+        let name = if pool.is_some() {
+            let mut name = format!("{PREFIX}Pool_");
+            for byte in id.bytes() {
+                write!(name, "{byte:02x}").expect("writing to String");
+            }
+            name
+        } else {
+            format!("{PREFIX}{}", region?)
+        };
+        self.0.entry(name.clone()).or_insert_with(|| {
+            let include = match pool {
+                Some(parts) => pool_filter(parts),
+                None => region_filter(region.expect("single region")),
+            };
+            // Exclusions belong in the positive filter. Mihomo can probe a proxy before applying exclude-filter.
+            let filter = format!(
+                r"(?i)^(?!AnchorIP_|US_VPS_Jump|Residential_ISP|\s)(?!.*(?:\s\z|://|[a-z0-9_-]+\.[a-z]{{2,}}\b|{INFO}))(?:{include}).+"
+            );
             let group = serde_json::json!({
-                "name": target(code),
+                "name": name,
                 "type": "url-test",
                 "include-all": true,
-                "filter": filter(code),
+                "filter": filter,
                 "exclude-type": "Direct|Reject|RejectDrop|Pass|Compatible|Dns|Rematch",
                 "empty-fallback": "REJECT",
                 "url": "https://www.gstatic.com/generate_204",
@@ -113,6 +221,11 @@ pub(super) fn groups<'a>(targets: impl Iterator<Item = &'a str>) -> Vec<Value> {
                 "hidden": true
             });
             serde_yaml_ng::to_value(group).expect("region policy contains only scalar values")
-        })
-        .collect()
+        });
+        Some(name)
+    }
+
+    pub(super) fn into_values(self) -> impl Iterator<Item = Value> {
+        self.0.into_values()
+    }
 }

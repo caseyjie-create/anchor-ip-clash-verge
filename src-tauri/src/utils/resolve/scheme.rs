@@ -4,8 +4,8 @@ use tauri::Url;
 use tristr::alias::String;
 
 use crate::{
-    config::{Config, PrfItem, build_remote_profile, profiles},
-    core::{CoreManager, handle, timer::Timer},
+    config::{build_remote_profile, profiles},
+    core::{handle, timer::Timer},
     utils::help,
 };
 use clash_verge_logging::{Type, logging, logging_error};
@@ -41,80 +41,18 @@ pub(super) async fn resolve_scheme(param: &str) -> Result<()> {
 }
 
 async fn import_subscription(url: &str, name: Option<&String>) {
-    let had_current_profile = {
-        let profiles = Config::profiles().await;
-        profiles.latest_arc().current.is_some()
-    };
-
-    let Some(mut item) = fetch_profile_item(url, name).await else {
-        return;
-    };
-
-    let uid = item.uid.clone().unwrap_or_default();
-    if let Err(e) = profiles::append_profile(&mut item).await {
-        logging!(error, Type::Config, "failed to import subscription url: {:?}", e);
-        Config::profiles().await.discard();
-        handle::Handle::notice(NoticeStatus::ImportSubUrlError, e.to_string());
+    let result = async {
+        let item = build_remote_profile(url, name, None, None).await?;
+        profiles::commit_new_profile(item).await
+    }
+    .await;
+    if let Err(error) = result {
+        logging!(error, Type::Config, "failed to import subscription: {error:#}");
+        handle::Handle::notice(NoticeStatus::ImportSubUrlError, error.to_string());
         return;
     }
 
-    if let Err(e) = profiles::save_committed_profiles().await {
-        logging!(error, Type::Config, "failed to save imported subscription: {e:#}");
-        handle::Handle::notice(NoticeStatus::ImportSubUrlError, e.to_string());
-        return;
-    }
     logging_error!(Type::Timer, Timer::global().refresh().await);
-    handle::Handle::notice(
-        NoticeStatus::ImportSubUrlOk,
-        "", // 空 msg 传入，我们不希望导致 后端-前端-后端 死循环，这里只做提醒。
-    );
-
-    post_import_updates(&uid, had_current_profile).await;
-}
-
-async fn fetch_profile_item(url: &str, name: Option<&String>) -> Option<PrfItem> {
-    match build_remote_profile(url, name, None, None).await {
-        Ok(item) => Some(item),
-        Err(e) => {
-            logging!(error, Type::Config, "failed to parse profile from url: {:?}", e);
-            handle::Handle::notice(NoticeStatus::ImportSubUrlError, e.to_string());
-            None
-        }
-    }
-}
-
-async fn post_import_updates(uid: &str, had_current_profile: bool) {
+    handle::Handle::notice(NoticeStatus::ImportSubUrlOk, "");
     handle::Handle::refresh_verge();
-    handle::Handle::notify_profile_changed(uid);
-
-    let should_update_core = if uid.is_empty() || had_current_profile {
-        false
-    } else {
-        let profiles = Config::profiles().await;
-        profiles.latest_arc().current.as_deref() == Some(uid)
-    };
-
-    if should_update_core {
-        refresh_core_config().await;
-    }
-}
-
-async fn refresh_core_config() {
-    logging!(
-        info,
-        Type::Config,
-        "Deep link import set current profile; refreshing core config"
-    );
-    match CoreManager::global().update_config_forced().await {
-        Ok(outcome) if outcome.is_valid() => handle::Handle::refresh_clash(),
-        Ok(outcome) => {
-            let message = outcome.to_string();
-            logging!(warn, Type::Config, "Apply config failed: {}", message);
-            handle::Handle::notice(NoticeStatus::ConfigValidateError, message);
-        }
-        Err(err) => {
-            logging!(error, Type::Config, "Apply config error: {err:#}");
-            handle::Handle::notice(NoticeStatus::UpdateFailed, format!("{err}"));
-        }
-    }
 }

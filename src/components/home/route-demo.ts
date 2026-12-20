@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 
+import {
+  entryRegions,
+  poolMatches,
+  type EntrySelection,
+} from '@/components/fixed-ip/first-hop-options'
 import type { FixedIpRouteProfile } from '@/services/cmds'
 import type { ProxyViewV1 } from '@/types/proxy-view'
-import { proxyRegion, regionLabel } from '@/utils/proxy-region'
 
 type DemoRoute = FixedIpRouteProfile & {
   exitIp: string
@@ -23,6 +27,8 @@ const sources = {
     'Seattle 03': 168,
   },
   香港优选: { 'HK · 香港 01': 23, 'Hong Kong 02': 49 },
+  韩国优选: { '韩国 首尔 01': 42, '韩国 首尔 02': 62 },
+  台湾优选: { '台湾 台北 01': 28, '台湾 高雄 02': 32 },
   新加坡优选: { 'SG · 新加坡 01': 57, 'Singapore 02': 81 },
   欧洲优选: {
     'NL · Amsterdam 01': 186,
@@ -34,7 +40,6 @@ const nodes = Object.values(sources).flatMap((group) =>
   Object.entries(group).map(([name, delay]) => ({
     name,
     delay,
-    region: proxyRegion(name),
   })),
 )
 const capabilities = {
@@ -65,7 +70,7 @@ export const demoProxyView: ProxyViewV1 = {
     })),
   })),
   records: Object.fromEntries(
-    nodes.map(({ name }) => [
+    nodes.map(({ name, delay }) => [
       name,
       {
         ...capabilities,
@@ -73,7 +78,7 @@ export const demoProxyView: ProxyViewV1 = {
         type: 'Trojan',
         recordId: name,
         source: { kind: 'core', proxyName: name },
-        history: [],
+        history: [{ time: new Date(0).toISOString(), delay }],
       },
     ]),
   ),
@@ -87,19 +92,21 @@ type DemoEntry = {
 }
 
 export function demoEntry(
-  target: string,
-  code: string | undefined,
+  selection: EntrySelection,
+  id: string,
   failures: string[],
 ): DemoEntry | undefined {
+  const target = selection.firstHopTarget
+  const pool = entryRegions(selection)
   const manual =
     demoProxyView.groups.find((group) => group.name === target)?.now ?? target
   const candidates = nodes
     .filter((node) =>
-      code ? node.region === regionLabel(code) : node.name === manual,
+      pool.length ? poolMatches(pool, node.name) : node.name === manual,
     )
     .sort((a, b) => a.delay - b.delay)
   const canFailOver = candidates.length > 1
-  const switched = !!code && canFailOver && failures.includes(code)
+  const switched = canFailOver && failures.includes(id)
   const selected = candidates[switched ? 1 : 0]
   return (
     selected && {
@@ -157,7 +164,7 @@ const routes = [
   line('tyo', '东京', '新加坡优选', 18104, '192.0.2.117', 'Code.exe'),
 ]
 function resolveLine(route: DemoRoute, failures: string[]): DemoLine {
-  const entry = demoEntry(route.firstHopTarget, route.firstHopRegion, failures)
+  const entry = demoEntry(route, route.id, failures)
   if (!entry) throw new Error('Unknown demo entry')
   return { ...route, entry }
 }
@@ -263,21 +270,17 @@ export function useRouteDemo() {
         }
       }),
     )
-  const choose = (
-    id: string,
-    firstHopTarget: string,
-    firstHopRegion?: string,
-  ) =>
+  const choose = (id: string, selection: EntrySelection) =>
     setConfig((current) =>
       current.map((item) =>
-        item.id === id ? { ...item, firstHopTarget, firstHopRegion } : item,
+        item.id === id ? { ...item, ...selection } : item,
       ),
     )
-  const toggleFailure = (region: string) =>
+  const toggleFailure = (id: string) =>
     setFailures((current) =>
-      current.includes(region)
-        ? current.filter((code) => code !== region)
-        : [...current, region],
+      current.includes(id)
+        ? current.filter((other) => other !== id)
+        : [...current, id],
     )
   return {
     lines,

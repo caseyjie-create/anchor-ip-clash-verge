@@ -1,5 +1,5 @@
 mod auto_region;
-pub use auto_region::supported as supports_first_hop_region;
+pub use auto_region::validate_selection as validate_first_hop_selection;
 
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Sequence, Value};
@@ -70,6 +70,14 @@ impl fmt::Debug for HopEndpoint {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct FirstHopRegionSelection {
+    pub region: String,
+    /// An empty list includes future subscription nodes matching this region.
+    pub nodes: Vec<String>,
+}
+
 /// Additional fixed residential IP route profile for multi-region / per-app binding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -87,12 +95,16 @@ pub struct FixedIpRouteProfile {
     pub first_hop_target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_hop_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_hop_pool: Option<Vec<FirstHopRegionSelection>>,
     #[serde(default = "default_vps_endpoint")]
     pub vps: HopEndpoint,
     #[serde(default = "default_residential_endpoint")]
     pub residential: HopEndpoint,
     #[serde(default = "default_true")]
     pub fail_closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_profile_id: Option<String>,
     #[serde(default)]
     pub preset_ids: Vec<String>,
     #[serde(default)]
@@ -156,12 +168,16 @@ pub struct FixedIpConfig {
     pub first_hop_target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_hop_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_hop_pool: Option<Vec<FirstHopRegionSelection>>,
     #[serde(default = "default_vps_endpoint")]
     pub vps: HopEndpoint,
     #[serde(default = "default_residential_endpoint")]
     pub residential: HopEndpoint,
     #[serde(default = "default_true")]
     pub fail_closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_profile_id: Option<String>,
     #[serde(default = "default_preset_ids")]
     pub preset_ids: Vec<String>,
     #[serde(default)]
@@ -185,9 +201,11 @@ impl Default for FixedIpConfig {
             use_three_hop: true,
             first_hop_target: default_first_hop_target(),
             first_hop_region: None,
+            first_hop_pool: None,
             vps: default_vps_endpoint(),
             residential: default_residential_endpoint(),
             fail_closed: true,
+            backup_profile_id: None,
             preset_ids: default_preset_ids(),
             custom_domains: Vec::new(),
             process_names: Vec::new(),
@@ -195,6 +213,38 @@ impl Default for FixedIpConfig {
             extra_profiles: Vec::new(),
         }
     }
+}
+
+pub fn validate_backups(config: &FixedIpConfig) -> Result<(), String> {
+    let check = |id: &str, name: &str, strict: bool, backup: Option<&str>| {
+        let Some(backup) = backup else { return Ok(()) };
+        let valid = if backup == "main" {
+            config.is_ready()
+        } else {
+            config.extra_profiles.iter().any(|p| p.id == backup && p.is_ready())
+        };
+        if id == backup || !valid || !strict {
+            return Err(format!(
+                "「{name}」需要另一条已启用的备用专线，请重新选择或改用严格保护。"
+            ));
+        }
+        Ok(())
+    };
+    check(
+        "main",
+        "主专线",
+        config.fail_closed,
+        config.backup_profile_id.as_deref(),
+    )?;
+    for line in config.extra_profiles.iter().filter(|p| p.enabled) {
+        check(
+            &line.id,
+            &line.name,
+            line.fail_closed,
+            line.backup_profile_id.as_deref(),
+        )?;
+    }
+    Ok(())
 }
 
 fn collect_domains_from(
@@ -485,7 +535,10 @@ fn build_proxy_mapping(name: &str, endpoint: &HopEndpoint, dialer_proxy: Option<
         map.insert(Value::from("password"), Value::from(pass));
     }
 
-    map.insert(Value::from("udp"), Value::from(endpoint.udp));
+    map.insert(
+        Value::from("udp"),
+        Value::from(endpoint.udp && matches!(endpoint.proxy_type, HopProxyType::Socks5)),
+    );
 
     if let Some(dialer) = dialer_proxy.map(str::trim).filter(|d| !d.is_empty()) {
         map.insert(Value::from("dialer-proxy"), Value::from(dialer));
@@ -505,50 +558,119 @@ pub fn is_anchor_proxy_name(name: &str) -> bool {
         || name.starts_with("AnchorIP_ISP_")
 }
 
-fn target_exists_in_config(config: &Mapping, name: &str) -> bool {
-    if is_anchor_group_name(name) || is_anchor_proxy_name(name) {
-        return false;
-    }
-    let in_groups = config
-        .get("proxy-groups")
-        .and_then(Value::as_sequence)
-        .is_some_and(|seq| {
-            seq.iter()
-                .filter_map(Value::as_mapping)
-                .filter_map(|g| g.get("name").and_then(Value::as_str))
-                .any(|n| n == name)
-        });
-    if in_groups {
-        return true;
-    }
-    config.get("proxies").and_then(Value::as_sequence).is_some_and(|seq| {
-        seq.iter()
-            .filter_map(Value::as_mapping)
-            .filter_map(|p| p.get("name").and_then(Value::as_str))
-            .any(|n| n == name)
-    })
+fn bypass_target(primary_entry: Option<&str>) -> &str {
+    // Rule targets are comma-delimited, even when YAML quotes the entire rule.
+    primary_entry
+        .filter(|name| !name.contains([',', '\r', '\n']))
+        .unwrap_or("REJECT")
 }
 
-fn find_first_available_group(config: &Mapping) -> Option<String> {
-    config
-        .get("proxy-groups")
-        .and_then(Value::as_sequence)?
-        .iter()
-        .filter_map(Value::as_mapping)
-        .filter_map(|group| group.get("name").and_then(Value::as_str))
-        .find(|name| !is_anchor_group_name(name))
-        .map(str::to_owned)
+fn eligible_first_hop(name: &str) -> bool {
+    !name.is_empty()
+        && name.trim() == name
+        && !is_anchor_proxy_name(name)
+        && !is_anchor_group_name(name)
+        && !matches!(
+            name.to_ascii_uppercase().as_str(),
+            "GLOBAL"
+                | "DIRECT"
+                | "REJECT"
+                | "REJECT-DROP"
+                | "REJECTDROP"
+                | "PASS"
+                | "PASS-RULE"
+                | "COMPATIBLE"
+                | "DNS"
+                | "REMATCH"
+        )
 }
 
-fn resolve_first_hop(config: &Mapping, use_three_hop: bool, explicit_target: &str) -> Option<String> {
-    if !use_three_hop {
+fn static_group_members(group: &Value) -> Option<&Sequence> {
+    let members = group["proxies"].as_sequence()?;
+    if members.is_empty()
+        || !matches!(
+            group["type"].as_str()?,
+            "select" | "url-test" | "fallback" | "load-balance"
+        )
+        || ["include-all", "include-all-proxies", "include-all-providers"]
+            .iter()
+            .any(|key| group.get(*key).is_some_and(|flag| flag.as_bool() != Some(false)))
+        || group
+            .get("use")
+            .is_some_and(|v| v.as_sequence().is_none_or(|p| !p.is_empty()))
+        || ["filter", "exclude-filter", "exclude-type"]
+            .iter()
+            .any(|key| group.get(*key).is_some_and(|v| v.as_str() != Some("")))
+        || group.get("empty-fallback").is_some_and(|v| v != "REJECT")
+    {
         return None;
     }
-    let explicit = explicit_target.trim();
-    if !explicit.is_empty() && target_exists_in_config(config, explicit) {
-        return Some(explicit.to_owned());
+    Some(members)
+}
+
+fn safe_first_hops(config: &Mapping) -> HashSet<&str> {
+    let mut safe: HashSet<_> = config
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let name = p["name"].as_str()?;
+            let kind = p["type"].as_str()?;
+            (eligible_first_hop(name) && eligible_first_hop(kind)).then_some(name)
+        })
+        .collect();
+    let mut pending: Vec<_> = config
+        .get("proxy-groups")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let name = g["name"].as_str().filter(|n| eligible_first_hop(n))?;
+            Some((name, static_group_members(g)?))
+        })
+        .collect();
+    // A selection can change after rendering. Admit a group only once every possible path ends in a proxy.
+    loop {
+        let previous = pending.len();
+        pending.retain(|(name, members)| {
+            if members.iter().all(|m| m.as_str().is_some_and(|n| safe.contains(n))) {
+                safe.insert(name);
+                return false;
+            }
+            true
+        });
+        if pending.len() == previous {
+            return safe;
+        }
     }
-    find_first_available_group(config)
+}
+
+fn safe_target<'a>(safe: &HashSet<&'a str>, target: &str) -> &'a str {
+    safe.get(target.trim()).copied().unwrap_or("REJECT")
+}
+
+#[must_use]
+pub fn preview_with_safe_targets(mut draft: FixedIpConfig, active: &Mapping) -> FixedIpConfig {
+    let safe = safe_first_hops(active);
+    draft.first_hop_target = safe_target(&safe, &draft.first_hop_target).to_owned();
+    for profile in &mut draft.extra_profiles {
+        profile.first_hop_target = safe_target(&safe, &profile.first_hop_target).to_owned();
+    }
+    draft
+}
+
+#[must_use]
+pub fn safe_first_hop_groups(config: &Mapping) -> Vec<String> {
+    let safe = safe_first_hops(config);
+    config
+        .get("proxy-groups")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g["name"].as_str().filter(|n| safe.contains(n)))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn claim_unique_name(base: &str, used: &mut HashSet<String>) -> String {
@@ -573,6 +695,8 @@ fn take_sequence(config: &mut Mapping, key: &str) -> Sequence {
 }
 
 struct ChainSpec<'a> {
+    id: &'a str,
+    backup_profile_id: Option<&'a str>,
     local_port: Option<u16>,
     vps_name: String,
     res_name: String,
@@ -580,6 +704,7 @@ struct ChainSpec<'a> {
     use_three_hop: bool,
     first_hop_target: &'a str,
     first_hop_region: Option<&'a str>,
+    first_hop_pool: Option<&'a [FirstHopRegionSelection]>,
     vps: &'a HopEndpoint,
     residential: &'a HopEndpoint,
     fail_closed: bool,
@@ -654,6 +779,8 @@ pub fn apply_fixed_ip_chain_with_presets(
             let vps_name = claim_unique_name(&extra.vps_proxy_name(), &mut used_proxy_names);
             let res_name = claim_unique_name(&extra.residential_proxy_name(), &mut used_proxy_names);
             chains.push(ChainSpec {
+                id: &extra.id,
+                backup_profile_id: extra.backup_profile_id.as_deref(),
                 local_port: extra.local_port,
                 vps_name,
                 res_name,
@@ -661,6 +788,7 @@ pub fn apply_fixed_ip_chain_with_presets(
                 use_three_hop: extra.use_three_hop,
                 first_hop_target: &extra.first_hop_target,
                 first_hop_region: extra.first_hop_region.as_deref(),
+                first_hop_pool: extra.first_hop_pool.as_deref(),
                 vps: &extra.vps,
                 residential: &extra.residential,
                 fail_closed: extra.fail_closed,
@@ -673,6 +801,8 @@ pub fn apply_fixed_ip_chain_with_presets(
 
     if fixed_ip.is_ready() {
         chains.push(ChainSpec {
+            id: "main",
+            backup_profile_id: fixed_ip.backup_profile_id.as_deref(),
             local_port: fixed_ip.local_port,
             vps_name: VPS_PROXY_NAME.to_owned(),
             res_name: RESIDENTIAL_PROXY_NAME.to_owned(),
@@ -680,6 +810,7 @@ pub fn apply_fixed_ip_chain_with_presets(
             use_three_hop: fixed_ip.use_three_hop,
             first_hop_target: &fixed_ip.first_hop_target,
             first_hop_region: fixed_ip.first_hop_region.as_deref(),
+            first_hop_pool: fixed_ip.first_hop_pool.as_deref(),
             vps: &fixed_ip.vps,
             residential: &fixed_ip.residential,
             fail_closed: fixed_ip.fail_closed,
@@ -689,12 +820,23 @@ pub fn apply_fixed_ip_chain_with_presets(
         });
     }
 
-    // Resolve first hops before mutating proxy-groups.
+    // Safety checks must see the same members that will be submitted to Mihomo.
+    let reserved = chains
+        .iter()
+        .flat_map(|c| [c.vps_name.as_str(), c.res_name.as_str(), c.group_name.as_str()]);
+    config = super::cleanup_with_reserved(config, reserved);
+    // Omitting the dialer makes Mihomo connect directly. Only an explicit two-hop route may do that.
+    let safe = safe_first_hops(&config);
+    let mut automatic = auto_region::Groups::default();
     let first_hops: Vec<Option<String>> = chains
         .iter()
-        .map(|c| match (c.use_three_hop, c.first_hop_region) {
-            (true, Some(code)) => Some(auto_region::target(code)),
-            _ => resolve_first_hop(&config, c.use_three_hop, c.first_hop_target),
+        .map(|c| {
+            let bypass = c.id == "main" && !fixed_ip.excluded_domains.is_empty();
+            (c.use_three_hop || !c.fail_closed || bypass).then(|| {
+                automatic
+                    .register(c.id, c.first_hop_region, c.first_hop_pool)
+                    .unwrap_or_else(|| safe_target(&safe, c.first_hop_target).to_owned())
+            })
         })
         .collect();
 
@@ -711,7 +853,7 @@ pub fn apply_fixed_ip_chain_with_presets(
         proxies.push(Value::Mapping(build_proxy_mapping(
             &chain.vps_name,
             chain.vps,
-            first_hop.as_deref(),
+            first_hop.as_deref().filter(|_| chain.use_three_hop),
         )));
         proxies.push(Value::Mapping(build_proxy_mapping(
             &chain.res_name,
@@ -733,22 +875,17 @@ pub fn apply_fixed_ip_chain_with_presets(
 
     let mut injected_groups = Sequence::with_capacity(chains.len());
     for (chain, first_hop) in chains.iter().zip(first_hops.iter()).rev() {
-        let mut group_proxies = vec![Value::from(chain.res_name.as_str())];
-        if chain.fail_closed {
-            group_proxies.push(Value::from("REJECT"));
-        } else if let Some(fallback) = first_hop.as_deref() {
-            group_proxies.push(Value::from(fallback));
-        } else {
-            group_proxies.push(Value::from("DIRECT"));
-        }
-
-        let mut group = Mapping::new();
-        group.insert(Value::from("name"), Value::from(chain.group_name.as_str()));
-        group.insert(Value::from("type"), Value::from("select"));
-        group.insert(Value::from("proxies"), Value::Sequence(group_proxies));
-        injected_groups.push(Value::Mapping(group));
+        let fallback = match chain.backup_profile_id {
+            Some(id) => chains
+                .iter()
+                .find(|other| other.id == id && id != chain.id)
+                .map(|other| other.res_name.as_str()),
+            None if !chain.fail_closed => first_hop.as_deref(),
+            None => None,
+        };
+        injected_groups.push(protection_group(&chain.group_name, &chain.res_name, fallback));
     }
-    injected_groups.extend(auto_region::groups(first_hops.iter().filter_map(Option::as_deref)));
+    injected_groups.extend(automatic.into_values());
     injected_groups.extend(groups);
     config.insert(Value::from("proxy-groups"), Value::Sequence(injected_groups));
 
@@ -781,16 +918,8 @@ pub fn apply_fixed_ip_chain_with_presets(
         config.insert("listeners".into(), Value::Sequence(listeners));
     }
 
-    // Excluded domains explicitly route to the airport first-hop (never burn residential quota).
-    let bypass_target = if let Some(code) = fixed_ip
-        .first_hop_region
-        .as_deref()
-        .filter(|_| fixed_ip.is_ready() && fixed_ip.use_three_hop)
-    {
-        auto_region::target(code)
-    } else {
-        resolve_first_hop(&config, true, &fixed_ip.first_hop_target).unwrap_or_else(|| "DIRECT".to_owned())
-    };
+    let primary = chains.iter().zip(&first_hops).find(|(c, _)| c.id == "main");
+    let bypass_target = bypass_target(primary.and_then(|(_, entry)| entry.as_deref()));
     for domain in fixed_ip.collect_excluded_domains() {
         if claimed_domains.insert(domain.clone()) {
             generated_rules.push(format!("DOMAIN-SUFFIX,{domain},{bypass_target}"));
@@ -828,6 +957,28 @@ pub fn apply_fixed_ip_chain_with_presets(
     config
 }
 
+fn protection_group(name: &str, residential: &str, fallback: Option<&str>) -> Value {
+    let fallback = fallback.filter(|name| *name != "REJECT");
+    let mut group = Mapping::new();
+    group.insert("name".into(), name.into());
+    group.insert(
+        "proxies".into(),
+        Value::Sequence(vec![residential.into(), fallback.unwrap_or("REJECT").into()]),
+    );
+    if fallback.is_some() {
+        group.insert("type".into(), "fallback".into());
+        group.insert("url".into(), "https://www.gstatic.com/generate_204".into());
+        group.insert("expected-status".into(), "204".into());
+        group.insert("interval".into(), 60.into());
+        group.insert("timeout".into(), 4000.into());
+        group.insert("max-failed-times".into(), 2.into());
+        group.insert("lazy".into(), false.into());
+    } else {
+        group.insert("type".into(), "select".into());
+    }
+    Value::Mapping(group)
+}
+
 fn push_preview_proxy(
     lines: &mut Vec<String>,
     name: &str,
@@ -856,9 +1007,12 @@ fn push_preview_proxy(
         };
         lines.push(format!("    password: \"{display}\""));
     }
-    lines.push(format!("    udp: {}", endpoint.udp));
+    lines.push(format!(
+        "    udp: {}",
+        endpoint.udp && matches!(endpoint.proxy_type, HopProxyType::Socks5)
+    ));
     if let Some(dialer) = dialer_proxy.map(str::trim).filter(|d| !d.is_empty()) {
-        lines.push(format!("    dialer-proxy: \"{dialer}\""));
+        lines.push(format!("    dialer-proxy: {}", serde_json::json!(dialer)));
     }
 }
 
@@ -890,18 +1044,32 @@ pub fn render_preview_yaml_with_presets(
         }
     };
 
+    if fixed_ip.use_three_hop || fixed_ip.extra_profiles.iter().any(|p| p.enabled && p.use_three_hop) {
+        lines.push("# 下方预览所选入口。应用时若入口缺失或可能直连，将阻止该专线连接跳板。".to_owned());
+    }
     lines.push("proxies:".to_owned());
-    let preview_hop = |enabled: bool, target: &str, code: Option<&str>| {
-        enabled
-            .then(|| code.map_or_else(|| target.trim().to_owned(), auto_region::target))
-            .filter(|s| !s.is_empty())
-    };
+    let mut automatic = auto_region::Groups::default();
+    let mut preview_hop =
+        |enabled: bool, id: &str, target: &str, code: Option<&str>, pool: Option<&[FirstHopRegionSelection]>| {
+            enabled.then(|| {
+                automatic.register(id, code, pool).unwrap_or_else(|| {
+                    if eligible_first_hop(target.trim()) {
+                        target.trim()
+                    } else {
+                        "REJECT"
+                    }
+                    .to_owned()
+                })
+            })
+        };
     let primary = preview_hop(
-        fixed_ip.use_three_hop,
+        fixed_ip.use_three_hop || !fixed_ip.fail_closed || !fixed_ip.excluded_domains.is_empty(),
+        "main",
         &fixed_ip.first_hop_target,
         fixed_ip.first_hop_region.as_deref(),
+        fixed_ip.first_hop_pool.as_deref(),
     );
-    let primary_dialer = primary.as_deref();
+    let primary_dialer = primary.as_deref().filter(|_| fixed_ip.use_three_hop);
     let extras: Vec<_> = fixed_ip
         .extra_profiles
         .iter()
@@ -909,7 +1077,13 @@ pub fn render_preview_yaml_with_presets(
         .map(|p| {
             (
                 p,
-                preview_hop(p.use_three_hop, &p.first_hop_target, p.first_hop_region.as_deref()),
+                preview_hop(
+                    p.use_three_hop || !p.fail_closed,
+                    &p.id,
+                    &p.first_hop_target,
+                    p.first_hop_region.as_deref(),
+                    p.first_hop_pool.as_deref(),
+                ),
             )
         })
         .collect();
@@ -938,7 +1112,7 @@ pub fn render_preview_yaml_with_presets(
             &vps_name,
             &extra.vps,
             "EXTRA_VPS_IP",
-            dialer.as_deref(),
+            dialer.as_deref().filter(|_| extra.use_three_hop),
             redact_secrets,
         );
         push_preview_proxy(
@@ -953,52 +1127,52 @@ pub fn render_preview_yaml_with_presets(
 
     lines.push(String::new());
     lines.push("proxy-groups:".to_owned());
-    lines.push(format!("  - name: \"{FIXED_IP_GROUP_NAME}\""));
-    lines.push("    type: select".to_owned());
-    lines.push("    proxies:".to_owned());
-    lines.push(format!("      - \"{RESIDENTIAL_PROXY_NAME}\""));
-    if fixed_ip.fail_closed {
-        lines.push("      - \"REJECT\"  # 严格防串 IP".to_owned());
-    } else {
-        let fallback = primary_dialer.unwrap_or("DIRECT");
-        lines.push(format!("      - \"{fallback}\""));
-    }
-
-    for (extra, dialer) in &extras {
-        lines.push(format!("  - name: \"{}\"", extra.group_name()));
-        lines.push("    type: select".to_owned());
-        lines.push("    proxies:".to_owned());
-        lines.push(format!("      - \"{}\"", extra.residential_proxy_name()));
-        if extra.fail_closed {
-            lines.push("      - \"REJECT\"  # 严格防串 IP".to_owned());
+    let preview_group = |name: &str, res: &str, strict: bool, backup: Option<&str>, entry: Option<&str>| {
+        let backup_res = backup.and_then(|id| {
+            if id == "main" {
+                Some(RESIDENTIAL_PROXY_NAME.to_owned())
+            } else {
+                extras
+                    .iter()
+                    .find(|(p, _)| p.id == id)
+                    .map(|(p, _)| p.residential_proxy_name())
+            }
+        });
+        let fallback = if backup.is_some() || strict {
+            backup_res.as_deref()
         } else {
-            let fallback = dialer.as_deref().unwrap_or("DIRECT");
-            lines.push(format!("      - \"{fallback}\""));
-        }
+            entry
+        };
+        protection_group(name, res, fallback)
+    };
+    let mut groups = vec![preview_group(
+        FIXED_IP_GROUP_NAME,
+        RESIDENTIAL_PROXY_NAME,
+        fixed_ip.fail_closed,
+        fixed_ip.backup_profile_id.as_deref(),
+        primary.as_deref(),
+    )];
+    for (extra, dialer) in &extras {
+        groups.push(preview_group(
+            &extra.group_name(),
+            &extra.residential_proxy_name(),
+            extra.fail_closed,
+            extra.backup_profile_id.as_deref(),
+            dialer.as_deref(),
+        ));
     }
 
     let mut claimed_domains: HashSet<String> = HashSet::new();
     let mut claimed_procs: HashSet<String> = HashSet::new();
     let mut rule_lines: Vec<String> = Vec::new();
-    let targets = primary_dialer
-        .into_iter()
-        .chain(extras.iter().filter_map(|(_, d)| d.as_deref()));
-    let groups = auto_region::groups(targets);
-    if !groups.is_empty() {
-        let yaml = serde_yaml_ng::to_string(&groups).expect("generated region groups");
-        lines.extend(yaml.lines().map(|line| format!("  {line}")));
-    }
-    let bypass_target = primary_dialer.unwrap_or(&fixed_ip.first_hop_target).trim();
-    let bypass_target = if bypass_target.is_empty() {
-        "PROXY"
-    } else {
-        bypass_target
-    };
+    groups.extend(automatic.into_values());
+    let yaml = serde_yaml_ng::to_string(&groups).expect("generated proxy groups");
+    lines.extend(yaml.lines().map(|line| format!("  {line}")));
+    let bypass_target = bypass_target(primary.as_deref());
     for domain in fixed_ip.collect_excluded_domains() {
         if claimed_domains.insert(domain.clone()) {
-            rule_lines.push(format!(
-                "  - \"DOMAIN-SUFFIX,{domain},{bypass_target}\"  # 已踢出住宅节省流量"
-            ));
+            let rule = serde_json::json!(format!("DOMAIN-SUFFIX,{domain},{bypass_target}"));
+            rule_lines.push(format!("  - {rule}  # 省流排除，应用时无安全订阅入口则阻断"));
         }
     }
     for extra in fixed_ip.extra_profiles.iter().filter(|p| p.enabled) {
@@ -1068,6 +1242,56 @@ rules:
     }
 
     #[test]
+    fn pool_dialers_stay_line_specific_and_invalid_or_ambiguous_pools_block() {
+        let mut fixed = sample_fixed_ip();
+        fixed.first_hop_pool = Some(vec![
+            FirstHopRegionSelection {
+                region: "JP".into(),
+                nodes: vec!["Tokyo 01|02".into()],
+            },
+            FirstHopRegionSelection {
+                region: "TW".into(),
+                nodes: Vec::new(),
+            },
+        ]);
+        fixed.extra_profiles.push(serde_yaml_ng::from_str(
+            "id: second\nname: second\nfirstHopPool: [{region: US, nodes: ['美国 01']}]\nvps: {server: v.example, port: 80}\nresidential: {server: r.example, port: 80}",
+        ).unwrap());
+        fixed.excluded_domains = vec!["video.example".into()];
+        let rendered = apply_fixed_ip_chain(sample_profile(), &fixed);
+        let preview: Mapping = serde_yaml_ng::from_str(&render_preview_yaml(&fixed, true)).unwrap();
+        let main = "AnchorIP_Auto_Pool_6d61696e";
+        let second = "AnchorIP_Auto_Pool_7365636f6e64";
+        assert_eq!(rendered["proxies"][1]["dialer-proxy"], second);
+        assert_eq!(rendered["proxies"][3]["dialer-proxy"], main);
+        assert_eq!(rendered["rules"][0], format!("DOMAIN-SUFFIX,video.example,{main}"));
+        for group in [main, second] {
+            let runtime = rendered["proxy-groups"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find(|g| g["name"] == group)
+                .unwrap();
+            assert_eq!(runtime["empty-fallback"], "REJECT");
+            assert!(preview["proxy-groups"].as_sequence().unwrap().contains(runtime));
+        }
+        assert_eq!(apply_fixed_ip_chain(rendered.clone(), &fixed), rendered);
+        fixed.first_hop_region = Some("JP".into());
+        assert!(validate_first_hop_selection(Some("JP"), fixed.first_hop_pool.as_deref()).is_err());
+        fixed.extra_profiles.clear();
+        assert_eq!(
+            apply_fixed_ip_chain(sample_profile(), &fixed)["proxies"][1]["dialer-proxy"],
+            "REJECT"
+        );
+        fixed.first_hop_region = None;
+        fixed.first_hop_pool = Some(Vec::new());
+        assert_eq!(
+            apply_fixed_ip_chain(sample_profile(), &fixed)["rules"][0],
+            "DOMAIN-SUFFIX,video.example,REJECT"
+        );
+    }
+
+    #[test]
     fn automatic_region_survives_renames_and_never_falls_back_to_the_first_selector() {
         let mut fixed = sample_fixed_ip();
         fixed.first_hop_region = Some("JP".into());
@@ -1098,7 +1322,13 @@ rules:
         let mut updated = rendered.clone();
         updated["proxies"][0]["name"] = "JP-NEW".into();
         let refreshed = apply_fixed_ip_chain(updated, &fixed);
-        assert_eq!(refreshed["proxy-groups"], rendered["proxy-groups"]);
+        assert_eq!(refreshed["proxy-groups"][2], *group);
+        assert!(
+            refreshed["proxy-groups"][3]["proxies"]
+                .as_sequence()
+                .unwrap()
+                .is_empty()
+        );
         let preview: Mapping = serde_yaml_ng::from_str(&render_preview_yaml(&fixed, true)).unwrap();
         assert_eq!(preview["proxy-groups"][2], *group);
         fixed.first_hop_region = Some("invalid".into());
@@ -1117,29 +1347,71 @@ rules:
             use_three_hop: true,
             first_hop_target: "PROXY".to_owned(),
             first_hop_region: None,
+            first_hop_pool: None,
             vps: HopEndpoint {
                 proxy_type: HopProxyType::Socks5,
-                server: "198.51.100.18".to_owned(),
+                server: "198.23.214.88".to_owned(),
                 port: 20880,
-                username: Some("demo-vps".to_owned()),
-                password: Some("example-vps-password".to_owned()),
+                username: Some("fip_user".to_owned()),
+                password: Some("supersecret12345".to_owned()),
                 udp: true,
             },
             residential: HopEndpoint {
                 proxy_type: HopProxyType::Socks5,
-                server: "192.0.2.24".to_owned(),
+                server: "104.222.58.14".to_owned(),
                 port: 8443,
-                username: Some("demo-isp".to_owned()),
-                password: Some("example-isp-password".to_owned()),
+                username: Some("isp_user".to_owned()),
+                password: Some("ispsecret".to_owned()),
                 udp: true,
             },
             fail_closed: true,
+            backup_profile_id: None,
             preset_ids: vec!["openai".to_owned(), "cf".to_owned()],
             custom_domains: vec!["https://Example.COM/path?x=1".to_owned(), "*.sub.test.io".to_owned()],
             process_names: Vec::new(),
             excluded_domains: Vec::new(),
             extra_profiles: Vec::new(),
         }
+    }
+
+    #[test]
+    fn clean_missing_members_before_computing_entry_safety() {
+        let mut profile = sample_profile();
+        profile["proxy-groups"][0]["proxies"]
+            .as_sequence_mut()
+            .unwrap()
+            .push("removed".into());
+        let rendered = apply_fixed_ip_chain(profile, &sample_fixed_ip());
+        assert_eq!(rendered["proxies"][1]["dialer-proxy"], "PROXY");
+        assert_eq!(safe_first_hop_groups(&rendered), ["PROXY"]);
+        assert_eq!(rendered["proxy-groups"][1]["proxies"].as_sequence().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn backup_points_at_a_residential_node_without_chaining_or_retargeting_local_ports() {
+        let mut fixed = sample_fixed_ip();
+        fixed.local_port = Some(9200);
+        fixed.backup_profile_id = Some("second".into());
+        fixed.extra_profiles.push(serde_yaml_ng::from_str(
+            "id: second\nname: second\nbackupProfileId: main\nvps: {server: v.example, port: 80}\nresidential: {server: r.example, port: 80}"
+        ).unwrap());
+        assert!(validate_backups(&fixed).is_ok());
+        let render = apply_fixed_ip_chain(sample_profile(), &fixed);
+        let preview: Mapping = serde_yaml_ng::from_str(&render_preview_yaml(&fixed, true)).unwrap();
+        let main = &render["proxy-groups"][0];
+        assert_eq!(main["type"], "fallback");
+        assert_eq!(main["proxies"][0], RESIDENTIAL_PROXY_NAME);
+        assert_eq!(main["proxies"][1], "AnchorIP_ISP_second");
+        assert_eq!(render["proxy-groups"][1]["proxies"][1], RESIDENTIAL_PROXY_NAME);
+        assert_eq!(preview["proxy-groups"][0], *main);
+        assert_eq!(render["listeners"][0]["proxy"], RESIDENTIAL_PROXY_NAME);
+        fixed.extra_profiles[0].enabled = false;
+        assert!(validate_backups(&fixed).is_err());
+        let render = apply_fixed_ip_chain(sample_profile(), &fixed);
+        assert_eq!(render["proxy-groups"][0]["type"], "select");
+        assert_eq!(render["proxy-groups"][0]["proxies"][1], "REJECT");
+        fixed.backup_profile_id = Some("main".into());
+        assert!(validate_backups(&fixed).is_err());
     }
 
     #[test]
@@ -1150,6 +1422,54 @@ rules:
         let original = sample_profile();
         let rendered = apply_fixed_ip_chain(original.clone(), &fixed_ip);
         assert_eq!(rendered, original);
+    }
+
+    #[test]
+    fn three_hop_never_dials_the_vps_directly_when_an_entry_can_bypass_the_subscription() {
+        let profile: Mapping = serde_yaml_ng::from_str(
+            "proxies:
+  - {name: Tokyo, type: socks5, server: example.org, port: 1080}
+  - {name: Alias, type: direct}
+proxy-providers:
+  provider: {}
+proxy-groups:
+  - {name: Safe, type: select, proxies: [Japan]}
+  - {name: Japan, type: select, proxies: [Tokyo]}
+  - {name: Mixed, type: select, proxies: [Tokyo, DIRECT]}
+  - {name: Nested, type: select, proxies: [Safe, Mixed]}
+  - {name: Dynamic, type: select, proxies: [Tokyo], use: [provider]}
+  - {name: All, type: select, proxies: [Tokyo], include-all: true}
+  - {name: Loop, type: select, proxies: [Loop]}
+  - {name: Empty, type: select, proxies: []}
+  - {name: Indirect, type: select, proxies: [Alias]}
+rules: [MATCH]",
+        )
+        .unwrap();
+        let mut fixed = sample_fixed_ip();
+        fixed.fail_closed = false;
+        for target in [
+            "Mixed", "Nested", "Alias", "Indirect", "Loop", "Empty", "All", "Dynamic", "DIRECT", "missing", "",
+        ] {
+            fixed.first_hop_target = target.into();
+            let rendered = apply_fixed_ip_chain(profile.clone(), &fixed);
+            assert_eq!(rendered["proxies"][2]["dialer-proxy"], "REJECT", "{target}");
+            assert_eq!(rendered["proxy-groups"][0]["proxies"][1], "REJECT");
+            assert_eq!(safe_first_hop_groups(&rendered), ["Safe", "Japan"]);
+            assert_eq!(rendered["proxy-groups"][3], profile["proxy-groups"][2]);
+        }
+        for target in ["Tokyo", "Safe"] {
+            fixed.first_hop_target = target.into();
+            let rendered = apply_fixed_ip_chain(profile.clone(), &fixed);
+            assert_eq!(rendered["proxies"][2]["dialer-proxy"], target);
+            let removed = apply_fixed_ip_chain(Mapping::new(), &fixed);
+            assert_eq!(removed["proxies"][0]["dialer-proxy"], "REJECT");
+        }
+        fixed.extra_profiles.push(serde_yaml_ng::from_str(
+            "id: alt\nname: second\nfirstHopTarget: Nested\nvps: {server: v.example, port: 80}\nresidential: {server: r.example, port: 80}"
+        ).unwrap());
+        let rendered = apply_fixed_ip_chain(profile, &fixed);
+        assert_eq!(rendered["proxies"][2]["dialer-proxy"], "REJECT");
+        assert_eq!(rendered["proxies"][4]["dialer-proxy"], "Safe");
     }
 
     #[test]
@@ -1184,7 +1504,7 @@ rules:
             })
             .expect("US_VPS_Jump must be injected");
         assert_eq!(vps.get("dialer-proxy").and_then(Value::as_str), Some("PROXY"));
-        assert_eq!(vps.get("server").and_then(Value::as_str), Some("198.51.100.18"));
+        assert_eq!(vps.get("server").and_then(Value::as_str), Some("198.23.214.88"));
         assert_eq!(vps.get("port").and_then(Value::as_u64), Some(20880));
 
         let res = proxies
@@ -1195,7 +1515,7 @@ rules:
             })
             .expect("Residential_ISP must be injected");
         assert_eq!(res.get("dialer-proxy").and_then(Value::as_str), Some(VPS_PROXY_NAME));
-        assert_eq!(res.get("server").and_then(Value::as_str), Some("192.0.2.24"));
+        assert_eq!(res.get("server").and_then(Value::as_str), Some("104.222.58.14"));
 
         let groups = rendered
             .get("proxy-groups")
@@ -1243,6 +1563,7 @@ rules:
             use_three_hop: true,
             first_hop_target: "PROXY".to_owned(),
             first_hop_region: None,
+            first_hop_pool: None,
             vps: HopEndpoint {
                 proxy_type: HopProxyType::Socks5,
                 server: "45.66.77.88".to_owned(),
@@ -1260,6 +1581,7 @@ rules:
                 udp: true,
             },
             fail_closed: true,
+            backup_profile_id: None,
             preset_ids: vec!["tiktok".to_owned()],
             custom_domains: vec!["shop.uk.example.com".to_owned()],
             process_names: vec!["BitBrowser.exe".to_owned()],
@@ -1363,7 +1685,8 @@ rules:
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        assert_eq!(group_proxies, vec![RESIDENTIAL_PROXY_NAME, "DIRECT"]);
+        assert_eq!(group_proxies, vec![RESIDENTIAL_PROXY_NAME, "PROXY"]);
+        assert_eq!(fixed_group["type"], "fallback");
     }
 
     #[test]
@@ -1393,13 +1716,13 @@ rules:
     fn debug_and_preview_redact_passwords() {
         let fixed_ip = sample_fixed_ip();
         let debug_str = format!("{fixed_ip:?}");
-        assert!(!debug_str.contains("example-vps-password"));
-        assert!(!debug_str.contains("example-isp-password"));
+        assert!(!debug_str.contains("supersecret12345"));
+        assert!(!debug_str.contains("ispsecret"));
         assert!(debug_str.contains("<redacted>"));
 
         let preview = render_preview_yaml(&fixed_ip, true);
-        assert!(!preview.contains("example-vps-password"));
-        assert!(!preview.contains("example-isp-password"));
+        assert!(!preview.contains("supersecret12345"));
+        assert!(!preview.contains("ispsecret"));
         assert!(preview.contains("••••••••"));
     }
 
@@ -1414,9 +1737,11 @@ rules:
             use_three_hop: false,
             first_hop_target: "PROXY".to_owned(),
             first_hop_region: None,
+            first_hop_pool: None,
             vps: fixed_ip.vps.clone(),
             residential: fixed_ip.residential.clone(),
             fail_closed: true,
+            backup_profile_id: None,
             preset_ids: vec!["tiktok".to_owned()],
             custom_domains: Vec::new(),
             process_names: Vec::new(),
@@ -1441,7 +1766,7 @@ rules:
     }
 
     #[test]
-    fn excluded_domains_fallback_to_direct_when_no_airport_group_exists() {
+    fn excluded_domains_do_not_fall_back_to_direct_or_an_unrelated_group() {
         let mut fixed_ip = sample_fixed_ip();
         fixed_ip.use_three_hop = false;
         fixed_ip.first_hop_target = "PROXY".to_owned();
@@ -1456,7 +1781,27 @@ rules:
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        assert!(rules.contains(&"DOMAIN-SUFFIX,cdn.openai.com,DIRECT"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,cdn.openai.com,REJECT"));
         assert!(!rules.iter().any(|r| r.ends_with(",PROXY")));
+        let mut profile = sample_profile();
+        profile["proxy-groups"][0]["proxies"]
+            .as_sequence_mut()
+            .unwrap()
+            .push("DIRECT".into());
+        let preview: Mapping = serde_yaml_ng::from_str(&render_preview_yaml(
+            &preview_with_safe_targets(fixed_ip.clone(), &profile),
+            true,
+        ))
+        .unwrap();
+        assert_eq!(preview["rules"][0], "DOMAIN-SUFFIX,cdn.openai.com,REJECT");
+        assert_eq!(
+            apply_fixed_ip_chain(profile, &fixed_ip)["rules"][0],
+            "DOMAIN-SUFFIX,cdn.openai.com,REJECT"
+        );
+        fixed_ip.first_hop_target = "removed".into();
+        assert_eq!(
+            apply_fixed_ip_chain(sample_profile(), &fixed_ip)["rules"][0],
+            "DOMAIN-SUFFIX,cdn.openai.com,REJECT"
+        );
     }
 }

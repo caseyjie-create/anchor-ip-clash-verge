@@ -6,9 +6,11 @@ use crate::{
     process::AsyncHandler,
 };
 use anyhow::Result;
+use clash_verge_config_render::fixed_ip::{FIXED_IP_GROUP_NAME, is_anchor_proxy_name};
 use clash_verge_logging::{Type, logging};
+use serde_yaml_ng::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
-use tauri_plugin_mihomo::models::{Proxy, ProxyType, Rule};
+use tauri_plugin_mihomo::models::{Proxy, ProxyType};
 use tristr::alias::String;
 
 /// Toggle proxy profile
@@ -38,12 +40,11 @@ fn parent_selector<'a>(groups: &'a [serde_yaml_ng::Value], group_name: &str) -> 
         .find(|name| *name != "GLOBAL")
 }
 
-/// Whether rule traffic passes through `group_name`, following each group's current selection.
-fn rules_reach(groups: &[Proxy], rules: &[Rule], group_name: &str) -> bool {
+fn reaches<'a>(groups: &[Proxy], mut roots: impl Iterator<Item = &'a str>, group_name: &str) -> bool {
     let by_name: HashMap<&str, &Proxy> = groups.iter().map(|group| (group.name.as_str(), group)).collect();
     let mut seen = HashSet::new();
-    rules.iter().any(|rule| {
-        let mut hop = by_name.get(rule.proxy.as_str()).copied();
+    roots.any(|name| {
+        let mut hop = by_name.get(name).copied();
         while let Some(group) = hop.filter(|group| seen.insert(group.name.as_str())) {
             if group.name == group_name {
                 return true;
@@ -52,6 +53,56 @@ fn rules_reach(groups: &[Proxy], rules: &[Rule], group_name: &str) -> bool {
         }
         false
     })
+}
+
+// A dialer or a standby route can depend on a selector that no current rule traverses.
+fn line_uses_selector(config: &Mapping, groups: &[Proxy], selector: &str) -> bool {
+    let entries = config
+        .get("proxies")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter(|proxy| proxy["name"].as_str().is_some_and(is_anchor_proxy_name))
+        .filter_map(|proxy| proxy["dialer-proxy"].as_str());
+    let fallbacks = config
+        .get("proxy-groups")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter(|group| {
+            group["name"]
+                .as_str()
+                .is_some_and(|name| name == FIXED_IP_GROUP_NAME || name.starts_with("固定IP·"))
+        })
+        .filter_map(|group| group["proxies"].as_sequence())
+        .flatten()
+        .filter_map(Value::as_str);
+    let by_name: HashMap<_, _> = groups.iter().map(|group| (group.name.as_str(), group)).collect();
+    let mut pending: Vec<_> = entries
+        .chain(fallbacks)
+        .filter_map(|name| by_name.get(name).copied())
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(group) = pending.pop() {
+        if !seen.insert(group.name.as_str()) {
+            continue;
+        }
+        if group.name == selector {
+            return true;
+        }
+        if let Some(current) = group.now.as_deref().and_then(|name| by_name.get(name)) {
+            pending.push(*current);
+        }
+        // Automatic groups can put an inactive selector into service without another user action.
+        if matches!(
+            group.proxy_type,
+            ProxyType::URLTest | ProxyType::Fallback | ProxyType::LoadBalance
+        ) && let Some(members) = group.all.as_deref()
+        {
+            pending.extend(members.iter().filter_map(|name| by_name.get(name.as_str()).copied()));
+        }
+    }
+    false
 }
 
 /// A pick in a group no rule reaches only carries traffic once the first `select` group listing that group
@@ -73,12 +124,9 @@ async fn follow_group_selection(group_name: &str) -> Option<std::string::String>
     {
         return None;
     }
-    let selector = {
-        let runtime = Config::runtime().await.latest_arc();
-        let groups = runtime.config.as_ref()?.get("proxy-groups")?.as_sequence()?;
-        parent_selector(groups, group_name)?.to_owned()
-    };
-
+    let runtime = Config::runtime().await.latest_arc();
+    let config = runtime.config.as_ref()?;
+    let selector = parent_selector(config.get("proxy-groups")?.as_sequence()?, group_name)?;
     let mihomo = handle::Handle::mihomo();
     let groups = mihomo.get_groups().await.ok()?.proxies;
     let current = groups.iter().find(|group| group.name == selector)?;
@@ -86,23 +134,25 @@ async fn follow_group_selection(group_name: &str) -> Option<std::string::String>
     if current.proxy_type != ProxyType::Selector {
         return None;
     }
-    if current.now.as_deref() == Some(group_name)
-        || rules_reach(&groups, &mihomo.get_rules().await.ok()?.rules, group_name)
-    {
+    if current.now.as_deref() == Some(group_name) || line_uses_selector(config, &groups, selector) {
         return None;
     }
-    if let Err(err) = mihomo.select_node_for_group(&selector, group_name).await {
+    let rules = mihomo.get_rules().await.ok()?.rules;
+    if reaches(&groups, rules.iter().map(|r| r.proxy.as_str()), group_name) {
+        return None;
+    }
+    if let Err(err) = mihomo.select_node_for_group(selector, group_name).await {
         logging!(warn, Type::Core, "Failed to point {selector} at {group_name}: {err:#}");
         return None;
     }
-    if let Err(error) = crate::config::profiles::record_selected_node(&selector, group_name).await {
+    if let Err(error) = crate::config::profiles::record_selected_node(selector, group_name).await {
         logging!(
             warn,
             Type::Config,
             "Failed to persist proxy selection for {selector}: {error:#}"
         );
     }
-    Some(selector)
+    Some(selector.to_owned())
 }
 
 pub async fn switch_proxy_node(group_name: &str, proxy_name: &str, unfix: bool) -> Result<()> {
@@ -228,10 +278,58 @@ mod tests {
 - { name: Spare, type: Selector, now: Node }
 ",
         )?;
-        let rules: Vec<Rule> = serde_yaml_ng::from_str("[{ proxy: DIRECT }, { proxy: Proxy }]")?;
+        let roots = ["DIRECT", "Proxy"];
+        assert!(reaches(&groups, roots.into_iter(), "Auto"));
+        assert!(!reaches(&groups, roots.into_iter(), "Spare"));
+        Ok(())
+    }
 
-        assert!(rules_reach(&groups, &rules, "Auto"));
-        assert!(!rules_reach(&groups, &rules, "Spare"));
+    #[test]
+    fn implicit_parent_switch_preserves_dialers_and_standby_routes() -> Result<()> {
+        let config: Mapping = serde_yaml_ng::from_str(
+            "
+proxies:
+  - {name: US_VPS_Jump, dialer-proxy: Entry}
+proxy-groups:
+  - {name: 固定住宅IP, type: fallback, proxies: [Residential_ISP, Spare]}
+  - {name: Entry, type: select, proxies: [Nested, Other]}
+  - {name: Nested, type: select, proxies: [JP, HK]}
+  - {name: Daily, type: select, proxies: [Other]}
+",
+        )?;
+        let groups: Vec<Proxy> = serde_yaml_ng::from_str(
+            "
+- {name: Entry, type: Selector, now: Nested}
+- {name: Nested, type: Selector, now: JP}
+- {name: Spare, type: Selector, now: JP}
+- {name: Daily, type: Selector, now: Other}
+",
+        )?;
+        for name in ["Entry", "Nested", "Spare"] {
+            assert!(line_uses_selector(&config, &groups, name));
+        }
+        assert!(!line_uses_selector(&config, &groups, "Daily"));
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_entries_protect_inactive_selectors_without_changing_rule_reachability() -> Result<()> {
+        let config: Mapping = serde_yaml_ng::from_str("proxies: [{name: US_VPS_Jump, dialer-proxy: Entry}]")?;
+        for kind in ["URLTest", "Fallback", "LoadBalance", "Selector"] {
+            let now = if kind == "LoadBalance" { "" } else { ", now: B" };
+            let groups: Vec<Proxy> = serde_yaml_ng::from_str(&format!(
+                "
+- {{name: Entry, type: {kind}, all: [S, B]{now}}}
+- {{name: S, type: Selector, all: [C, D], now: D}}
+- {{name: C, type: Selector, now: JP}}
+- {{name: D, type: Selector, now: HK}}
+"
+            ))?;
+            assert_eq!(line_uses_selector(&config, &groups, "S"), kind != "Selector");
+            assert_eq!(line_uses_selector(&config, &groups, "D"), kind != "Selector");
+            assert!(!line_uses_selector(&config, &groups, "C"));
+            assert!(!reaches(&groups, ["Entry"].into_iter(), "S"));
+        }
         Ok(())
     }
 }

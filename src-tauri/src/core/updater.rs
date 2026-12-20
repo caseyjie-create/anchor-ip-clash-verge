@@ -285,7 +285,11 @@ impl SilentUpdater {
         let updater_builder = {
             let verge_lang = Config::verge().await.latest_arc().language.clone();
             let lang_id = nsis_language_id(&clash_verge_i18n::current_language(verge_lang.as_deref()));
-            updater_builder.installer_arg(format!("/LANG={lang_id}"))
+            // The plugin invokes this hook before ShellExecuteW, even when Windows refuses the launch.
+            // Let Windows release the tray and windows on process exit after a successful launch.
+            updater_builder
+                .on_before_exit(|| {})
+                .installer_arg(format!("/LANG={lang_id}"))
         };
         Ok(updater_builder.build()?.check().await?)
     }
@@ -294,6 +298,8 @@ impl SilentUpdater {
     /// re-trigger. A timeout abandons the await, not the detached install task; a successful
     /// Windows install exits the process inside the plugin (#2558).
     async fn install(update: Update, bytes: Vec<u8>) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        crate::core::recovery::backup_before_update().await?;
         Self::delete_cache().await;
         let install = tokio::task::spawn_blocking(move || update.install(&bytes));
         match tokio::time::timeout(INSTALL_TIMEOUT, install).await {

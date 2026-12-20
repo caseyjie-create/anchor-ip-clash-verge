@@ -22,15 +22,17 @@ fn emit_frontend_event(event: FrontendEvent<'_>) {
 }
 
 /// Re-renders and hot-reloads Mihomo rules if any Fixed IP chain is active and the core is running.
-pub async fn reload_fixed_ip_rules_if_active() {
+pub(super) async fn reload_fixed_ip_rules_if_active() -> bool {
     let has_ready_chain = Config::fixed_ip().await.latest_arc().has_any_ready_chain();
     let core_running = !matches!(*CoreManager::global().get_running_mode(), RunningMode::NotRunning);
 
-    if !has_ready_chain || !core_running {
-        return;
+    if !has_ready_chain {
+        return true;
+    }
+    if !core_running {
+        return false;
     }
 
-    let _lock = Config::lock_config_write().await;
     match CoreManager::global().update_config_forced().await {
         Ok(outcome) if outcome.is_valid() => {
             handle::Handle::refresh_clash();
@@ -39,6 +41,7 @@ pub async fn reload_fixed_ip_rules_if_active() {
                 Type::Config,
                 "hot-reloaded Mihomo rules with updated cloud presets"
             );
+            true
         }
         Ok(outcome) => {
             logging!(
@@ -46,6 +49,7 @@ pub async fn reload_fixed_ip_rules_if_active() {
                 Type::Config,
                 "Mihomo rejected hot-reloaded cloud preset rules: {outcome}"
             );
+            false
         }
         Err(err) => {
             logging!(
@@ -53,6 +57,7 @@ pub async fn reload_fixed_ip_rules_if_active() {
                 Type::Config,
                 "failed to hot-reload Mihomo rules after cloud preset update: {err}"
             );
+            false
         }
     }
 }
@@ -66,18 +71,18 @@ pub async fn sync_all_now() {
     };
     LAST_SYNC_UNIX.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
 
-    let (resources_updated, presets_updated) =
-        tokio::join!(resources::sync_if_changed(), presets::sync_if_changed());
+    let (resources_updated, presets_result) =
+        tokio::join!(resources::sync_if_changed(), presets::get_preset_catalog(true));
 
     if resources_updated {
         logging!(info, Type::Network, "cloud resources catalog hot-updated; notifying UI");
         emit_frontend_event(FrontendEvent::ResourcesUpdated);
     }
 
-    if presets_updated {
-        logging!(info, Type::Network, "cloud preset rules hot-updated; notifying UI");
-        emit_frontend_event(FrontendEvent::PresetsUpdated);
-        reload_fixed_ip_rules_if_active().await;
+    match presets_result {
+        Ok((_, true)) => emit_frontend_event(FrontendEvent::PresetsUpdated),
+        Ok((_, false)) => {}
+        Err(error) => logging!(warn, Type::File, "failed to update preset catalog: {error}"),
     }
 }
 

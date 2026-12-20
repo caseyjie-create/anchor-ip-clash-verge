@@ -81,48 +81,6 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
-async fn connect_via_http_connect(proxy_port: u16, target_host: &str, target_port: u16) -> Result<TcpStream> {
-    let mut stream = timeout(PROBE_TIMEOUT, TcpStream::connect(format!("127.0.0.1:{proxy_port}")))
-        .await
-        .context("连接本地代理超时")?
-        .context("无法连接本地 Mihomo 代理端口")?;
-
-    let authority = format_host_port(target_host, target_port);
-    let req = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
-    timeout(PROBE_TIMEOUT, stream.write_all(req.as_bytes()))
-        .await
-        .context("发送本地代理 CONNECT 请求超时")?
-        .context("发送 CONNECT 请求失败")?;
-
-    let mut response = Vec::with_capacity(256);
-    let mut byte = [0u8; 1];
-    timeout(PROBE_TIMEOUT, async {
-        while !response.ends_with(b"\r\n\r\n") {
-            let n = stream.read(&mut byte).await?;
-            if n == 0 {
-                bail!("本地代理在 CONNECT 握手期间断开连接");
-            }
-            response.push(byte[0]);
-            if response.len() > 4096 {
-                bail!("本地代理响应过长");
-            }
-        }
-        Ok::<(), anyhow::Error>(())
-    })
-    .await
-    .context("等待本地代理连接 VPS 超时")??;
-
-    let status_line = std::str::from_utf8(&response)
-        .unwrap_or_default()
-        .lines()
-        .next()
-        .unwrap_or_default();
-    if !status_line.contains(" 200 ") && !status_line.ends_with(" 200") {
-        bail!("本地代理连接 VPS 失败：{status_line}");
-    }
-    Ok(stream)
-}
-
 async fn verify_socks5_handshake(stream: &mut TcpStream, endpoint: &HopEndpoint) -> Result<()> {
     let user = endpoint.username.as_deref().map_or_default(str::trim);
     let pass = endpoint.password.as_deref().unwrap_or_default();
@@ -219,44 +177,33 @@ async fn probe_local_proxy(mixed_port: u16) -> HopDiagnosticStage {
     }
 }
 
-async fn probe_vps_jump(config: &FixedIpConfig, mixed_port: u16) -> HopDiagnosticStage {
-    let title = if config.use_three_hop {
-        "② 跳板 VPS · 三跳配置"
-    } else {
-        "② 跳板 VPS · 两跳配置"
-    };
-    if !config.vps.is_configured() {
+async fn probe_vps_jump(config: &FixedIpConfig) -> HopDiagnosticStage {
+    // A separate CONNECT on the default port can bypass the subscription's dialer.
+    if config.use_three_hop {
         return HopDiagnosticStage {
             id: "vps_jump".to_owned(),
-            title: title.to_owned(),
+            title: "② 订阅节点 → 跳板 VPS".to_owned(),
             status: StageStatus::Skipped,
             latency_ms: None,
-            detail: "未填写 VPS 地址或端口".to_owned(),
-            hint: Some("请先填写跳板地址和端口，或使用「一键部署 VPS」。".to_owned()),
+            detail: "随整条专线验证，未单独直连跳板。".to_owned(),
+            hint: None,
         };
     }
 
+    let title = "② 跳板 VPS · 两跳配置";
     let start = Instant::now();
     let host = config.vps.server.trim();
     let port = config.vps.port;
 
-    let stream_res = if config.use_three_hop {
-        connect_via_http_connect(mixed_port, host, port).await
-    } else {
-        timeout(PROBE_TIMEOUT, TcpStream::connect(format_host_port(host, port)))
-            .await
-            .context("直连 VPS 超时")
-            .and_then(|res| res.context("直连 VPS 端口失败"))
-    };
+    let stream_res = timeout(PROBE_TIMEOUT, TcpStream::connect(format_host_port(host, port)))
+        .await
+        .context("直连 VPS 超时")
+        .and_then(|res| res.context("直连 VPS 端口失败"));
 
     let mut stream = match stream_res {
         Ok(s) => s,
         Err(err) => {
-            let hint = if config.use_three_hop {
-                "请检查机场节点是否可用、跳板代理服务是否运行，以及 VPS 防火墙是否放行端口。"
-            } else {
-                "请检查跳板代理服务、VPS 防火墙和安全组。无法直连时，可尝试经机场中转。"
-            };
+            let hint = "请检查跳板代理服务、VPS 防火墙和安全组。无法直连时，可尝试经机场中转。";
             return HopDiagnosticStage {
                 id: "vps_jump".to_owned(),
                 title: title.to_owned(),
@@ -287,13 +234,8 @@ async fn probe_vps_jump(config: &FixedIpConfig, mixed_port: u16) -> HopDiagnosti
         status: StageStatus::Ok,
         latency_ms: Some(elapsed_ms(start)),
         detail: format!(
-            "{host}:{port}（{} · {}）端口可达",
-            config.vps.proxy_type.as_str().to_uppercase(),
-            if config.use_three_hop {
-                "通过本地代理检测"
-            } else {
-                "直连模式"
-            }
+            "{host}:{port}（{} · 直连模式）端口可达",
+            config.vps.proxy_type.as_str().to_uppercase()
         ),
         hint: None,
     }
@@ -335,10 +277,10 @@ fn classify_purity(
     PurityGrade::Unknown
 }
 
-async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<ExitIpIntelligence> {
-    let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{mixed_port}"))?;
+async fn query_exit_intelligence(proxy: reqwest::Proxy, expected_ip: &str) -> Result<ExitIpIntelligence> {
     let client = reqwest::Client::builder()
         .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))
         .user_agent(concat!("AnchorIP/", env!("CARGO_PKG_VERSION")))
         .build()?;
@@ -488,7 +430,28 @@ async fn query_exit_intelligence(mixed_port: u16, expected_ip: &str) -> Result<E
     })
 }
 
-pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) -> FixedIpChainReport {
+pub async fn diagnose_fixed_ip_chain(
+    config: &FixedIpConfig,
+    mixed_port: u16,
+    probe: Option<reqwest::Proxy>,
+) -> FixedIpChainReport {
+    let proxy = probe.or_else(|| {
+        let port = config.local_port.filter(|port| *port != 0 && *port != mixed_port)?;
+        reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).ok()
+    });
+    let Some(proxy) = proxy.filter(|_| config.is_ready()) else {
+        return FixedIpChainReport {
+            stages: Vec::new(),
+            exit_intel: None,
+            overall_ok: false,
+            summary: if config.is_ready() {
+                "所选专线检测入口不可用，未发起出口检测。".to_owned()
+            } else {
+                "请先补全跳板和住宅代理，并启用所选专线。未发起出口检测。".to_owned()
+            },
+        };
+    };
+
     let stage1 = probe_local_proxy(mixed_port).await;
     if stage1.status == StageStatus::Failed {
         return FixedIpChainReport {
@@ -499,17 +462,14 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
         };
     }
 
-    let stage2 = probe_vps_jump(config, mixed_port).await;
-    let expected_ip = if config.is_ready() {
-        config.residential.server.trim()
+    let stage2 = probe_vps_jump(config).await;
+    let expected_ip = config.residential.server.trim();
+    let exit_scope = if config.use_three_hop {
+        "三跳专线"
     } else {
-        ""
+        "两跳专线"
     };
-
-    let exit_port = config.local_port.filter(|_| config.is_ready()).unwrap_or(mixed_port);
-    let uses_default = exit_port == mixed_port;
-    let exit_scope = if uses_default { "默认分流" } else { "固定专线" };
-    let (stage3, exit_intel) = match query_exit_intelligence(exit_port, expected_ip).await {
+    let (stage3, exit_intel) = match query_exit_intelligence(proxy, expected_ip).await {
         Ok(intel) => {
             let (status, hint) = match intel.purity_grade {
                 PurityGrade::ResidentialClean => (StageStatus::Ok, None),
@@ -519,11 +479,7 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
                 ),
                 PurityGrade::Mismatch => (
                     StageStatus::Warning,
-                    Some(if uses_default {
-                        "默认分流出口与配置的住宅 IP 不同。检测网站可能未走专线，请核对分流规则。".to_owned()
-                    } else {
-                        "固定专线出口与配置的住宅 IP 不同，请核对住宅代理并保存应用。".to_owned()
-                    }),
+                    Some("固定专线出口与配置的住宅 IP 不同，请核对服务商提供的实际出口。".to_owned()),
                 ),
                 PurityGrade::Unknown => (StageStatus::Ok, None),
             };
@@ -547,8 +503,8 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
             )
         }
         Err(err) => {
-            let hint = if uses_default {
-                "请检查默认分流规则和检测网站的可用性。本次未单独检测固定专线。"
+            let hint = if config.use_three_hop {
+                "无法确定故障所在的一跳。请依次核对订阅节点、跳板、住宅代理及检测网站。"
             } else if stage2.status == StageStatus::Ok {
                 "请核对住宅代理的白名单、余额和凭据，并检查检测网站是否可访问。"
             } else {
@@ -568,20 +524,13 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
         }
     };
 
-    let overall_ok =
-        stage1.status == StageStatus::Ok && stage2.status == StageStatus::Ok && stage3.status == StageStatus::Ok;
+    let overall_ok = stage2.status != StageStatus::Failed && stage3.status == StageStatus::Ok;
     let summary = if overall_ok {
-        if uses_default {
-            "已测得默认分流出口，未单独验证固定专线。".to_owned()
-        } else {
-            "跳板 VPS 可达，已通过固定专线端口测得出口 IP。".to_owned()
-        }
+        format!("已通过{exit_scope}测得出口 IP。")
     } else if stage2.status == StageStatus::Failed {
         "跳板 VPS 检测失败，请按下方提示排查。".to_owned()
     } else if stage3.status == StageStatus::Failed {
         format!("未能测得{exit_scope}出口，请查看下方提示。")
-    } else if stage2.status == StageStatus::Skipped {
-        "尚未配置跳板 VPS，仅检测了默认分流出口。".to_owned()
     } else {
         format!("{exit_scope}出口有待核对，请查看下方提示。")
     };
@@ -597,6 +546,29 @@ pub async fn diagnose_fixed_ip_chain(config: &FixedIpConfig, mixed_port: u16) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn three_hop_diagnostics_do_not_probe_the_vps_or_use_the_default_route() {
+        let mut config = FixedIpConfig {
+            enabled: true,
+            use_three_hop: true,
+            ..Default::default()
+        };
+        config.vps.server = "127.0.0.1".to_owned();
+        config.vps.port = 1;
+        config.residential = config.vps.clone();
+        assert!(config.is_ready());
+        assert_eq!(probe_vps_jump(&config).await.status, StageStatus::Skipped);
+        for port in [None, Some(17897)] {
+            config.local_port = port;
+            let report = diagnose_fixed_ip_chain(&config, 17897, None).await;
+            assert!(!report.overall_ok && report.stages.is_empty() && report.exit_intel.is_none());
+        }
+        config.local_port = Some(17901);
+        config.enabled = false;
+        let paused = diagnose_fixed_ip_chain(&config, 17897, None).await;
+        assert!(!paused.overall_ok && paused.stages.is_empty() && paused.exit_intel.is_none());
+    }
 
     #[test]
     fn exit_address_rejects_invalid_responses_and_compares_ip_literals() {

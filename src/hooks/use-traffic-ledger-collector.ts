@@ -6,6 +6,7 @@ import {
   type BucketBytes,
   type TrafficLedgerDelta,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { revalidateQueries } from '@/services/query-client'
 import { classifyConnectionChains } from '@/utils/traffic-classifier'
@@ -137,6 +138,8 @@ export const useTrafficLedgerCollector = () => {
     const activeIds = new Set<string>()
 
     for (const conn of connections) {
+      // A dialer-proxy socket carries bytes already counted on the application connection.
+      if (conn.metadata?.type === 'Inner') continue
       activeIds.add(conn.id)
       const prev = seen.get(conn.id)
       const up = conn.upload ?? 0
@@ -198,21 +201,44 @@ export const useTrafficLedgerCollector = () => {
   }, [response.data])
 
   useEffect(() => {
+    let sending = false
+    let retry:
+      | { payload: TrafficLedgerDelta; seen: Map<string, TrackedConn> }
+      | undefined
     const flush = () => {
-      if (seenRef.current) {
-        savePersistedWatermarks(seenRef.current)
+      if (sending || !seenRef.current) return
+      if (!retry && !hasNonZeroDelta(pendingRef.current)) return
+      const batch = retry ?? {
+        payload: pendingRef.current,
+        seen: new Map(seenRef.current),
       }
-      const payload = pendingRef.current
-      if (!hasNonZeroDelta(payload)) return
-      pendingRef.current = emptyDelta()
-      void recordTrafficLedgerDelta(payload)
-        .then((snap) => {
-          void revalidateQueries([['getTrafficLedger']])
-          const used =
-            snap.monthly.residential.upload + snap.monthly.residential.download
-          checkBudgetAlert(snap.month, used, snap.monthlyResidentialLimitMb)
+      if (!retry) pendingRef.current = emptyDelta()
+      sending = true
+      void mutate(() => recordTrafficLedgerDelta(batch.payload), {
+        id: 'traffic-ledger',
+        errorNotice: false,
+      })
+        .then(
+          ({ value: snap }) => {
+            retry = undefined
+            savePersistedWatermarks(batch.seen)
+            void revalidateQueries([['getTrafficLedger']])
+            const used =
+              snap.monthly.residential.upload +
+              snap.monthly.residential.download
+            checkBudgetAlert(snap.month, used, snap.monthlyResidentialLimitMb)
+          },
+          () => {
+            if (!retry)
+              showNotice.warning(
+                '流量账本未能保存，将自动重试。请检查磁盘空间与文件权限。',
+              )
+            retry = batch
+          },
+        )
+        .finally(() => {
+          sending = false
         })
-        .catch(() => {})
     }
 
     const timer = setInterval(flush, FLUSH_INTERVAL_MS)

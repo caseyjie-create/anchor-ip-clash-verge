@@ -267,11 +267,8 @@ impl NetworkManager {
                 Some(format!("http://127.0.0.1:{port}"))
             }
             ProxyType::System => {
-                if let Some(p) = Self::system_proxy() {
-                    Some(format!("http://{}:{}", p.host, p.port))
-                } else {
-                    None
-                }
+                let p = Self::system_proxy().ok_or_else(|| anyhow::anyhow!("System proxy is not available"))?;
+                Some(format!("http://{}:{}", p.host, p.port))
             }
         };
 

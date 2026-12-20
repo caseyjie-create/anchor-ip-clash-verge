@@ -12,8 +12,10 @@ import {
   useRef,
   useState,
 } from 'react'
+import useSWR from 'swr'
 
 import {
+  BaseDialog,
   BaseEmpty,
   BaseLoading,
   StickyVirtualList,
@@ -23,6 +25,7 @@ import { useProfiles } from '@/hooks/use-profiles'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useVerge } from '@/hooks/use-verge'
 import { useProxiesData, useSystemData } from '@/providers/app-data-context'
+import { getFixedIpConfig } from '@/services/cmds'
 import delayManager from '@/services/delay'
 import {
   isInteractableMember,
@@ -44,6 +47,7 @@ import {
 } from './proxy-group-navigator'
 import { ProxyRegionFilter } from './proxy-region-filter'
 import { ProxyRender } from './proxy-render'
+import { dailyGroup, switchImpact } from './proxy-scope'
 import type { HeadState } from './use-head-state'
 import {
   PROXY_GROUP_HEADER_SENSORS,
@@ -86,6 +90,7 @@ function useStableCallback<T extends (...args: any[]) => any>(fn: T): T {
 
 interface Props {
   mode: string
+  advanced: boolean
   isChainMode?: boolean
   chainConfigItems?: ProxyChainItem[] | null
   onExitChainMode: () => void
@@ -106,6 +111,7 @@ function useProxyRenderState(
   mode: string,
   isChainMode: boolean,
   activeSelectedGroup: string | null,
+  advanced = false,
 ) {
   const { verge } = useVerge()
   const { proxyView } = useProxiesData()
@@ -115,13 +121,13 @@ function useProxyRenderState(
     chainOccurrences,
     onProxies,
     onHeadState: setListHeadState,
-  } = useRenderList(mode, isChainMode, activeSelectedGroup)
+  } = useRenderList(mode, isChainMode, activeSelectedGroup, advanced)
   const scrollPositionKey = useMemo(
     () =>
       isChainMode
         ? `${mode}:chain:${activeSelectedGroup ?? 'all'}`
-        : `${mode}:normal`,
-    [activeSelectedGroup, isChainMode, mode],
+        : `${mode}:${advanced ? 'advanced' : 'normal'}`,
+    [activeSelectedGroup, advanced, isChainMode, mode],
   )
 
   const onHeadState = useCallback(
@@ -138,9 +144,11 @@ function useProxyRenderState(
     useLockFn(async (groupName: string) => {
       debugLog(`[ProxyGroups] 开始测试所有延迟，组: ${groupName}`)
 
-      const group =
+      const rawGroup =
         proxyView?.groups.find(({ name }) => name === groupName) ??
         (proxyView?.global?.name === groupName ? proxyView.global : undefined)
+      const group =
+        rawGroup && !advanced && !isChainMode ? dailyGroup(rawGroup) : rawGroup
       const occurrences =
         proxyView && group
           ? group.members.map((member, memberIndex) => ({
@@ -403,8 +411,10 @@ function ChainProxyGroups(props: {
   )
 }
 
-function NormalProxyGroups(props: { mode: string }) {
-  const { mode } = props
+function NormalProxyGroups({
+  mode,
+  advanced,
+}: Pick<Props, 'mode' | 'advanced'>) {
   const stickyListRef = useRef<StickyVirtualListHandle>(null)
   const {
     verge,
@@ -416,7 +426,7 @@ function NormalProxyGroups(props: { mode: string }) {
     handleCheckAll,
     getScrollPosition,
     saveScrollPosition,
-  } = useProxyRenderState(mode, false, null)
+  } = useProxyRenderState(mode, false, null, advanced)
   const emptyList = useEmptyRenderList()
   const { onDragEnd: onHeaderDragEnd } = useProxyGroupHeaderLayout()
   const { proxyView } = useProxiesData()
@@ -510,11 +520,21 @@ function NormalProxyGroups(props: { mode: string }) {
     [onProxies],
   )
   const { select } = useProxySelection({ onError: onSelectionError })
+  const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
+  const [pending, setPending] = useState<{ group: string; target: string }>()
+  const pendingGroup =
+    pending && proxyView?.groups.find((group) => group.name === pending.group)
+  const impact =
+    pendingGroup && proxyView && switchImpact(proxyView, pendingGroup, config)
 
   const handleChangeProxy = useCallback(
     (group: ProxyGroupView, member: ResolvedProxyMember) => {
       if (!['Selector', 'URLTest', 'Fallback'].includes(group.type)) return
       if (!isInteractableMember(member)) return
+      if (proxyView && switchImpact(proxyView, group, config)) {
+        setPending({ group: group.name, target: member.ref.name })
+        return
+      }
 
       if (group.name === globalGroupName) {
         pendingRevealRef.current =
@@ -526,7 +546,7 @@ function NormalProxyGroups(props: { mode: string }) {
       }
       select(group.name, member.ref.name, group.fixed!)
     },
-    [globalGroupName, select, setHeadState],
+    [globalGroupName, proxyView, config, select, setHeadState],
   )
 
   const handleLocation = useStableCallback((groupName: string) => {
@@ -676,8 +696,55 @@ function NormalProxyGroups(props: { mode: string }) {
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      {pending && pendingGroup && (
+        <BaseDialog
+          open
+          title="此次切换会影响专线"
+          okBtn={
+            pending.target === pendingGroup.fixed ? '恢复自动选择' : '确认切换'
+          }
+          cancelBtn="保持原样"
+          contentSx={{ width: { xs: 320, sm: 440 }, overflowWrap: 'anywhere' }}
+          onCancel={() => setPending(undefined)}
+          onClose={() => setPending(undefined)}
+          onOk={() => {
+            if (
+              pendingGroup.members.some(
+                (m) => m.name === pending.target && m.kind !== 'unresolved',
+              )
+            )
+              select(pending.group, pending.target, pendingGroup.fixed)
+            setPending(undefined)
+          }}
+        >
+          {pending.target === pendingGroup.fixed
+            ? '「' + pending.group + '」将恢复自动选择。'
+            : '「' + pending.group + '」将切换到「' + pending.target + '」。'}
+          {pending.target === 'REJECT'
+            ? '匹配的应用与网站将无法连接。'
+            : pendingGroup.type !== 'Selector' &&
+                pending.target !== pendingGroup.fixed
+              ? '手动指定会暂停自动选择。再次点击该节点可恢复。'
+              : '请核对专线的新连接和出口。'}
+          {impact?.map((line) => (
+            <p key={line.id}>
+              <strong>{line.name}</strong>{' '}
+              {line.processNames.join('、') || '未绑定应用'}
+              {line.presetIds.length + line.customDomains.length > 0 &&
+                '，以及匹配的站点'}
+            </p>
+          ))}
+        </BaseDialog>
+      )}
       <ProxyRegionFilter {...regionFilter} />
-      <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+      <div
+        style={{
+          position: 'relative',
+          flex: 1,
+          minHeight: 0,
+          paddingRight: mode === 'rule' && proxyGroupNames.length > 1 ? 36 : 0,
+        }}
+      >
         <DragDropProvider
           sensors={PROXY_GROUP_HEADER_SENSORS}
           onDragEnd={onHeaderDragEnd}
@@ -694,7 +761,7 @@ function NormalProxyGroups(props: { mode: string }) {
           />
         </DragDropProvider>
 
-        {mode === 'rule' && (
+        {mode === 'rule' && proxyGroupNames.length > 1 && (
           <ProxyGroupNavigator
             proxyGroupNames={proxyGroupNames}
             onGroupLocation={handleGroupLocationByName}
@@ -738,7 +805,11 @@ export const ProxyGroups = (props: Props) => {
           onExitChainMode={onExitChainMode}
         />
       ) : (
-        <NormalProxyGroups mode={mode} />
+        <NormalProxyGroups
+          key={props.advanced ? 'advanced' : 'daily'}
+          mode={mode}
+          advanced={props.advanced}
+        />
       )
   }
 }

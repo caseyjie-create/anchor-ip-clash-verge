@@ -1,3 +1,14 @@
+import type { FixedIpConfig, FixedIpRouteProfile } from '@/services/cmds'
+
+import {
+  configuredLines,
+  connectionOutbound,
+  connectionPort,
+  indexLines,
+  isResidentialProxy,
+} from './connection-route'
+import { processKey } from './process-bindings'
+
 export type TrafficLane = 'residential' | 'airport' | 'direct' | 'reject'
 
 export interface ClassifiedConnection {
@@ -11,29 +22,22 @@ export const classifyConnectionChains = (
   const list = chains ?? []
 
   // Check REJECT first so Fail-Closed blocks under `固定住宅IP` count as protected rejections.
-  for (const item of list) {
-    const upper = item.toUpperCase()
-    if (upper === 'REJECT' || upper === 'REJECT-DROP') {
-      return { lane: 'reject', groupLabel: 'REJECT' }
-    }
+  const leaf = connectionOutbound(list)?.trim()
+  if (leaf && /^REJECT(-DROP)?$/i.test(leaf)) {
+    return { lane: 'reject', groupLabel: 'REJECT' }
   }
 
   // Only treat a connection as residential when it actually traversed a residential ISP proxy leaf.
   // Otherwise a fallback selection inside `固定住宅IP` (e.g. `['DIRECT', '固定住宅IP']` or
   // `['HK-01', '固定住宅IP']`) would be misclassified as protected residential traffic.
-  const hasResidentialLeaf = list.some(
-    (item) => item === 'Residential_ISP' || item.startsWith('AnchorIP_ISP_'),
-  )
+  if (!leaf || leaf.toUpperCase() === 'DIRECT') {
+    return { lane: 'direct', groupLabel: 'DIRECT' }
+  }
   const namedGroup = list.find(
     (item) => item === '固定住宅IP' || item.startsWith('固定IP·'),
   )
-  if (hasResidentialLeaf) {
+  if (isResidentialProxy(leaf)) {
     return { lane: 'residential', groupLabel: namedGroup ?? '固定住宅IP' }
-  }
-
-  const leaf = list[0]?.trim()
-  if (!leaf || leaf.toUpperCase() === 'DIRECT') {
-    return { lane: 'direct', groupLabel: 'DIRECT' }
   }
 
   const airportGroup =
@@ -127,6 +131,87 @@ export const matchSensitiveFamily = (
   return null
 }
 
+export function isAuthorizedBackup(
+  chains: readonly string[],
+  bound: FixedIpRouteProfile,
+  byLeaf: ReadonlyMap<string, FixedIpRouteProfile>,
+) {
+  if (!bound.backupProfileId) return false
+  const outbound = connectionOutbound(chains)
+  if (byLeaf.get(outbound)?.id !== bound.backupProfileId) return false
+  const groups = chains.filter(
+    (name) => name === '固定住宅IP' || name.startsWith('固定IP·'),
+  )
+  if (groups.length !== 1 || chains.filter(isResidentialProxy).length !== 1)
+    return false
+  if (bound.id === 'main')
+    return byLeaf.has('Residential_ISP') && groups[0] === '固定住宅IP'
+
+  // Match the renderer's name allocation order, including duplicate display names.
+  const used = new Set<string>()
+  for (const line of byLeaf.values()) {
+    if (line.id === 'main') continue
+    const slug = line.id.replace(/[^a-zA-Z0-9_-]/g, '') || 'extra'
+    const base = '固定IP·' + (line.name.trim() || slug)
+    let name = base
+    for (let n = 2; used.has(name); n++) name = base + ' #' + n
+    if (line.id === bound.id) return groups[0] === name
+    used.add(name)
+  }
+  return false
+}
+
+export function protectedRoutes(
+  config: FixedIpConfig | undefined,
+  presets: Map<string, string[]>,
+) {
+  const lines = indexLines(config?.enabled ? configuredLines(config) : [])
+  const normalize = (domain: string) =>
+    domain
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .split(/[/?#]/)[0]
+      .replace(/^\*\./, '')
+      .replace(/\.$/, '')
+  const excluded = createDomainIndex([
+    {
+      label: 'excluded',
+      suffixes: (config?.excludedDomains ?? []).map(normalize),
+    },
+  ])
+  // The renderer gives additional lines priority over the primary line.
+  const rules = [...lines]
+    .sort((a, b) => Number(a[1].id === 'main') - Number(b[1].id === 'main'))
+    .map(([leaf, line]) => ({
+      leaf,
+      line,
+      lines,
+      processes: new Set(line.processNames.map(processKey).filter(Boolean)),
+      index: createDomainIndex([
+        {
+          label: leaf,
+          suffixes: [
+            ...line.customDomains.map(normalize),
+            ...line.presetIds.flatMap((id) => presets.get(id) ?? []),
+          ],
+        },
+      ]),
+    }))
+  return (conn: IConnectionsItem) => {
+    const meta = conn.metadata
+    const host = meta.host ?? ''
+    const port = connectionPort(meta)
+    if (port) return rules.find((r) => String(r.line.localPort) === port)
+    if (matchSensitiveFamily(host, excluded)) return
+    const proc = processKey(meta.process || meta.processPath || '')
+    return (
+      rules.find((r) => r.processes.has(proc)) ??
+      rules.find((r) => matchSensitiveFamily(host, r.index))
+    )
+  }
+}
+
 export interface SensitiveAuditItem {
   id: string
   host: string
@@ -135,28 +220,68 @@ export interface SensitiveAuditItem {
   lane: TrafficLane
   chainSummary: string
   bytes: number
+  count: number
+  unexpected: boolean
+  backup?: string
 }
 
 export const auditSensitiveConnections = (
   connections: readonly IConnectionsItem[],
   index = fallbackFamilies,
+  expected?: ReturnType<typeof protectedRoutes>,
 ): SensitiveAuditItem[] => {
-  const results: SensitiveAuditItem[] = []
+  const merged = new Map<string, SensitiveAuditItem>()
   for (const conn of connections) {
-    const host = conn.metadata?.host?.trim() || ''
-    const family = matchSensitiveFamily(host, index)
-    if (!family) continue
+    if (conn.metadata?.type === 'Inner') continue
+    const match = expected?.(conn)
+    const host = (conn.metadata?.host || conn.metadata?.destinationIP || '')
+      .trim()
+      .toLowerCase()
+    const family = match
+      ? match.line.name.trim() || '附加专线'
+      : matchSensitiveFamily(host, index)
+    if (!family || (expected && !match)) continue
     const { lane } = classifyConnectionChains(conn.chains)
-    results.push({
-      id: conn.id,
+    const process = conn.metadata?.process || conn.metadata?.processPath || '-'
+    const key = JSON.stringify([
       host,
+      process,
+      conn.chains,
+      match?.line.id,
+      connectionPort(conn.metadata),
+    ])
+    const bytes = (conn.upload ?? 0) + (conn.download ?? 0)
+    const prior = merged.get(key)
+    if (prior) {
+      prior.bytes += bytes
+      prior.count++
+      continue
+    }
+    const outbound = connectionOutbound(conn.chains ?? [])
+    const backup =
+      match &&
+      !connectionPort(conn.metadata) &&
+      isAuthorizedBackup(conn.chains ?? [], match.line, match.lines)
+        ? match.lines.get(outbound)?.name.trim() || '备用专线'
+        : undefined
+    merged.set(key, {
+      id: conn.id,
+      host: host || '地址未知',
       family,
-      process: conn.metadata?.process || '-',
+      process,
       lane,
-      chainSummary: (conn.chains ?? []).join(' → ') || 'DIRECT',
-      bytes: (conn.upload ?? 0) + (conn.download ?? 0),
+      chainSummary:
+        [...(conn.chains ?? [])].reverse().join(' → ') || '未知出站',
+      bytes,
+      count: 1,
+      backup,
+      unexpected:
+        lane !== 'reject' &&
+        !backup &&
+        (match ? outbound !== match.leaf : lane !== 'residential'),
     })
   }
+  const results = [...merged.values()]
   // Surface leaked connections first, then fail-closed blocks, then protected ones.
   const rank: Record<TrafficLane, number> = {
     direct: 0,
@@ -164,6 +289,11 @@ export const auditSensitiveConnections = (
     reject: 2,
     residential: 3,
   }
-  results.sort((a, b) => rank[a.lane] - rank[b.lane] || b.bytes - a.bytes)
+  results.sort(
+    (a, b) =>
+      Number(b.unexpected) - Number(a.unexpected) ||
+      rank[a.lane] - rank[b.lane] ||
+      b.bytes - a.bytes,
+  )
   return results
 }

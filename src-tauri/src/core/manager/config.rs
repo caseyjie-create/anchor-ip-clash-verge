@@ -159,7 +159,8 @@ impl CoreManager {
         use crate::constants::files::RUNTIME_CONFIG;
 
         let runtime_path = dirs::app_home_dir()?.join(RUNTIME_CONFIG);
-        let clash_config = &Config::clash().await.latest_arc().0;
+        let mut clash_config = Config::clash().await.latest_arc().0.clone();
+        crate::config::fixed_ip::protect_runtime(&mut clash_config, true);
 
         Config::runtime().await.edit_draft(|d| {
             *d = IRuntime {
@@ -170,7 +171,7 @@ impl CoreManager {
             }
         });
 
-        let yaml = mihomo_yaml::serialize(clash_config)?;
+        let yaml = mihomo_yaml::serialize(&clash_config)?;
         help::save_yaml_str(&runtime_path, &yaml, Some("# Clash Verge Runtime")).await?;
         handle::Handle::notice(status, message);
         Ok(())

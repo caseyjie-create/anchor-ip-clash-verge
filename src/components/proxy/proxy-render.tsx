@@ -29,6 +29,8 @@ import { ProxyItemMini } from './proxy-item-mini'
 import type { HeadState } from './use-head-state'
 import type { IRenderItem } from './use-render-list'
 
+import './proxy-tools.scss'
+
 interface RenderProps {
   item: IRenderItem
   stickyed?: boolean
@@ -43,8 +45,16 @@ interface RenderProps {
   onGroupToggle?: (group: IRenderItem['group']) => void
 }
 
+const groupLabels: Record<string, string> = {
+  Selector: '手动选择',
+  URLTest: '延迟优选',
+  Fallback: '故障切换',
+  LoadBalance: '负载均衡',
+}
+
 const ProxyGroupHeader = (props: RenderProps) => {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const zh = i18n.language.startsWith('zh')
   const {
     item,
     stickyed = false,
@@ -118,8 +128,14 @@ const ProxyGroupHeader = (props: RenderProps) => {
                 textOverflow: 'ellipsis',
               }}
             >
-              <StyledTypeBox>{group.type}</StyledTypeBox>
-              <StyledSubtitle sx={{ color: 'text.secondary' }}>
+              <StyledTypeBox title={group.type}>
+                {zh ? (groupLabels[group.type] ?? group.type) : group.type}
+              </StyledTypeBox>
+              <StyledSubtitle
+                title={group.now}
+                sx={{ color: 'text.secondary' }}
+              >
+                {zh && group.now && group.type !== 'LoadBalance' && '当前 · '}
                 {group.now}
               </StyledSubtitle>
             </Box>
@@ -201,7 +217,9 @@ const ProxyGroupHeader = (props: RenderProps) => {
           background: itembackgroundcolor,
           height: '100%',
           borderRadius: '8px',
+          border: '1px solid var(--divider-color)',
         }}
+        aria-expanded={!!headState?.open}
         onClick={() => {
           if (headState?.open) {
             onGroupToggle?.(group)
@@ -209,7 +227,7 @@ const ProxyGroupHeader = (props: RenderProps) => {
           onHeadState?.(group.name, { open: !headState?.open })
         }}
       >
-        <Box sx={{ width: '100%' }}>
+        <Box sx={{ width: '100%', containerType: 'inline-size' }}>
           <Box sx={{ display: 'flex', alignItems: 'center', width: '100%' }}>
             {toolsOnLeft ? toolsBlock : nameBlock}
             {toolsOnLeft ? nameBlock : toolsBlock}
@@ -266,6 +284,7 @@ export const ProxyRender = memo(function ProxyRender(props: RenderProps) {
   if (type === 1) {
     return (
       <ProxyHead
+        current={group.now}
         sx={{ pl: 2, pr: 3, mt: 0.5, mb: 1 }}
         url={group.testUrl!}
         groupName={group.name}

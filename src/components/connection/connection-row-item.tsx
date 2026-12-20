@@ -5,6 +5,7 @@ import { memo, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { closeConnection } from 'tauri-plugin-mihomo-api'
 
+import { ConnectionChain } from './connection-chain'
 import { RelativeTime } from './connection-relative-time'
 import {
   createConnectionRowView,
@@ -25,7 +26,7 @@ const tagStyle = {
   padding: '0 4px',
   border: '1px solid rgba(128,128,128,0.35)',
   borderRadius: 4,
-  fontSize: 10,
+  fontSize: 11,
   lineHeight: 1.375,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
@@ -34,7 +35,7 @@ const tagStyle = {
 
 const itemStyle = {
   boxSizing: 'border-box',
-  minHeight: 56,
+  minHeight: 76,
   display: 'flex',
   alignItems: 'center',
   gap: 8,
@@ -87,7 +88,10 @@ const ConnectionRowItem = memo(
     return (
       <div style={itemStyle}>
         <div style={contentStyle} onClick={handleShowDetail}>
-          <div style={primaryStyle}>{row.host}</div>
+          <div style={primaryStyle} title={row.host}>
+            {row.host}
+          </div>
+          <ConnectionChain chain={row.chains} inline />
           <div style={tagsStyle}>
             <span style={tagStyle}>{row.network}</span>
             <span style={tagStyle}>{row.type}</span>
@@ -100,11 +104,6 @@ const ConnectionRowItem = memo(
                 }}
               >
                 {row.process}
-              </span>
-            )}
-            {row.chains && (
-              <span style={tagStyle} title={row.chains}>
-                {row.chains}
               </span>
             )}
             <span style={tagStyle}>

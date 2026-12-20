@@ -1,10 +1,103 @@
+import { useEffect, useState } from 'react'
 import useSWR from 'swr'
 import useSWRMutation from 'swr/mutation'
 
-import { verifyFixedIpExit, type FixedIpConfig } from '@/services/cmds'
+import { useConnectionData } from '@/hooks/use-connection-data'
+import { useProxiesData } from '@/providers/app-data-context'
+import {
+  getExitRoutes,
+  verifyFixedIpExit,
+  type ExitRoutes,
+  type FixedIpConfig,
+  type FixedIpRouteProfile,
+} from '@/services/cmds'
 import type { ProxyViewV1 } from '@/types/proxy-view'
-import { endpointAddress } from '@/utils/connection-route'
-import { autoGroupName, regionLabel } from '@/utils/proxy-region'
+import {
+  configuredLines,
+  endpointAddress,
+  indexLines,
+} from '@/utils/connection-route'
+import {
+  autoGroupName,
+  poolGroupName,
+  poolLabel,
+  regionLabel,
+} from '@/utils/proxy-region'
+
+import { lineEvidence, linePolicy } from './line-evidence'
+
+export function useLineVerdict(
+  line: FixedIpRouteProfile,
+  outbound: string | undefined,
+  view: ProxyViewV1 | undefined,
+  ruleMode: boolean,
+) {
+  const {
+    response: { data },
+  } = useConnectionData({ enabled: line.enabled })
+  const policy = linePolicy(view, outbound, ruleMode)
+  const { state, now } = policy
+  const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
+  const byLeaf = indexLines(configuredLines(config))
+  const evidence = lineEvidence(line, outbound, data.activeConnections, byLeaf)
+  const selected =
+    now &&
+    (state === 'backup'
+      ? (byLeaf.get(now)?.name ?? '备用专线')
+      : memberName(view, now))
+  const policyText = {
+    primary: '本线住宅代理',
+    backup: '已切至备用专线',
+    ordinary: '已切至普通代理',
+    direct: '正在直连',
+    blocked: '策略组拒绝连接',
+    inactive: '未使用规则分流',
+    pending: '等候内核确认',
+  }[state]
+  const issue = state === 'blocked' || state === 'direct'
+  const fallback = state === 'backup' || state === 'ordinary'
+  const warning = issue
+    ? '策略组当前选择 ' +
+      now +
+      '。新连接不会使用本线住宅代理，已有连接可能保持原路径。'
+    : state === 'inactive'
+      ? '当前不是规则模式，专线绑定规则不会生效。'
+      : fallback
+        ? '当前出站为 ' +
+          selected +
+          '。本线的住宅检测结果不代表回退后的应用出口。'
+        : state === 'pending'
+          ? '尚未取得专线策略组的当前出站，暂时无法确认规则路径。'
+          : evidence.misses
+            ? '有绑定应用的活动连接未命中本线，请检查排除规则或重新联网。'
+            : ''
+  return {
+    policy,
+    policyText,
+    evidence,
+    issue,
+    fallback,
+    warning,
+    outbound,
+    bound: line.processNames.some(
+      (name) => name.trim() && !name.trim().startsWith('#'),
+    ),
+  }
+}
+
+export function memberName(view: ProxyViewV1 | undefined, name: string) {
+  const seen = new Set<string>()
+  while (view && name && !seen.has(name)) {
+    seen.add(name)
+    const group =
+      view.global?.name === name
+        ? view.global
+        : view.groups.find((g) => g.name === name)
+    if (!group?.now || group.type === 'LoadBalance') break
+    name = group.now
+  }
+  return name
+}
 
 type Route = Pick<
   FixedIpConfig,
@@ -13,17 +106,20 @@ type Route = Pick<
   | 'useThreeHop'
   | 'firstHopTarget'
   | 'firstHopRegion'
+  | 'firstHopPool'
   | 'localPort'
->
+> & { id?: string }
 export const configuredPath = (route: Route) => [
   ['本机入口', route.localPort ? String(route.localPort) : '规则分流'],
   ...(route.useThreeHop
     ? [
         [
           '订阅节点',
-          route.firstHopRegion
-            ? regionLabel(route.firstHopRegion) + '自动优选'
-            : route.firstHopTarget || '自动选择',
+          route.firstHopPool?.length
+            ? poolLabel(route.firstHopPool) + '自动优选'
+            : route.firstHopRegion
+              ? regionLabel(route.firstHopRegion) + '自动优选'
+              : route.firstHopTarget || '自动选择',
         ],
       ]
     : []),
@@ -31,9 +127,16 @@ export const configuredPath = (route: Route) => [
   ['住宅代理', endpointAddress(route.residential)],
 ]
 
-export function autoEntry(view: ProxyViewV1 | undefined, code: string) {
-  const label = regionLabel(code) + '优选 · '
-  const group = view?.groups.find(({ name }) => name === autoGroupName(code))
+export function autoEntry(
+  view: ProxyViewV1 | undefined,
+  code?: string,
+  pool?: FixedIpConfig['firstHopPool'],
+  id = 'main',
+) {
+  const label =
+    (pool?.length ? poolLabel(pool) : regionLabel(code ?? '')) + '优选 · '
+  const target = pool?.length ? poolGroupName(id) : autoGroupName(code ?? '')
+  const group = view?.groups.find(({ name }) => name === target)
   if (!group) return { status: label + '等待内核更新' }
   const node = group.now
   if (!node || /^(REJECT|REJECT-DROP|DIRECT|COMPATIBLE|PASS)$/i.test(node))
@@ -46,10 +149,83 @@ export function autoEntry(view: ProxyViewV1 | undefined, code: string) {
   if (delay <= 0 || delay >= 10000) return { status: label + '入口测速失败' }
   return { node, status: label + node + ' · ' + delay + ' ms', available: true }
 }
-type Line = { port?: number; profileId?: string }
-export const sampleExit = async (port?: number) => {
+export type Line = { port?: number; profileId?: string; outbound?: string }
+
+export function useExitRoutes(poll = false) {
+  return useSWR('getExitRoutes', getExitRoutes, {
+    dedupingInterval: 3000,
+    refreshInterval: poll ? 15000 : 0,
+    refreshWhenHidden: true,
+  })
+}
+
+const blockedMember = (name: string) =>
+  /^(DIRECT|REJECT(-DROP)?|PASS|COMPATIBLE)$/i.test(name)
+
+export function blockedRoute(
+  routes?: ExitRoutes,
+  outbound?: string,
+  view?: ProxyViewV1,
+) {
+  const jump = outbound && routes?.dialers[outbound]
+  const entry = jump && routes?.dialers[jump]
+  return !!entry && blockedMember(memberName(view, entry))
+}
+
+export function useBlockedLines(lines: FixedIpRouteProfile[]) {
+  const { data: routes } = useExitRoutes()
+  const { proxyView } = useProxiesData()
+  const blocked = new Set<string>()
+  for (const [leaf, line] of indexLines(lines)) {
+    if (line.useThreeHop && blockedRoute(routes, leaf, proxyView))
+      blocked.add(line.id)
+  }
+  return blocked
+}
+
+export function resolveEntry(
+  line: Route,
+  outbound: string | undefined,
+  routes: ExitRoutes | undefined,
+  view: ProxyViewV1 | undefined,
+) {
+  if (!line.useThreeHop) return undefined
+  const jump = outbound && routes?.dialers[outbound]
+  const actual = jump && routes?.dialers[jump]
+  const target =
+    actual ||
+    (line.firstHopPool?.length
+      ? poolGroupName(line.id ?? 'main')
+      : line.firstHopRegion
+        ? autoGroupName(line.firstHopRegion)
+        : line.firstHopTarget)
+  const node = memberName(view, target)
+  const group = view?.groups.find((g) => g.name === node)
+  if (jump && !actual) return '未接入订阅'
+  if (!target) return '请选择订阅入口'
+  if (blockedMember(node)) return '已阻止直连'
+  if (group?.type === 'LoadBalance') return node + ' · 负载均衡'
+  if (group && !group.now) return node + ' · 等待选择'
+  if (
+    !actual &&
+    node === target &&
+    !Object.values(view?.records ?? {}).some((n) => n.name === target)
+  )
+    return target + ' · 配置策略'
+  return node
+}
+
+export const sampleExit = async (
+  port?: number,
+  outbound?: string,
+  runtime?: string,
+  family?: 4 | 6,
+) => {
   try {
-    return { ...(await verifyFixedIpExit(port)), checkedAt: Date.now() }
+    return {
+      ...(await verifyFixedIpExit(port, outbound, runtime, family)),
+      checkedAt: Date.now(),
+    }
   } catch (error) {
     return { error: error || '检测失败', checkedAt: Date.now() }
   }
@@ -57,22 +233,134 @@ export const sampleExit = async (port?: number) => {
 // Scope in-flight requests and cached IPs to the saved config without serializing credentials.
 const revisions = new WeakMap<FixedIpConfig, number>()
 let revision = 0
-export function useSampleKey({ port, profileId }: Line) {
-  const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
-  if (!config?.enabled) return null
+export function exitSampleKey(
+  config: FixedIpConfig | undefined,
+  { port, profileId, outbound }: Line,
+  runtime?: string,
+  entry?: string,
+) {
+  if ((!outbound || port) && !config?.enabled) return null
+  if (!port && (!outbound || !runtime)) return null
+  if (!config) return null
   if (!revisions.has(config)) revisions.set(config, ++revision)
-  return ['fixedIpExit', profileId, port, revisions.get(config)] as const
+  return [
+    'fixedIpExit',
+    profileId,
+    port,
+    revisions.get(config),
+    port ? undefined : outbound,
+    runtime,
+    entry,
+  ] as const
 }
-export function useExitSample({ port, profileId }: Line) {
-  const key = useSampleKey({ port, profileId })
+
+export function sampleEntry(
+  outbound?: string,
+  routes?: ExitRoutes,
+  view?: ProxyViewV1,
+) {
+  const jump = outbound && routes?.dialers[outbound]
+  const target = jump && routes?.dialers[jump]
+  return target ? memberName(view, target) : undefined
+}
+
+export function useSampleExpired(time?: number) {
+  const [expired, setExpired] = useState<number | undefined>(() =>
+    time && Date.now() - time >= 300_000 ? time : undefined,
+  )
+  useEffect(() => {
+    if (!time) return
+    const delay = Math.max(0, time + 300_000 - Date.now())
+    const timer = window.setTimeout(() => setExpired(time), delay)
+    return () => window.clearTimeout(timer)
+  }, [time])
+  return !!time && expired === time
+}
+export function lineTarget(
+  config: FixedIpConfig | undefined,
+  profileId?: string,
+) {
+  if (!config?.enabled) return
+  return [...indexLines(configuredLines(config))].find(
+    ([, line]) => line.id === (profileId ?? 'main'),
+  )?.[0]
+}
+export function useExitTarget(line: Line) {
+  const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
+  const { data: routes } = useExitRoutes()
+  const outbound = line.outbound ?? lineTarget(config, line.profileId)
+  const supported =
+    !!line.port || !!(outbound && routes?.targets.includes(outbound))
+  const { proxyView } = useProxiesData()
+  const blocked = blockedRoute(routes, outbound, proxyView)
+  const key =
+    supported && !blocked
+      ? exitSampleKey(
+          config,
+          { ...line, outbound },
+          routes?.revision,
+          sampleEntry(outbound, routes, proxyView),
+        )
+      : null
+  return { key, outbound, routes, blocked }
+}
+export const probeFor = (
+  line: FixedIpRouteProfile | undefined,
+  outbound?: string,
+): Line =>
+  line
+    ? {
+        port: line.localPort,
+        profileId: line.id === 'main' ? undefined : line.id,
+      }
+    : { outbound }
+
+export function useLinePath(line: FixedIpRouteProfile) {
+  const { proxyView, isProxyViewError } = useProxiesData()
+  const result = useExitSample(probeFor(line))
+  const entry = resolveEntry(
+    line,
+    result.outbound,
+    result.routes,
+    isProxyViewError ? undefined : proxyView,
+  )
+  const steps = configuredPath(line).map((step, index) =>
+    index === 1 && entry ? ['当前入口', entry] : step,
+  )
+  const sample =
+    result.data?.expectedIp === line.residential.server.trim()
+      ? result.data
+      : undefined
+  const blocked =
+    result.blocked || entry === '已阻止直连' || entry === '未接入订阅'
+  return {
+    ...result,
+    steps,
+    entry,
+    blocked,
+    sample: blocked ? undefined : sample,
+    available: !blocked && result.available,
+  }
+}
+
+export function useExitSample(line: Line) {
+  const { key, outbound, routes, blocked } = useExitTarget(line)
   // Changing lines must never start an external IP lookup without a click or enabled monitor.
   const { data } = useSWR<Awaited<ReturnType<typeof sampleExit>>>(key, null)
-  const { trigger, isMutating } = useSWRMutation(key, () => sampleExit(port), {
-    populateCache: true,
-    revalidate: false,
-  })
+  const { trigger, isMutating } = useSWRMutation(
+    key,
+    () => sampleExit(line.port, outbound, routes?.revision),
+    {
+      populateCache: true,
+      revalidate: false,
+    },
+  )
   const failed = data && 'error' in data
   return {
+    outbound,
+    routes,
+    blocked,
+    available: !!key,
     data: failed ? undefined : data,
     error: failed ? data.error : undefined,
     mutate: trigger,

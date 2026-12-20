@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 use warp::Filter as _;
 
 const INSTANCE_TOKEN_HEADER: &str = "x-instance-token";
+const INSTANCE_TIMEOUT: &str = "The running AnchorIP instance did not respond in time. Try opening it from the system tray or restarting AnchorIP.";
 pub(crate) const INSTANCE_RECORD_FILE: &str = "singleton-instance.json";
 pub(crate) const INSTANCE_LOCK_FILE: &str = "singleton-instance.lock";
 
@@ -60,7 +61,7 @@ pub async fn check_singleton() -> Result<SingletonDisposition> {
             ),
             |_| async {
                 if std::time::Instant::now() >= deadline {
-                    return Err(RetryError::Stop(anyhow::anyhow!("another app instance is starting")));
+                    return Err(RetryError::Stop(anyhow::anyhow!(INSTANCE_TIMEOUT)));
                 }
                 // A restarting primary releases the lock after spawning us, with its server down.
                 if try_lock_instance(&lock)
@@ -74,7 +75,7 @@ pub async fn check_singleton() -> Result<SingletonDisposition> {
                 {
                     return Ok(true);
                 }
-                Err(RetryError::Retry(anyhow::anyhow!("another app instance is starting")))
+                Err(RetryError::Retry(anyhow::anyhow!(INSTANCE_TIMEOUT)))
             },
         )
         .await?;
@@ -131,7 +132,7 @@ async fn notify_existing_instance(record: &InstanceRecord) -> bool {
     };
     #[cfg(not(target_os = "macos"))]
     let request = if let Some(arg) = std::env::args().nth(1).as_deref() {
-        if arg.starts_with("clash:") {
+        if tauri::Url::parse(arg).is_ok_and(|url| clash_verge_subscription::decode_subscription_link(&url).is_some()) {
             client
                 .get(format!("http://127.0.0.1:{}/commands/scheme", record.port))
                 .query(&[("param", arg)])

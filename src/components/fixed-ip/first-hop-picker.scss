@@ -1,0 +1,251 @@
+.proxy-purpose, .hop-setup {
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 14px;
+  p { color: var(--subtle); line-height: 1.55; font-size: 13px; }
+}
+
+.proxy-purpose {
+  flex: 0 0 auto;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--divider-color);
+  p { margin: 6px 0 0; }
+  .purpose-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    > span {
+      margin-left: auto;
+      min-width: 0;
+      color: var(--subtle);
+      font-size: 13px;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+  }
+  .purpose-options {
+    display: flex;
+    width: min(72%,700px);
+    min-width: 0;
+    gap: 3px;
+    padding: 2px;
+    border: 1px solid var(--divider-color);
+    border-radius: 7px;
+    button {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      color: inherit;
+      font: inherit;
+      font-weight: 600;
+      padding: 6px 13px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      cursor: pointer;
+      small {
+        display: block;
+        font-size: 12px;
+        line-height: 1.5;
+        font-weight: 400;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+      }
+      &[aria-pressed=false] small { color: var(--subtle); }
+      &:hover { background: var(--sky); }
+      &[aria-pressed=true] { color: white; background: var(--primary-main); }
+    }
+  }
+}
+
+.hop-setup {
+  margin: 16px;
+  padding: 18px 22px;
+  border-radius: 8px;
+  border: 1px solid var(--divider-color);
+  h2 { font-size: 18px; margin: 0; }
+  > p { margin: 6px 0 12px; }
+  .hop-continue, .hop-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 20px;
+    font-size: 13px;
+    color: var(--subtle);
+  }
+  .hop-links {
+    border-top: 1px solid var(--divider-color);
+    padding-top: 12px;
+    a { text-decoration: none; color: var(--primary-main); }
+    a:hover { text-decoration: underline; }
+  }
+}
+
+.hop-picker {
+  --hop-ok: light-dark(#087166, #70d9c5);
+  --hop-warn: light-dark(#925315, #ffc27e);
+  flex: 1 1 365px;
+  width: 100%;
+  min-width: 0;
+  color: var(--ink);
+  line-height: 1.55;
+  font-size: 14px;
+
+  .hop-method,
+  .entry-picks,
+  .hop-result,
+  .hop-search {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .hop-method {
+    gap: 0 22px;
+    border-bottom: 1px solid var(--divider-color);
+  }
+  p {
+    margin: 9px 0;
+    color: var(--subtle);
+    font-size: 13px;
+  }
+  .hop-method button,
+  .entry-picks button,
+  .entry-pool button,
+  .hop-result button {
+    color: inherit;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    font: inherit;
+    &:focus-visible { outline: 2px solid var(--primary-main); outline-offset: 1px; }
+  }
+  .hop-method button {
+    padding: 6px 0 8px;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    color: var(--subtle);
+    font-weight: 600;
+    &:hover { color: var(--primary-main); }
+    &[aria-pressed=true] { color: var(--primary-main); border-color: currentColor; }
+  }
+  .entry-pool {
+    display: grid;
+    grid-template-columns: clamp(145px,30%,250px) minmax(0,1fr);
+    border: 1px solid var(--divider-color);
+    border-radius: 7px;
+    overflow: hidden;
+    [role=group] {
+      overflow-y: auto;
+      max-height: clamp(108px,22vh,240px);
+      overscroll-behavior: contain;
+      > div {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 34px;
+        padding: 0 10px;
+        &:hover, &:focus-within { background: color-mix(in srgb,var(--sky) 60%,transparent); }
+      }
+      [data-current=true] {
+        background: var(--sky);
+        color: var(--primary-main);
+        box-shadow: inset 3px 0 var(--primary-main);
+      }
+    }
+    input[type=checkbox] {
+      margin: 0;
+      width: 15px;
+      height: 15px;
+      accent-color: var(--primary-main);
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+    small {
+      margin-left: auto;
+      font-variant-numeric: tabular-nums;
+      color: var(--subtle);
+      font-size: 12px;
+      &[data-warn=true] {color: var(--hop-warn);}
+    }
+    p { padding: 0 10px; }
+  }
+  .entry-area {
+    border-right: 1px solid var(--divider-color);
+    input[type=search] {
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 13px;
+      padding: 0 10px;
+      width: 100%;
+      height: 38px;
+      border: 0;
+      border-bottom: 1px solid var(--divider-color);
+      &:focus-visible {outline: 2px solid var(--primary-main); outline-offset: -2px;}
+    }
+    button {
+      display: flex;
+      align-items: center;
+      padding: 5px 2px;
+      gap: 6px;
+      text-align: left;
+      flex: 1;
+      &:focus-visible {outline-offset: -1px;}
+    }
+  }
+  .entry-members {
+    label {
+      flex: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      padding: 5px 0;
+      overflow-wrap: anywhere;
+      min-width: 0;
+    }
+    label > span {flex: 1;}
+    > label {
+      border-bottom: 1px solid var(--divider-color);
+      padding-inline: 10px;
+      min-height: 38px;
+      box-sizing: border-box;
+    }
+    button {color: var(--primary-main); font-size: 12px; padding: 4px; flex-shrink: 0;}
+    button:hover {text-decoration: underline;}
+  }
+  .entry-picks {
+    margin-top: 10px;
+    button {
+      padding: 3px 9px;
+      border-radius: 4px;
+      color: var(--primary-main);
+      background: var(--sky);
+      font-size: 13px;
+      &:last-child { background: transparent; }
+      &:hover { text-decoration: underline; }
+    }
+  }
+  p.entry-missing {color: var(--hop-warn);overflow-wrap:anywhere;}
+  .hop-search { margin-top: 16px; }
+  .hop-result {
+    margin-top: 12px;
+    padding: 8px 12px;
+    border-radius: 4px;
+    background: color-mix(in srgb, currentColor 7%, transparent);
+    color: var(--hop-ok);
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    &[data-tone=idle] { color: var(--subtle); }
+    &[data-tone=warn] { color: var(--hop-warn); }
+    b { flex-shrink: 0; }
+    small { margin-left: auto; font-size: 12px; }
+    button { color: var(--primary-main); text-align: left; }
+    button:hover { text-decoration: underline; }
+  }
+}

@@ -1,11 +1,21 @@
-import { Button, Switch } from '@mui/material'
+import {
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from '@mui/material'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
+import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import {
   configuredPath,
+  useLinePath,
   useExitSample,
+  useSampleExpired,
 } from '@/components/fixed-ip/line-status'
 import { MonitorToggle } from '@/components/fixed-ip/local-ports'
 import {
@@ -22,6 +32,37 @@ import { showNotice } from '@/services/notice-service'
 import parseTraffic from '@/utils/parse-traffic'
 
 import { RouteTrack } from './route-track'
+import { useRoutePrivacy } from './use-route-privacy'
+
+function CurrentRoute({ line }: { line: Parameters<typeof useLinePath>[0] }) {
+  const { steps, blocked } = useLinePath(line)
+  const navigate = useNavigate()
+  return (
+    <>
+      {blocked && (
+        <div className="line-note" role="status">
+          中转入口不可用，已阻止直连跳板
+          <Button
+            size="small"
+            onClick={() =>
+              void navigate(
+                line.id === 'main'
+                  ? '/fixed-ip?step=airport'
+                  : '/fixed-ip?tab=multi',
+              )
+            }
+          >
+            重选中转入口
+          </Button>
+        </div>
+      )}
+      <RouteTrack steps={steps} blocked={blocked} />
+      {!blocked && (
+        <ExitFamilyCheck profileId={line.id === 'main' ? undefined : line.id} />
+      )}
+    </>
+  )
+}
 
 function ExitSample({
   port,
@@ -33,37 +74,122 @@ function ExitSample({
   const {
     data,
     error,
+    blocked,
+    available,
     isValidating,
     mutate: check,
   } = useExitSample({ port, profileId })
+  const expired = useSampleExpired(data?.checkedAt)
+  const { masked } = useRoutePrivacy()
   return (
     <div className="workspace-heading">
       <div>
-        <small>{port ? '专线实测出口' : '按默认规则检测出口'}</small>
+        <small>{expired ? '上次检测 · 建议复测' : '专线实测出口'}</small>
         <h2 className="anchor-address">
-          {error ? '检测失败' : (data?.exitIp ?? '尚未检测')}
+          {blocked
+            ? '入口不可用'
+            : error
+              ? '检测失败'
+              : masked && data
+                ? '••••••'
+                : (data?.exitIp ?? '尚未检测')}
         </h2>
         <small>
           {error
-            ? '请检查代理端口及线路'
-            : data
-              ? new Date(data.checkedAt).toLocaleTimeString() +
-                ' · ' +
-                data.latencyMs +
-                ' ms'
-              : '检测将访问外部 IP 查询服务'}
+            ? '请检查规则模式和线路可用性'
+            : blocked
+              ? '请先重选入口'
+              : !available
+                ? '线路正在更新，暂不可测'
+                : data
+                  ? new Date(data.checkedAt).toLocaleTimeString() +
+                    ' · ' +
+                    data.latencyMs +
+                    ' ms'
+                  : port
+                    ? '通过独立端口查询公网 IP'
+                    : '通过此专线查询公网 IP，无需独立端口'}
         </small>
       </div>
       <MonitorToggle port={port} profileId={profileId} />
       <Button
         size="small"
         variant="contained"
+        disabled={!available}
         loading={isValidating}
         onClick={() => void check().catch(() => {})}
       >
-        {data ? '复测出口' : '检测出口'}
+        检测专线出口
       </Button>
     </div>
+  )
+}
+
+export function LinePower() {
+  const navigate = useNavigate()
+  const [toggling, setToggling] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const { data: config, mutate: mutateConfig } = useSWR(
+    'getFixedIpConfig',
+    getFixedIpConfig,
+  )
+  const { mutate: mutateDiagnostics } = useSWR('getFixedIpDiagnostics', null)
+  const pause = async () => {
+    if (!config?.enabled) return
+    setToggling(true)
+    try {
+      const result = await mutate(
+        () => saveFixedIpConfig({ ...config, enabled: false }),
+        { id: 'save-fixed-ip', errorNotice: false },
+      )
+      if (!result.ok) return
+      const saved = result.value
+      await mutateConfig(saved, false)
+      void mutateDiagnostics().catch(() => {})
+      showNotice.success('全部专线已暂停')
+    } catch (err) {
+      const detail =
+        typeof err === 'object' && err !== null && 'detail' in err
+          ? String((err as { detail: unknown }).detail)
+          : String(err)
+      showNotice.error(`切换专线状态失败：${detail}`)
+    } finally {
+      setToggling(false)
+    }
+  }
+
+  return (
+    <>
+      <Button
+        size="small"
+        disabled={!config || toggling}
+        onClick={() =>
+          config?.enabled
+            ? setConfirm(true)
+            : void navigate('/fixed-ip?step=review')
+        }
+      >
+        {config?.enabled ? '暂停全部专线' : '启用专线'}
+      </Button>
+      <Dialog open={confirm} onClose={() => setConfirm(false)}>
+        <DialogTitle>暂停全部固定专线？</DialogTitle>
+        <DialogContent>
+          主专线和附加专线的规则及独立端口将暂停。新的连接可能使用普通订阅或直连，原有专线配置会保留。
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirm(false)}>取消</Button>
+          <Button
+            color="warning"
+            onClick={() => {
+              setConfirm(false)
+              void pause()
+            }}
+          >
+            确认暂停
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </>
   )
 }
 
@@ -75,17 +201,19 @@ export const FixedIpStatusCard = ({
   select: (id: string) => void
 }) => {
   const navigate = useNavigate()
-  const [toggling, setToggling] = useState(false)
 
-  const { data: config, mutate: mutateConfig } = useSWR<FixedIpConfig>(
+  const { data: config } = useSWR<FixedIpConfig>(
     'getFixedIpConfig',
     getFixedIpConfig,
     { revalidateOnFocus: true },
   )
-  const { data: diagnostics, mutate: mutateDiagnostics } =
-    useSWR<FixedIpDiagnostics>('getFixedIpDiagnostics', getFixedIpDiagnostics, {
+  const { data: diagnostics } = useSWR<FixedIpDiagnostics>(
+    'getFixedIpDiagnostics',
+    getFixedIpDiagnostics,
+    {
       revalidateOnFocus: true,
-    })
+    },
+  )
   const { data: ledger } = useSWR<TrafficLedgerSnapshot>(
     'getTrafficLedger',
     getTrafficLedger,
@@ -109,42 +237,8 @@ export const FixedIpStatusCard = ({
     : []
   const line = lines.find((l) => l.id === selected) ?? lines[0]
   const primary = line?.id === 'main'
+  const { masked } = useRoutePrivacy()
   const hasEndpoints = !!(line?.vps.server && line.residential.server)
-  const handleQuickToggle = async (nextEnabled: boolean) => {
-    if (!config) return
-    if (
-      nextEnabled &&
-      (!config.vps.server.trim() || !config.residential.server.trim())
-    ) {
-      showNotice.info('请先配置主专线的跳板 VPS 与静态住宅 IP')
-      void navigate('/fixed-ip')
-      return
-    }
-    setToggling(true)
-    try {
-      const result = await mutate(
-        () => saveFixedIpConfig({ ...config, enabled: nextEnabled }),
-        { id: 'save-fixed-ip', errorNotice: false },
-      )
-      if (!result.ok) return
-      const saved = result.value
-      await Promise.all([mutateConfig(saved, false), mutateDiagnostics()])
-      showNotice.success(
-        nextEnabled
-          ? 'AnchorIP 固定住宅专线已开启'
-          : 'AnchorIP 固定住宅专线已暂停',
-      )
-    } catch (err) {
-      const detail =
-        typeof err === 'object' && err !== null && 'detail' in err
-          ? String((err as { detail: unknown }).detail)
-          : String(err)
-      showNotice.error(`切换专线状态失败：${detail}`)
-    } finally {
-      setToggling(false)
-    }
-  }
-
   return (
     <section className="station-panel">
       <div className="workspace-heading">
@@ -153,21 +247,18 @@ export const FixedIpStatusCard = ({
           {enabled ? lines.filter((l) => l.enabled).length : 0}/{lines.length}{' '}
           已启用
         </b>
-        <span>
-          专线总开关
-          <Switch
-            sx={{ transform: 'scale(.84)' }}
-            slotProps={{ input: { 'aria-label': '专线总开关' } }}
-            checked={enabled}
-            disabled={toggling || !config}
-            onChange={(_, v) => void handleQuickToggle(v)}
-          />
-        </span>
+        <LinePower />
         <Button
           size="small"
-          onClick={() => void navigate('/fixed-ip?step=review&diag=1')}
+          disabled={!enabled || !line?.enabled || !hasEndpoints}
+          onClick={() =>
+            void navigate(
+              '/fixed-ip?step=review&diag=1&line=' +
+                encodeURIComponent(line.id),
+            )
+          }
         >
-          主专线诊断
+          体检当前专线并查询公网 IP
         </Button>
         <Button
           size="small"
@@ -181,10 +272,7 @@ export const FixedIpStatusCard = ({
       </div>
       {line && (
         <>
-          {enabled &&
-          line.enabled &&
-          (line.localPort ||
-            (primary && line.presetIds.includes('ipcheck'))) ? (
+          {enabled && line.enabled && hasEndpoints ? (
             <ExitSample
               key={line.id}
               port={line.localPort}
@@ -194,22 +282,19 @@ export const FixedIpStatusCard = ({
             <p>
               {!hasEndpoints
                 ? '请先设置跳板 VPS 和住宅出口。'
-                : !enabled || !line.enabled
-                  ? '专线已暂停，以下是配置路径。'
-                  : '请配置独立端口后检测这条线路。'}
+                : '专线已暂停，以下是配置路径。'}
             </p>
           )}
-          <RouteTrack steps={configuredPath(line)} />
+          {enabled && line.enabled && hasEndpoints ? (
+            <CurrentRoute line={line} />
+          ) : (
+            <RouteTrack steps={configuredPath(line)} />
+          )}
           <div className="guide-strip">
             <b>保护策略</b>
-            <span>{line.failClosed ? '断线阻止回退' : '允许回退'}</span>
+            <span>{protectionLabel(line)}</span>
             {diagnostics && (
-              <>
-                <span>
-                  IPv6 {diagnostics.ipv6Disabled ? '已关闭' : '已开启'}
-                </span>
-                <span>{diagnostics.tunEnabled ? 'TUN 开启' : 'TUN 关闭'}</span>
-              </>
+              <span>{diagnostics.tunEnabled ? 'TUN 开启' : 'TUN 关闭'}</span>
             )}
             <Button size="small" onClick={() => void navigate('/resources')}>
               服务商推荐
@@ -233,8 +318,14 @@ export const FixedIpStatusCard = ({
               onClick={() => select(l.id)}
             >
               <strong>{l.name}</strong>
-              <span>{l.localPort ? '端口 ' + l.localPort : '规则分流'}</span>
-              <span>{l.processNames.length} 个进程</span>
+              <span>
+                {l.localPort
+                  ? masked
+                    ? '独立端口'
+                    : '端口 ' + l.localPort
+                  : '规则分流'}
+              </span>
+              <span>{l.processNames.length} 个整应用绑定</span>
               <span>
                 {!l.vps.server || !l.residential.server
                   ? '待配置'

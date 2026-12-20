@@ -98,11 +98,54 @@
     font-size: 13px;
   }
 
+  .setup-brief {
+    padding: 18px 20px;
+    color: var(--ink);
+    background: var(--panel);
+    border-left: 3px solid var(--primary-main);
+    font-size: 14px;
+    h2 {margin:0; font-size:18px; font-weight:650;}
+    p,small {color:var(--subtle); line-height:1.65; font-size:13px; margin:6px 0;overflow-wrap:anywhere;}
+    button:not(.MuiButton-root){cursor:pointer; background:transparent; color:var(--primary-main); font:inherit; border:0;}
+    .entry-choices {
+      display:grid;
+      gap:12px;
+      grid-template-columns:repeat(auto-fit,minmax(245px,1fr));
+      margin-top:14px;
+      button[aria-pressed] {
+        padding:12px 14px;
+        text-align:left;
+        border:1px solid var(--divider-color);
+        border-radius:8px;
+        color:var(--ink);
+        small {display:block; margin:4px 0 0;}
+        &:hover {border-color:var(--primary-main);}
+        &[aria-pressed="true"] {
+          border-color:var(--primary-main);
+          color:var(--primary-main);
+          background:var(--sky);
+        }
+      }
+    }
+    button.setup-choice {
+      text-align:left; display:flex; justify-content:space-between; align-items:center; gap:12px; width:100%;
+      padding:19px 10px; border-top:1px solid var(--divider-color);
+      b,small {display:block;}
+      b {color:var(--ink); font-size:15px;}
+      strong {white-space:nowrap;}
+      &:hover {background:var(--sky);}
+    }
+  }
+  .setup-advanced summary {cursor:pointer; color:var(--subtle); font-size:13px; margin-bottom:8px;}
   .guide-controls {
-    padding-top: 0;
+    position:sticky; bottom:0; z-index:2;
+    border-top:1px solid var(--divider-color); background:var(--panel);
+    padding:12px 14px;
   }
 
   .guide-controls > span {
+    flex: 1 1 170px;
+    overflow-wrap: anywhere;
     margin-right: auto;
   }
 

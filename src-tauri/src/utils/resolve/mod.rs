@@ -62,6 +62,8 @@ async fn resolve_setup() {
     init_service_manager().await;
     let config_initialized = init_verge_config_before_window().await;
     init_window().await;
+    // Core startup and TUN reconciliation can both request a tray refresh.
+    init_tray().await;
     feat::reconcile_startup_tun_availability().await;
     init_resources().await;
     if let Err(e) = init::init_dns_config().await {
@@ -86,7 +88,6 @@ async fn resolve_setup() {
 
     let _ = futures::join!(
         core_init,
-        init_tray(),
         init_timer(),
         init_hotkey(),
         init_auto_lightweight_boot(),
@@ -96,6 +97,17 @@ async fn resolve_setup() {
     Handle::refresh_clash();
     refresh_tray_menu().await;
     resolve_done();
+
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use tauri_plugin_deep_link::DeepLinkExt as _;
+        // The plugin processes the initial CLI URL before on_open_url is registered.
+        if let Ok(Some(urls)) = Handle::app_handle().deep_link().get_current()
+            && let Some(url) = urls.first()
+        {
+            resolve_scheme(url.as_ref()).await;
+        }
+    }
 }
 
 fn init_scheme() {

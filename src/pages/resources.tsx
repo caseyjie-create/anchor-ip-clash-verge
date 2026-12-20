@@ -55,6 +55,14 @@ const resolveTagColor = (style: string): 'success' | 'warning' | 'primary' => {
   return 'primary'
 }
 
+const featured: Record<string, string[]> = {
+  residential: ['cliproxy'],
+  vps: ['racknerd', 'bandwagonhost'],
+  airport: ['wgetcloud', 'tag-internet'],
+}
+const isFeatured = (group: string, id: string) =>
+  featured[group]?.includes(id) ?? false
+
 const ResourcesPage = ({
   initialCategory,
   onReturn,
@@ -159,7 +167,7 @@ const ResourcesPage = ({
     return all.filter((c) => c.id === activeFilter)
   }, [catalog, activeFilter])
 
-  const filteredCategories = preference
+  const matches = preference
     ? categories
         .map((category) => ({
           ...category,
@@ -169,6 +177,14 @@ const ResourcesPage = ({
         }))
         .filter((category) => category.providers.length)
     : categories
+  const filteredCategories = matches.map((category) => ({
+    ...category,
+    providers: [...category.providers].sort(
+      (a, b) =>
+        Number(isFeatured(category.id, b.id)) -
+        Number(isFeatured(category.id, a.id)),
+    ),
+  }))
   const tagged = categories.some((category) =>
     category.providers.some((provider) => provider.tags.length),
   )
@@ -400,10 +416,18 @@ const ResourcesPage = ({
               </Alert>
             )}
             {category.providers.map((provider) => (
-              <article key={provider.id}>
+              <article
+                key={provider.id}
+                data-pick={
+                  isFeatured(category.id, provider.id) ? category.id : undefined
+                }
+              >
                 <div>
                   <div className="provider-identity">
                     <h3>{provider.name}</h3>
+                    {isFeatured(category.id, provider.id) && (
+                      <strong className="provider-pick">推荐</strong>
+                    )}
                     {provider.tags.map((tag) => (
                       <span key={tag} className="provider-tag" data-tag={tag}>
                         {tag}
@@ -450,7 +474,12 @@ const ResourcesPage = ({
                   </div>
                 </div>
                 <div className="provider-action">
-                  <strong>{provider.price}</strong>
+                  <strong>
+                    {provider.price.replace(
+                      /(\d) +(GB|TB|MB|IP|天|个月|月|年)/gi,
+                      '$1\u00a0$2',
+                    )}
+                  </strong>
                   <Button
                     variant="outlined"
                     size="small"

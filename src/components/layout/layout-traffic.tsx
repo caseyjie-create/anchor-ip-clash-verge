@@ -11,6 +11,7 @@ import { ErrorBoundary } from 'react-error-boundary'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 
+import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
 import { useMemoryData } from '@/hooks/use-memory-data'
 import { useTrafficData } from '@/hooks/use-traffic-data'
@@ -81,6 +82,7 @@ export function TrafficBar() {
   const { pathname, search } = useLocation()
   const { verge } = useVerge()
   const port = useDisplayedMixedPort()
+  const { masked } = useRoutePrivacy()
   const navigate = useNavigate()
   const home = pathname === '/'
   if (home && new URLSearchParams(search).get('demo') === '1')
@@ -100,7 +102,7 @@ export function TrafficBar() {
   return (
     <footer className="flight-footer">
       <LayoutTraffic />
-      <span>本地端口 {port || '—'}</span>
+      <span>本地端口 {home && masked ? '••••' : port || '—'}</span>
       <button onClick={() => void navigate(stats ? '/' : '/?view=traffic')}>
         {stats ? '返回概览' : '流量统计'} ›
       </button>

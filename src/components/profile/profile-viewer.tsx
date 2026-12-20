@@ -116,98 +116,22 @@ export function ProfileViewer({ onChange, ref }: ProfileViewerProps) {
           option,
           ...(form.type === 'remote' ? { url: form.url } : {}),
         }
-        const isRemote = form.type === 'remote'
-        const isUpdate = openType === 'edit'
+        const isActivating =
+          openType === 'edit' && form.uid === (profiles?.current ?? '')
 
-        const isActivating = isUpdate && form.uid === (profiles?.current ?? '')
-
-        // Preserve proxy settings when the remote retry succeeds through another route.
-        const originalOptions = {
-          with_proxy: form.option?.with_proxy,
-          self_proxy: form.option?.self_proxy,
-        }
-
-        if (!isRemote) {
-          if (openType === 'new') {
-            await mutate(() => createProfile(item, fileDataRef.current), {
-              id: 'create-profile',
-              errorNotice: false,
-            })
-          } else {
-            if (!form.uid) {
-              throw new Error(
-                t('profiles.modals.profileForm.errors.uidMissing'),
-              )
-            }
-            await mutate(() => patchProfile(form.uid!, item), {
-              id: 'patch-profile',
-              errorNotice: false,
-            })
-          }
+        if (openType === 'new') {
+          await mutate(() => createProfile(item, fileDataRef.current), {
+            id: 'create-profile',
+            errorNotice: false,
+          })
         } else {
-          try {
-            if (openType === 'new') {
-              await mutate(() => createProfile(item, fileDataRef.current), {
-                id: 'create-profile',
-                errorNotice: false,
-              })
-            } else {
-              if (!form.uid) {
-                throw new Error(
-                  t('profiles.modals.profileForm.errors.uidMissing'),
-                )
-              }
-              await mutate(() => patchProfile(form.uid!, item), {
-                id: 'patch-profile',
-                errorNotice: false,
-              })
-            }
-          } catch {
-            showNotice.info(
-              'profiles.modals.profileForm.feedback.notifications.creationRetry',
-            )
-
-            const retryItem = {
-              ...item,
-              option: {
-                ...item.option,
-                with_proxy: false,
-                self_proxy: true,
-              },
-            }
-
-            if (openType === 'new') {
-              await mutate(
-                () => createProfile(retryItem, fileDataRef.current),
-                {
-                  id: 'create-profile',
-                  errorNotice: false,
-                },
-              )
-            } else {
-              if (!form.uid) {
-                throw new Error(
-                  t('profiles.modals.profileForm.errors.uidMissing'),
-                )
-              }
-              await mutate(() => patchProfile(form.uid!, retryItem), {
-                id: 'patch-profile',
-                errorNotice: false,
-              })
-
-              await mutate(
-                () => patchProfile(form.uid!, { option: originalOptions }),
-                {
-                  id: 'patch-profile',
-                  errorNotice: false,
-                },
-              )
-            }
-
-            showNotice.success(
-              'profiles.modals.profileForm.feedback.notifications.creationSuccess',
-            )
+          if (!form.uid) {
+            throw new Error(t('profiles.modals.profileForm.errors.uidMissing'))
           }
+          await mutate(() => patchProfile(form.uid!, item), {
+            id: 'patch-profile',
+            errorNotice: false,
+          })
         }
 
         setOpen(false)

@@ -29,6 +29,7 @@ interface Props {
   sx?: SxProps
   url?: string
   groupName: string
+  current?: string
   headState: HeadState
   onLocation: (groupName: string) => void
   onCheckDelay: (groupName: string) => void
@@ -41,6 +42,7 @@ export const ProxyHead = ({
   sx = defaultSx,
   url,
   groupName,
+  current,
   headState,
   onHeadState,
   onLocation,
@@ -76,7 +78,22 @@ export const ProxyHead = ({
   }, [groupName, testUrl, defaultLatencyUrl, url])
 
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, ...sx }}>
+    <Box
+      className="node-toolbox"
+      data-input={!!textState}
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.5,
+        containerType: 'inline-size',
+        ...sx,
+      }}
+    >
+      {current && !textState && (
+        <span className="node-current" title={groupName + ' · ' + current}>
+          {groupName} · <b>{current}</b>
+        </span>
+      )}
       <IconButton
         size="small"
         color="inherit"

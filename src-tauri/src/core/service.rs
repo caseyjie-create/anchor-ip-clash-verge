@@ -1849,6 +1849,9 @@ impl ServiceManager {
 
     async fn run_operation(&self, operation: impl Future<Output = Result<()>>) -> Result<()> {
         run_operation_and_then(&RUN_STATE, operation, || async {
+            if !crate::utils::resolve::is_resolve_done() {
+                return Ok(());
+            }
             if let Err(error) = Tray::global().update_part().await {
                 logging!(
                     warn,
