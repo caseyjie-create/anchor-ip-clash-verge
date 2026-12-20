@@ -151,9 +151,118 @@ pub(crate) fn route_proxy(config: &Mapping, revision: &str, target: &str) -> Opt
     Some((proxy, expected.trim().to_owned()))
 }
 
+pub(crate) fn pinned_target(config: &Mapping, port: u16, target: &str) -> Option<String> {
+    let name = format!("AnchorIP_In_{port}");
+    config.get("listeners")?.as_sequence()?.iter().find(|v| {
+        v["name"] == name
+            && v["listen"] == "127.0.0.1"
+            && v["proxy"] == target
+            && v["port"].as_u64() == Some(u64::from(port))
+    })?;
+    Some(
+        proxies(config).iter().find(|v| v["name"] == target)?["server"]
+            .as_str()?
+            .trim()
+            .to_owned(),
+    )
+}
+
+fn blocked_entry(value: &str) -> bool {
+    matches!(
+        value.to_ascii_uppercase().as_str(),
+        "" | "DIRECT"
+            | "REJECT"
+            | "REJECT-DROP"
+            | "REJECTDROP"
+            | "PASS"
+            | "PASS-RULE"
+            | "COMPATIBLE"
+            | "DNS"
+            | "REMATCH"
+    )
+}
+
+pub(crate) fn active_entry(view: &clash_verge_proxy_view::ProxyViewV1, target: &str) -> Option<String> {
+    use clash_verge_proxy_view::{ProxyMemberRef, ProxyNodeSource};
+
+    let mut name = target;
+    let mut seen = std::collections::HashSet::new();
+    while !blocked_entry(name) && seen.insert(name) {
+        let Some(group) = view.groups.iter().find(|group| group.name.as_str() == name) else {
+            // A bare dialer can only address a core node. Provider nodes need a group.
+            let node = view
+                .records
+                .values()
+                .find(|node| node.name.as_str() == name && matches!(node.source, ProxyNodeSource::Core { .. }))?;
+            return (!blocked_entry(&node.proxy_type)).then(|| name.to_owned());
+        };
+        if group.proxy_type == "LoadBalance" {
+            return Some(name.to_owned());
+        }
+        let current = group.now.as_ref()?;
+        let mut members = group.members.iter().filter(|member| match member {
+            ProxyMemberRef::Group { name }
+            | ProxyMemberRef::Node { name, .. }
+            | ProxyMemberRef::Unresolved { name, .. } => name == current,
+        });
+        let member = members.next()?;
+        // Mihomo's "now" only identifies a name, not which same-name member was used.
+        if blocked_entry(current) || members.next().is_some() {
+            return None;
+        }
+        match member {
+            ProxyMemberRef::Group { name: nested } => name = nested.as_str(),
+            ProxyMemberRef::Node { record_id, .. } => {
+                let node = view.records.get(record_id)?;
+                return (!blocked_entry(&node.proxy_type)).then(|| current.to_string());
+            }
+            ProxyMemberRef::Unresolved { .. } => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn entry_requires_a_unique_live_group_member_or_a_core_node() -> anyhow::Result<()> {
+        use std::future::ready;
+        let proxies = serde_json::from_str(
+            r#"{"proxies":{
+                "JP auto":{"type":"URLTest","all":["JP 1","JP 2","JP 2"],"now":"JP 1"},
+                "Manual":{"type":"Selector","all":["US 1"],"now":"US 1"},
+                "US 1":{"type":"Shadowsocks"}
+            }}"#,
+        )?;
+        let providers = serde_json::from_str(
+            r#"{"providers":{"airport":{"vehicleType":"HTTP","proxies":[
+                {"name":"JP 1","type":"Shadowsocks"},
+                {"name":"JP 2","type":"Shadowsocks"},
+                {"name":"JP 2","type":"Shadowsocks"}
+            ]}}}"#,
+        )?;
+        let mut view = crate::feat::proxy_view::load_proxy_view(None, ready(Ok(proxies)), ready(Ok(providers))).await?;
+        assert_eq!(active_entry(&view, "JP auto").as_deref(), Some("JP 1"));
+        assert_eq!(active_entry(&view, "Manual").as_deref(), Some("US 1"));
+        assert_eq!(active_entry(&view, "US 1").as_deref(), Some("US 1"));
+        assert!(active_entry(&view, "JP 1").is_none());
+        view.groups.iter_mut().find(|g| g.name == "JP auto").unwrap().now = Some("JP 2".into());
+        assert!(active_entry(&view, "JP auto").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn port_cannot_report_another_lines_exit() -> anyhow::Result<()> {
+        let cfg: Mapping = serde_yaml_ng::from_str(
+            "proxies: [{name: R, server: gateway.example}]\nlisteners: [{name: AnchorIP_In_18001, listen: 127.0.0.1, port: 18001, proxy: R}]",
+        )?;
+        assert_eq!(pinned_target(&cfg, 18001, "R").as_deref(), Some("gateway.example"));
+        assert!(pinned_target(&cfg, 18001, "Other").is_none());
+        assert!(pinned_target(&cfg, 18002, "R").is_none());
+        Ok(())
+    }
 
     #[test]
     fn exit_check_is_scoped_to_the_rendered_route_and_revision() -> anyhow::Result<()> {

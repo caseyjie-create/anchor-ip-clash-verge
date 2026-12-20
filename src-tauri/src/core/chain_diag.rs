@@ -45,6 +45,8 @@ pub struct ExitIpIntelligence {
     pub exit_ip: String,
     pub expected_ip: String,
     pub ip_matched: bool,
+    pub confirmed: bool,
+    pub sampled_entry: Option<String>,
     pub country: Option<String>,
     pub city: Option<String>,
     pub timezone: Option<String>,
@@ -253,8 +255,8 @@ fn detect_timezone_mismatch(exit_tz: Option<&str>, local_offset: &str) -> bool {
 }
 
 fn exit_address(json: &serde_json::Value, expected_ip: &str) -> Option<(String, bool)> {
-    let ip = json.get("ip")?.as_str()?.trim().parse::<IpAddr>().ok()?;
-    Some((ip.to_string(), expected_ip.parse::<IpAddr>() == Ok(ip)))
+    let ip = super::exit_check::public_ip(json.get("ip")?.as_str()?)?;
+    Some((ip.to_string(), super::exit_check::public_ip(expected_ip) == Some(ip)))
 }
 
 fn classify_purity(
@@ -277,14 +279,23 @@ fn classify_purity(
     PurityGrade::Unknown
 }
 
-async fn query_exit_intelligence(proxy: reqwest::Proxy, expected_ip: &str) -> Result<ExitIpIntelligence> {
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .user_agent(concat!("AnchorIP/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+async fn query_exit_intelligence(
+    proxy: reqwest::Proxy,
+    witness: Option<reqwest::Proxy>,
+    expected_ip: &str,
+) -> Result<ExitIpIntelligence> {
+    let client = super::exit_check::client(proxy)?;
+    let alternate = witness.map(super::exit_check::client).transpose()?;
+    let (intel, witness) = tokio::join!(
+        fetch_intelligence(&client, expected_ip),
+        super::exit_check::witness(alternate.as_ref().unwrap_or(&client))
+    );
+    let mut intel = intel?;
+    intel.confirmed = super::exit_check::agree(intel.exit_ip.parse()?, witness.map(|value| value.ip))?;
+    Ok(intel)
+}
 
+async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Result<ExitIpIntelligence> {
     let local_offset = Local::now().format("%:z").to_string();
 
     // Primary: api.ipapi.is (returns is_datacenter, is_proxy, is_abuser, asn, location, timezone).
@@ -322,6 +333,8 @@ async fn query_exit_intelligence(proxy: reqwest::Proxy, expected_ip: &str) -> Re
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
         return Ok(ExitIpIntelligence {
+            confirmed: false,
+            sampled_entry: None,
             exit_ip,
             expected_ip: expected_ip.to_owned(),
             ip_matched,
@@ -370,6 +383,8 @@ async fn query_exit_intelligence(proxy: reqwest::Proxy, expected_ip: &str) -> Re
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
         return Ok(ExitIpIntelligence {
+            confirmed: false,
+            sampled_entry: None,
             exit_ip,
             expected_ip: expected_ip.to_owned(),
             ip_matched,
@@ -408,6 +423,8 @@ async fn query_exit_intelligence(proxy: reqwest::Proxy, expected_ip: &str) -> Re
     let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
     Ok(ExitIpIntelligence {
+        confirmed: false,
+        sampled_entry: None,
         exit_ip,
         expected_ip: expected_ip.to_owned(),
         ip_matched,
@@ -433,13 +450,9 @@ async fn query_exit_intelligence(proxy: reqwest::Proxy, expected_ip: &str) -> Re
 pub async fn diagnose_fixed_ip_chain(
     config: &FixedIpConfig,
     mixed_port: u16,
-    probe: Option<reqwest::Proxy>,
+    probe: Option<(reqwest::Proxy, Option<reqwest::Proxy>)>,
 ) -> FixedIpChainReport {
-    let proxy = probe.or_else(|| {
-        let port = config.local_port.filter(|port| *port != 0 && *port != mixed_port)?;
-        reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).ok()
-    });
-    let Some(proxy) = proxy.filter(|_| config.is_ready()) else {
+    let Some((proxy, witness)) = probe.filter(|_| config.is_ready()) else {
         return FixedIpChainReport {
             stages: Vec::new(),
             exit_intel: None,
@@ -469,19 +482,26 @@ pub async fn diagnose_fixed_ip_chain(
     } else {
         "两跳专线"
     };
-    let (stage3, exit_intel) = match query_exit_intelligence(proxy, expected_ip).await {
+    let (stage3, exit_intel) = match query_exit_intelligence(proxy, witness, expected_ip).await {
         Ok(intel) => {
-            let (status, hint) = match intel.purity_grade {
-                PurityGrade::ResidentialClean => (StageStatus::Ok, None),
-                PurityGrade::DatacenterWarning => (
+            let (status, hint) = if !intel.confirmed {
+                (
                     StageStatus::Warning,
-                    Some("检测服务将本次出口标记为机房或高风险 IP，请核对出口信息。".to_owned()),
-                ),
-                PurityGrade::Mismatch => (
-                    StageStatus::Warning,
-                    Some("固定专线出口与配置的住宅 IP 不同，请核对服务商提供的实际出口。".to_owned()),
-                ),
-                PurityGrade::Unknown => (StageStatus::Ok, None),
+                    Some("仅一家服务返回公网 IP，暂未交叉验证，请稍后重试。".to_owned()),
+                )
+            } else {
+                match intel.purity_grade {
+                    PurityGrade::ResidentialClean => (StageStatus::Ok, None),
+                    PurityGrade::DatacenterWarning => (
+                        StageStatus::Warning,
+                        Some("检测服务将本次出口标记为机房或高风险 IP，请核对出口信息。".to_owned()),
+                    ),
+                    PurityGrade::Mismatch => (
+                        StageStatus::Warning,
+                        Some("固定专线出口与配置的住宅 IP 不同，请核对服务商提供的实际出口。".to_owned()),
+                    ),
+                    PurityGrade::Unknown => (StageStatus::Ok, None),
+                }
             };
             let location = [intel.country.as_deref(), intel.city.as_deref()]
                 .into_iter()
@@ -530,7 +550,7 @@ pub async fn diagnose_fixed_ip_chain(
     } else if stage2.status == StageStatus::Failed {
         "跳板 VPS 检测失败，请按下方提示排查。".to_owned()
     } else if stage3.status == StageStatus::Failed {
-        format!("未能测得{exit_scope}出口，请查看下方提示。")
+        stage3.detail.clone()
     } else {
         format!("{exit_scope}出口有待核对，请查看下方提示。")
     };
@@ -559,7 +579,7 @@ mod tests {
         config.residential = config.vps.clone();
         assert!(config.is_ready());
         assert_eq!(probe_vps_jump(&config).await.status, StageStatus::Skipped);
-        for port in [None, Some(17897)] {
+        for port in [None, Some(17897), Some(17901)] {
             config.local_port = port;
             let report = diagnose_fixed_ip_chain(&config, 17897, None).await;
             assert!(!report.overall_ok && report.stages.is_empty() && report.exit_intel.is_none());
@@ -573,10 +593,11 @@ mod tests {
     #[test]
     fn exit_address_rejects_invalid_responses_and_compares_ip_literals() {
         assert!(exit_address(&serde_json::json!({ "ip": "unknown" }), "").is_none());
-        let json = serde_json::json!({ "ip": "2001:db8:0:0::1" });
+        assert!(exit_address(&serde_json::json!({ "ip": "10.0.0.1" }), "").is_none());
+        let json = serde_json::json!({ "ip": "2606:4700:4700:0::1111" });
         assert_eq!(
-            exit_address(&json, "2001:db8::1"),
-            Some(("2001:db8::1".to_owned(), true))
+            exit_address(&json, "2606:4700:4700::1111"),
+            Some(("2606:4700:4700::1111".to_owned(), true))
         );
         assert_eq!(classify_purity(true, "2001:db8::1", None, None), PurityGrade::Unknown);
     }

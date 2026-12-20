@@ -21,6 +21,15 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v1.1.2
+
+- 新增首页实时保护状态，分开统计业务连接和其他请求，标明未命中、拦截和备用出口
+- 新增双源公网 IP 核验和本机出口基准，查询冲突或检测途中换线时丢弃结果
+- 修复旧连接被标为当前入口的问题，分开显示连接记录与当前策略
+- 新增多地区候选节点的可用状态和本次运行观察到的入口切换记录
+- 优化恢复中心，同秒备份可区分，恢复前能对比各专线的地区和节点名单
+- 修复仅使用网站规则时，指定备用专线的连接未正确计入统计的问题
+
 ## v1.1.1
 
 - 新增多地区中转优选，每个地区可跟随全部节点或只在勾选的节点间切换

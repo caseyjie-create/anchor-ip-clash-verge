@@ -26,7 +26,8 @@ import {
   useSampleExpired,
   type useLineVerdict,
 } from './line-status'
-import type { protectedApps } from './protection-scope'
+import { businessLabel, type protectedApps } from './protection-scope'
+import { useExitReference } from './use-exit-reference'
 import './protection-check.scss'
 
 type Tone = 'ok' | 'warn' | 'bad' | 'neutral'
@@ -74,6 +75,7 @@ export function ProtectionCheck({
   const navigate = useNavigate()
   const { mutate } = useSWRConfig()
   const { masked } = useRoutePrivacy()
+  const reference = useExitReference(line)
   const { key, routes, blocked } = useExitTarget(probeFor(line))
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -95,6 +97,9 @@ export function ProtectionCheck({
   const report = current?.report
   const jump = report?.stages.find((s) => s.id === 'vps_jump')
   const intel = report?.exitIntel
+  const aligned =
+    reference.ready &&
+    (reference.ip ? reference.ip === intel?.exitIp : intel?.ipMatched)
   const failed = !!current && !report
   const changed = !!last && !current
   const unavailable =
@@ -113,6 +118,8 @@ export function ProtectionCheck({
     try {
       const result = await diagnoseFixedIpChain(line.id, routes.revision)
       const exit = result.exitIntel
+      if (exit && (exit.sampledEntry ?? undefined) !== key[6])
+        throw new Error('Entry changed')
       const checkedAt = Date.now()
       setLast({ id, report: result, time: checkedAt })
       await mutate(
@@ -122,6 +129,8 @@ export function ProtectionCheck({
               exitIp: exit.exitIp,
               expectedIp: exit.expectedIp,
               matched: exit.ipMatched,
+              confirmed: exit.confirmed,
+              sampledEntry: exit.sampledEntry,
               latencyMs: exit.latencyMs,
               endpoint: exit.provider,
               location: [exit.country, exit.city].filter(Boolean).join(' · '),
@@ -158,9 +167,10 @@ export function ProtectionCheck({
   const hasDns = environment?.dnsEnabled && environment.dnsIntercept
   const env = error ? undefined : environment
   const strict = line.failClosed && !line.backupProfileId
-  const warning = report?.stages.find(
-    (stage) => stage.id === 'exit_purity',
-  )?.hint
+  const warning =
+    !intel?.confirmed || (reference.ip && intel.purityGrade === 'mismatch')
+      ? undefined
+      : report?.stages.find((stage) => stage.id === 'exit_purity')?.hint
   return (
     <>
       <Button
@@ -206,7 +216,7 @@ export function ProtectionCheck({
                     ? 'neutral'
                     : unavailable
                       ? 'warn'
-                      : intel
+                      : intel && !expired
                         ? 'ok'
                         : 'neutral'
               }
@@ -233,7 +243,8 @@ export function ProtectionCheck({
               tone={
                 jump?.status === 'failed'
                   ? 'bad'
-                  : jump?.status === 'ok' || (line.useThreeHop && intel)
+                  : !expired &&
+                      (jump?.status === 'ok' || (line.useThreeHop && intel))
                     ? 'ok'
                     : 'neutral'
               }
@@ -254,24 +265,45 @@ export function ProtectionCheck({
             <CheckRow
               title="住宅出口"
               tone={
-                expired || warning
-                  ? 'warn'
-                  : intel?.ipMatched
-                    ? 'ok'
-                    : intel
+                expired
+                  ? 'neutral'
+                  : !intel
+                    ? report || failed
+                      ? 'bad'
+                      : 'neutral'
+                    : !intel.confirmed
                       ? 'warn'
-                      : report || failed
+                      : reference.ip && !aligned
                         ? 'bad'
-                        : 'neutral'
+                        : aligned && !warning
+                          ? 'ok'
+                          : 'warn'
               }
               detail={
                 intel
-                  ? (masked ? '已隐藏 IP' : intel.exitIp) +
-                    ' · ' +
-                    (warning ||
-                      (intel.ipMatched ? '与配置一致' : '需核对服务商出口'))
+                  ? [
+                      masked ? '已隐藏 IP' : intel.exitIp,
+                      expired
+                        ? '历史结果，需复测'
+                        : !intel.confirmed
+                          ? '仅单一来源，未核实'
+                          : !reference.ready
+                            ? '基准未读取'
+                            : reference.ip
+                              ? aligned
+                                ? '双源与固定基准一致'
+                                : '双源与固定基准不符'
+                              : aligned
+                                ? '双源与代理地址一致'
+                                : '双源一致，需核对服务商出口',
+                      warning,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
                   : report
-                    ? '未取得公网 IP'
+                    ? report.summary.includes('不同的公网 IP')
+                      ? '两个来源的公网 IP 不同，无法确认出口'
+                      : '未取得公网 IP'
                     : pending
               }
               action="出口设置"
@@ -346,33 +378,31 @@ export function ProtectionCheck({
             {apps.rows.map((app) => (
               <CheckRow
                 key={app.name}
-                title={app.name}
+                title={
+                  masked && /^独立端口 /.test(app.name) ? '独立端口' : app.name
+                }
                 tone={
-                  app.other || app.backup || app.blocked || app.unknown
-                    ? 'warn'
-                    : app.total
-                      ? 'ok'
-                      : 'neutral'
+                  app.business.misses
+                    ? 'bad'
+                    : app.business.previous ||
+                        app.business.backup ||
+                        app.business.blocked ||
+                        app.business.unknown
+                      ? 'warn'
+                      : app.business.hits
+                        ? 'ok'
+                        : 'neutral'
                 }
                 detail={
-                  app.total
-                    ? [
-                        app.hits + '/' + app.total + ' 命中本线',
-                        app.backup && app.backup + ' 条按配置走备用',
-                        app.other && app.other + ' 条走其他出口',
-                        app.blocked && app.blocked + ' 条已拦截',
-                        app.unknown && app.unknown + ' 条未确认',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    : '已绑定，等待连接'
+                  app.total ? businessLabel(app.business) : '已绑定，等待连接'
                 }
                 action="查看分流"
                 go={() => openApp(app.name)}
               />
             ))}
             <p>
-              应用按当前连接统计，出口 IP 由专线单独实测。DNS 与 IPv6
+              业务连接按网站、应用和端口规则统计。出口 IP
+              是专线探测结果，无法代表每条已有连接。DNS 与 IPv6
               只核对配置，不能据此排除泄漏。
             </p>
           </div>

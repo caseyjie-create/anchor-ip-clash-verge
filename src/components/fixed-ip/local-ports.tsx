@@ -18,6 +18,7 @@ import {
   sampleExit,
   useExitRoutes,
   useExitSample,
+  useSampleExpired,
   useExitTarget,
 } from './line-status'
 type Line = { port?: number; profileId?: string }
@@ -61,7 +62,10 @@ const ActiveMonitor = ({
   const [change, setChange] = useState<string>()
   const { data: result } = useSWR(
     sampleKey,
-    sampleKey ? () => sampleExit(port, sampleKey[4], sampleKey[5]) : null,
+    sampleKey
+      ? () =>
+          sampleExit(port, sampleKey[4], sampleKey[5], undefined, sampleKey[6])
+      : null,
     {
       refreshInterval: 300000,
       refreshWhenHidden: true,
@@ -77,7 +81,7 @@ const ActiveMonitor = ({
     if (error) {
       return
     }
-    if (!data) return
+    if (!data?.confirmed) return
     let previous = previousRef.current
     try {
       previous ??= localStorage.getItem(savedKey)
@@ -100,7 +104,7 @@ const ActiveMonitor = ({
     >
       {name} · {masked ? '指定线路' : (port ?? '指定线路')}{' '}
       {error
-        ? '出口检测失败，请检查专线'
+        ? '本次出口无法核实，请重新实测'
         : masked
           ? '出口已变更'
           : `出口已变更，${change}`}
@@ -164,7 +168,7 @@ export function MonitorToggle({
         />
       }
       sx={{ '.MuiFormControlLabel-label': { fontSize: 13 } }}
-      title="开启后立即并每 5 分钟查询公网 IP。本机仅保留上次 IP 用于比较，关闭监控后清除。"
+      title="开启后立即、切换中转后及每 5 分钟通过多个查询服务核对公网 IP。本机仅保留上次 IP 用于比较，关闭监控后清除。"
       label={
         blocked
           ? '入口受阻，监控暂停'
@@ -185,6 +189,8 @@ const ExitControls = ({ port, profileId }: Line) => {
     mutate: check,
     error,
   } = useExitSample({ port, profileId })
+  const expired = useSampleExpired(data?.checkedAt)
+  const { masked } = useRoutePrivacy()
   return (
     <>
       <Button
@@ -204,7 +210,7 @@ const ExitControls = ({ port, profileId }: Line) => {
             : !available
               ? '线路正在更新，暂不可测'
               : data
-                ? `${data.exitIp} · ${data.latencyMs} ms${data.matched ? ' · 与配置一致' : ''}`
+                ? `${expired ? '历史检测 ' : ''}${masked ? '••••••' : data.exitIp} · ${data.latencyMs} ms${!data.confirmed ? ' · 仅单一来源' : data.matched ? ' · 双源与代理地址一致' : ' · 双源一致'}`
                 : port
                   ? '检测将通过此端口访问外部 IP 查询服务'
                   : '通过已保存的专线查询公网 IP，无需设置独立端口'}

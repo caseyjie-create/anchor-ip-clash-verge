@@ -169,6 +169,7 @@
       font-variant-numeric: tabular-nums;
       color: var(--subtle);
       font-size: 12px;
+      &[data-passed=true] {color: var(--hop-ok);}
       &[data-warn=true] {color: var(--hop-warn);}
     }
     p { padding: 0 10px; }
@@ -198,6 +199,14 @@
     }
   }
   .entry-members {
+    [data-active=true] {
+      background: color-mix(in srgb,var(--sky) 55%,transparent);
+    }
+    .entry-current {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--primary-main);
+    }
     label {
       flex: 1;
       cursor: pointer;
@@ -232,6 +241,34 @@
     }
   }
   p.entry-missing {color: var(--hop-warn);overflow-wrap:anywhere;}
+  .entry-history {
+    margin-top: 10px;
+    font-size: 13px;
+    color: var(--subtle);
+    summary {
+      cursor: pointer;
+      color: var(--primary-main);
+      span {margin-left: 9px; color: var(--subtle);}
+      .entry-counts {float: right;}
+      &::after {content: ''; display: block; clear: both;}
+    }
+    ol {
+      max-height: 180px;
+      overflow-y: auto;
+      padding: 0;
+      margin: 0;
+    }
+    li {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 2px 12px;
+      border-top: 1px solid var(--divider-color);
+      padding: 6px 0;
+      time, small {font-size: 12px; font-variant-numeric: tabular-nums;}
+      span {flex: 1 1 200px; color: var(--ink); overflow-wrap: anywhere;}
+    }
+  }
   .hop-search { margin-top: 16px; }
   .hop-result {
     margin-top: 12px;

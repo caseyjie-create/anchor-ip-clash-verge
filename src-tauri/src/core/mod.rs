@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod backup;
 pub mod chain_diag;
 pub mod cloud_sync;
+pub(crate) mod exit_check;
 pub mod fixed_ip_backup;
 pub mod hotkey;
 pub mod lightweight;

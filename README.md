@@ -12,7 +12,15 @@ AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/c
 
 Open-source Windows client for per-app fixed IP routing. Connect your VPS to a residential proxy for Claude Code, ChatGPT or Codex, optionally add an entry node by region and verify the exit IP.
 
-## V1.1.1 · 中转节点断了，如何保留固定 IP？
+## V1.1.2 · 怎样确认应用走的是固定 IP？
+
+1. 打开「概览」，选中专线，点击「实测出口」。两家查询服务返回相同的公网 IP 时，页面显示「双源一致」。只有一个结果会标为未核实，两者冲突时不确认地址。
+2. 代理服务器可能只是接入网关。向服务商核对实际分配的公网 IP 后，点击「确认出口基准」。可勾选「每 5 分钟自动检测」。
+3. 在「固定 IP 保护检查」查看业务连接是否命中。切换入口后，旧连接可能仍走原路径，请让目标应用重新连接再核对。
+
+实时保护状态结合内核连接记录、当前策略和最近的出口实测。查询服务看到的 IP 不能证明每条连接在目标网站上显示的地址。基准偏移会提醒，检测本身不会断网。需要在专线失效时阻断受保护流量，请选择「严格保护」。
+
+### 中转节点断了，如何保留固定 IP？
 
 在「代理与专线 → 代理节点 → 专线中转 → 多地区优选」勾选地区，点地区名称可单独挑节点。例如日本和美国各选两个节点，韩国和台湾全选。点「预览中转修改」，确认后应用并验证。
 
@@ -20,7 +28,7 @@ Open-source Windows client for per-app fixed IP routing. Connect your VPS to a r
 - **保留住宅出口**。更换入口不会修改 VPS 和住宅代理。若不允许改用其他出口，请选「严格保护」，专线不可用时阻断受保护的流量。
 - **核对应用走向**。在概览打开「固定 IP 保护检查」，分别看住宅出口实测和应用已有连接。若一个应用使用多个出口，可在首页确认整应用绑定，再重新连接。
 
-[查看本版更新说明与校验文件](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v1.1.1)
+[查看本版更新说明与校验文件](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v1.1.2)
 
 ## 已经在用 Clash Verge？从你的场景开始
 

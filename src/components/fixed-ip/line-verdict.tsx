@@ -5,10 +5,15 @@ import { showNotice } from '@/services/notice-service'
 
 import { evidenceLabel } from './line-evidence'
 import type { useLineVerdict } from './line-status'
+import { businessLabel, type protectedApps } from './protection-scope'
 
 export function LineVerdict({
   result,
+  business,
+  stale,
 }: {
+  business?: ReturnType<typeof protectedApps>['business']
+  stale?: boolean
   result: ReturnType<typeof useLineVerdict>
 }) {
   const { evidence, policy, policyText, issue, fallback, outbound } = result
@@ -50,16 +55,35 @@ export function LineVerdict({
         </Typography>
       </Typography>
       <Typography variant="body2" color="text.secondary">
-        {result.bound ? '已绑应用连接' : '本线应用连接'}{' '}
+        {business ? '' : result.bound ? '已绑应用连接' : '本线应用连接'}{' '}
         <Typography
           component="strong"
           variant="inherit"
-          color={evidence.misses ? 'warning.main' : 'text.primary'}
+          color={
+            stale
+              ? 'text.secondary'
+              : business?.misses
+                ? 'error'
+                : (
+                      business
+                        ? business.previous ||
+                          business.unknown ||
+                          business.blocked ||
+                          business.backup
+                        : evidence.misses
+                    )
+                  ? 'warning.main'
+                  : 'text.primary'
+          }
         >
-          {evidenceLabel(evidence)}
+          {stale
+            ? '等待内核更新连接'
+            : business
+              ? businessLabel(business)
+              : evidenceLabel(evidence)}
         </Typography>
       </Typography>
-      {latest && (
+      {!stale && latest && (
         <Typography
           variant="caption"
           color="text.secondary"

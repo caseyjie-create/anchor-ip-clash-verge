@@ -13,44 +13,7 @@ use clash_verge_config_render::{
 };
 use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value};
-use std::time::{Duration, Instant};
 use tauri::AppHandle;
-
-const EXIT_CHECK_ENDPOINTS: &[&str] = &[
-    "https://ipinfo.io/json",
-    "https://api.ip.sb/ip",
-    "https://api.ipify.org",
-];
-
-fn exit_reading(body: &str, family: Option<u8>) -> Option<(std::net::IpAddr, Option<String>)> {
-    let json = serde_json::from_str::<serde_json::Value>(body).ok();
-    let raw = json
-        .as_ref()
-        .and_then(|value| value.get("ip")?.as_str())
-        .unwrap_or(body);
-    let ip = raw.trim().parse::<std::net::IpAddr>().ok()?.to_canonical();
-    if ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || family.is_some_and(|version| {
-            !matches!(
-                (version, ip),
-                (4, std::net::IpAddr::V4(_)) | (6, std::net::IpAddr::V6(_))
-            )
-        })
-    {
-        return None;
-    }
-    let location = json.and_then(|value| {
-        let names = ["country", "city"]
-            .into_iter()
-            .filter_map(|field| value.get(field)?.as_str().map(str::trim))
-            .filter(|s| !s.is_empty() && s.len() <= 100)
-            .collect::<Vec<_>>();
-        (!names.is_empty()).then(|| names.join(" · "))
-    });
-    Some((ip, location))
-}
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +36,8 @@ pub struct FixedIpExitCheckResult {
     pub exit_ip: String,
     pub expected_ip: String,
     pub matched: bool,
+    pub confirmed: bool,
+    pub sampled_entry: Option<String>,
     pub latency_ms: u32,
     pub endpoint: String,
     pub location: Option<String>,
@@ -249,22 +214,25 @@ pub async fn diagnose_fixed_ip_chain(
             ));
         }
     }
-    let revision = if fixed_ip_cfg.is_ready() && fixed_ip_cfg.local_port.is_none() {
-        Some(routes.revision.as_str())
+    let report = if fixed_ip_cfg.is_ready() {
+        let port = fixed_ip_cfg.local_port;
+        let (proxy, expected, entry) = probe_path(port, &routes.revision, &target).await?;
+        if expected != fixed_ip_cfg.residential.server.trim() || (fixed_ip_cfg.use_three_hop && entry.is_none()) {
+            return Err(route_changed());
+        }
+        let witness = dedicated_witness(port, &routes.revision, &target, &expected).await?;
+        let mut report = chain_diag::diagnose_fixed_ip_chain(&fixed_ip_cfg, mixed_port, Some((proxy, witness))).await;
+        let (_, after, current) = probe_path(port, &routes.revision, &target).await?;
+        if after != expected || current != entry {
+            return Err(route_changed());
+        }
+        if let Some(intel) = report.exit_intel.as_mut() {
+            intel.sampled_entry = entry;
+        }
+        report
     } else {
-        None
+        chain_diag::diagnose_fixed_ip_chain(&fixed_ip_cfg, mixed_port, None).await
     };
-    let probe = if let Some(active) = revision {
-        Some(selected_proxy(active, &target).await?.0)
-    } else {
-        None
-    };
-    let report = chain_diag::diagnose_fixed_ip_chain(&fixed_ip_cfg, mixed_port, probe).await;
-    if let Some(active) = revision {
-        selected_proxy(active, &target).await?;
-    } else if routes.revision != get_exit_routes().await?.revision {
-        return Err(super::coded_error("EXIT_ROUTE_CHANGED", "配置已变更，请重新体检"));
-    }
     Ok(report)
 }
 
@@ -353,7 +321,7 @@ pub async fn fix_fixed_ip_leak_settings() -> CmdResult<FixedIpDiagnostics> {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_exit_routes() -> CmdResult<exit_probe::ExitRoutes> {
-    let runtime = Config::runtime().await.latest_arc();
+    let runtime = Config::runtime().await.data_arc();
     Ok(runtime
         .config
         .as_ref()
@@ -365,7 +333,7 @@ async fn selected_proxy(revision: &str, outbound: &str) -> CmdResult<(reqwest::P
     if !matches!(base.mode, tauri_plugin_mihomo::models::ClashMode::Rule) {
         return Err(super::coded_error("EXIT_CHECK_MODE", "请在规则模式下验证所选出口"));
     }
-    let runtime = Config::runtime().await.latest_arc();
+    let runtime = Config::runtime().await.data_arc();
     runtime
         .config
         .as_ref()
@@ -381,89 +349,87 @@ pub async fn verify_fixed_ip_exit(
     revision: Option<String>,
     family: Option<u8>,
 ) -> CmdResult<FixedIpExitCheckResult> {
-    // Resolving locally would test the client network instead of the selected proxy's egress.
-    let endpoints: &[&str] = match family {
-        None => EXIT_CHECK_ENDPOINTS,
-        Some(4) => &["https://api.ipify.org"],
-        Some(6) => &["https://api6.ipify.org"],
-        Some(_) => return Err(super::coded_error("EXIT_CHECK_FAMILY", "仅支持 IPv4 和 IPv6")),
-    };
     let revision = revision.as_deref().unwrap_or_default();
     let outbound = outbound.as_deref().unwrap_or_default();
-    let (proxy, expected_ip) = if let Some(port) = local_port {
-        let fixed_ip_cfg = Config::fixed_ip().await.latest_arc();
-        if !fixed_ip_cfg.local_ports().any(|p| p == port) {
-            return Err(super::coded_error("FIXED_IP_PORT_INACTIVE", "请先保存并启用此专线"));
+    let (proxy, expected_ip, sampled_entry) = probe_path(local_port, revision, outbound).await?;
+    let witness = dedicated_witness(local_port, revision, outbound, &expected_ip).await?;
+    let (reading, confirmed) = crate::core::exit_check::measure(proxy, witness, family)
+        .await
+        .map_err(|err| super::coded_error("FIXED_IP_EXIT_CHECK_FAILED", err))?;
+    let (_, after, entry) = probe_path(local_port, revision, outbound).await?;
+    if after != expected_ip || entry != sampled_entry {
+        return Err(route_changed());
+    }
+    Ok(FixedIpExitCheckResult {
+        exit_ip: reading.ip.to_string(),
+        matched: crate::core::exit_check::public_ip(&expected_ip) == Some(reading.ip),
+        confirmed,
+        sampled_entry,
+        expected_ip,
+        latency_ms: reading.latency_ms,
+        endpoint: reading.source.to_owned(),
+        location: reading.location,
+    })
+}
+
+fn route_changed() -> super::CommandFailure {
+    super::coded_error("EXIT_ROUTE_CHANGED", "中转或出口已变更，结果已丢弃，请重新实测")
+}
+
+// A local listener can be occupied by another process. Cross-check it through the authenticated route.
+async fn dedicated_witness(
+    port: Option<u16>,
+    revision: &str,
+    outbound: &str,
+    expected: &str,
+) -> CmdResult<Option<reqwest::Proxy>> {
+    if port.is_none() {
+        return Ok(None);
+    }
+    let (proxy, address) = selected_proxy(revision, outbound).await?;
+    if expected != address {
+        return Err(route_changed());
+    }
+    Ok(Some(proxy))
+}
+
+async fn probe_path(
+    port: Option<u16>,
+    revision: &str,
+    outbound: &str,
+) -> CmdResult<(reqwest::Proxy, String, Option<String>)> {
+    let routes = get_exit_routes().await?;
+    if routes.revision != revision {
+        return Err(route_changed());
+    }
+    let (proxy, expected) = if let Some(port) = port {
+        let cfg = Config::fixed_ip().await.data_arc();
+        if !cfg.local_ports().any(|p| p == port) {
+            return Err(route_changed());
         }
-        let residential = fixed_ip_cfg
-            .extra_profiles
-            .iter()
-            .find(|p| p.is_ready() && p.local_port == Some(port))
-            .map_or(&fixed_ip_cfg.residential, |p| &p.residential);
+        let runtime = Config::runtime().await.data_arc();
+        let config = runtime.config.as_ref().ok_or_else(route_changed)?;
+        let expected = exit_probe::pinned_target(config, port, outbound).ok_or_else(route_changed)?;
         let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).stringify_err()?;
-        (proxy, residential.server.trim().to_owned())
+        (proxy, expected)
     } else {
         selected_proxy(revision, outbound).await?
     };
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .user_agent(concat!("AnchorIP/", env!("CARGO_PKG_VERSION")))
-        .build()
+    let entry = if let Some(target) = routes.dialers.get(outbound).and_then(|jump| routes.dialers.get(jump)) {
+        let runtime = Config::runtime().await.data_arc();
+        let mihomo = handle::Handle::mihomo();
+        let view = feat::proxy_view::load_proxy_view(
+            runtime.config.as_ref(),
+            mihomo.get_proxies(),
+            mihomo.get_proxy_providers(),
+        )
+        .await
         .stringify_err()?;
-
-    let mut last_error = String::from("all exit IP endpoints failed");
-    for &endpoint in endpoints {
-        let start = Instant::now();
-        match client.get(endpoint).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.text().await {
-                Ok(body) => {
-                    if let Some((actual, location)) = exit_reading(&body, family) {
-                        if local_port.is_none() {
-                            selected_proxy(revision, outbound).await?;
-                        }
-                        let latency_ms = u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
-                        let matched = expected_ip.parse::<std::net::IpAddr>() == Ok(actual);
-                        return Ok(FixedIpExitCheckResult {
-                            exit_ip: actual.to_string(),
-                            location,
-                            expected_ip,
-                            matched,
-                            latency_ms,
-                            endpoint: endpoint.to_owned(),
-                        });
-                    }
-                    last_error = format!("{endpoint}: invalid exit IP or address family");
-                }
-                Err(err) => last_error = format!("{endpoint}: {err}"),
-            },
-            Ok(resp) => last_error = format!("{endpoint}: HTTP {}", resp.status()),
-            Err(err) => last_error = format!("{endpoint}: {err}"),
-        }
-    }
-
-    Err(super::coded_error("FIXED_IP_EXIT_CHECK_FAILED", last_error))
-}
-
-#[cfg(test)]
-mod exit_tests {
-    use super::exit_reading;
-
-    #[test]
-    fn family_checks_cannot_report_the_other_stack_as_verified() {
-        assert!(exit_reading("203.0.113.10", Some(6)).is_none());
-        assert!(exit_reading("::ffff:203.0.113.10", Some(6)).is_none());
-        assert!(exit_reading("2001:db8::2", Some(4)).is_none());
-        assert!(exit_reading("2001:db8::2", Some(6)).is_some());
-        assert!(exit_reading("127.0.0.1", Some(4)).is_none());
-        assert!(exit_reading("not an address", None).is_none());
-        let json = r#"{"ip":"203.0.113.5","country":"US","city":"Atlanta"}"#;
-        assert_eq!(
-            exit_reading(json, None).and_then(|(_, place)| place).as_deref(),
-            Some("US · Atlanta")
-        );
-    }
+        Some(exit_probe::active_entry(&view, target).ok_or_else(route_changed)?)
+    } else {
+        None
+    };
+    Ok((proxy, expected, entry))
 }
 
 #[tauri::command]

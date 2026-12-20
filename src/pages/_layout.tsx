@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { Outlet, useNavigate } from 'react-router'
 
 import { BaseErrorBoundary } from '@/components/base'
+import { EntryHistoryMonitor } from '@/components/fixed-ip/first-hop-history'
 import { ExitMonitors } from '@/components/fixed-ip/local-ports'
 import { LayoutNotices } from '@/components/layout/layout-notices'
 import { LayoutSidebar } from '@/components/layout/layout-sidebar'
@@ -199,6 +200,7 @@ const Layout = () => {
 
           <div className="layout-content__right">
             <div className="the-content">
+              <EntryHistoryMonitor />
               <ExitMonitors />
               <LayoutNotices
                 checkProxy={OS === 'windows' && !!verge?.enable_system_proxy}

@@ -13,6 +13,7 @@ import type { FixedIpRouteProfile } from '@/services/cmds'
 import {
   connectionOutbound,
   connectionPort,
+  recordedEntry,
   type routeForConnection,
 } from '@/utils/connection-route'
 import { regionLabel } from '@/utils/proxy-region'
@@ -65,12 +66,14 @@ function ActivePath({
   const detail = sample
     ? [
         new Date(sample.checkedAt).toLocaleTimeString(),
-        sample.matched
-          ? '与配置 IP 一致'
-          : sample.expectedIp.includes(':') ||
-              /^\d+(\.\d+){3}$/.test(sample.expectedIp)
-            ? '与代理地址不同，请核对服务商出口'
-            : '代理域名与公网 IP 无法直接比较',
+        !sample.confirmed
+          ? '单一来源，尚未交叉确认'
+          : sample.matched
+            ? '与配置 IP 一致'
+            : sample.expectedIp.includes(':') ||
+                /^\d+(\.\d+){3}$/.test(sample.expectedIp)
+              ? '与代理地址不同，请核对服务商出口'
+              : '代理域名与公网 IP 无法直接比较',
       ].join(' · ')
     : error
       ? '检测失败，请检查规则模式和专线'
@@ -98,8 +101,11 @@ function ActivePath({
             aria-live="polite"
           >
             {sample
-              ? (expired ? '上次线路检测 · ' : '线路实测 IP · ') +
-                (masked ? '••••••' : sample.exitIp)
+              ? (expired
+                  ? '上次线路检测 · '
+                  : sample.confirmed
+                    ? '当前专线实测 IP · '
+                    : '待核对 IP · ') + (masked ? '••••••' : sample.exitIp)
               : '公网 IP 未确认'}
           </Typography>
           <Typography
@@ -211,6 +217,7 @@ export function ConnectionRoute({
   const { matched, configured, historical, note } = route
   const { masked } = useRoutePrivacy()
   const line = matched ?? historical ?? configured
+  const entry = recordedEntry(row.chains)
   const steps = line ? configuredPath(line) : []
   if (line && !configured) steps[0] = ['应用', source || '应用连接']
   return (
@@ -269,10 +276,15 @@ export function ConnectionRoute({
             {line.name}
           </Typography>
           <Typography variant="caption" color="text.secondary">
+            {entry
+              ? '连接建立时入口 · ' + (masked ? '••••••' : entry) + '。'
+              : line.useThreeHop && !configured
+                ? '内核未记录此连接建立时的入口。'
+                : ''}
             {historical
               ? '连接已关闭。下方是同名专线的当前配置，历史地址可能不同。'
               : matched
-                ? '连接已命中住宅代理。入口按当前策略显示，实测 IP 仅代表检测时刻。'
+                ? '下方为当前配置，专线实测仅代表检测时的路径。'
                 : '以下是当前配置，无法确认此连接使用了该出口。'}
           </Typography>
           {matched ? (

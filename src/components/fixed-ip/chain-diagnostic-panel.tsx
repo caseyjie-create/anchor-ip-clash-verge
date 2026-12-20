@@ -68,7 +68,7 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
 
   return (
     <Stack spacing={1.5} sx={{ mt: 1.5 }}>
-      {(!report.overallOk || !intel?.ipMatched) && (
+      {(!report.overallOk || !intel?.confirmed || !intel.ipMatched) && (
         <Alert severity="warning" sx={{ py: 0.5, borderRadius: 1.5 }}>
           {report.summary}
         </Alert>
@@ -177,7 +177,8 @@ export const ChainDiagnosticPanel = ({ report }: ChainDiagnosticPanelProps) => {
                 <Chip size="small" color={badge.color} label={badge.label} />
               </Stack>
               <Typography variant="caption" color="text.secondary">
-                数据来源：{intel.provider} · {intel.latencyMs}ms
+                {intel.confirmed ? '双源一致' : '仅单一来源，未核实'} ·{' '}
+                {intel.provider} · {intel.latencyMs}ms
               </Typography>
             </Stack>
 

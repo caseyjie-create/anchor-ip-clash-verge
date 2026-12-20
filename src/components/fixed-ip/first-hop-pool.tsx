@@ -1,14 +1,70 @@
 import { useState } from 'react'
 
+import { nodeHealth, type EntryTrace } from '@/store/entry-history'
+import type { ProxyNodeView } from '@/types/proxy-view'
 import { classifyDelay } from '@/utils/delay'
 import { proxyRegion, regionLabel } from '@/utils/proxy-region'
 
-import type { RegionChoice } from './first-hop-options'
+import {
+  entryHealthLabel,
+  poolMatches,
+  type RegionChoice,
+} from './first-hop-options'
+
+export function EntryHistory({
+  history,
+  passed,
+  failures,
+  pending,
+}: {
+  history: EntryTrace
+  passed: number
+  failures: number
+  pending: number
+}) {
+  const { changes } = history
+  return (
+    <details className="entry-history">
+      <summary>
+        入口切换记录
+        <span>
+          {changes.length ? `最近 ${changes.length} 次` : '本次运行暂无切换'}
+        </span>
+        <span className="entry-counts">
+          可达 {passed} · 失败 {failures} · 待确认 {pending}
+        </span>
+      </summary>
+      <p>
+        内核每分钟探测入口，延迟相差 10 ms
+        以内可能保留原节点。超过三分钟未更新时显示待复测。公网出口请看专线实测。
+        本次运行仅保留当前优选范围最近 20
+        条记录，时间为发现切换的时刻，后台可能漏记。
+      </p>
+      {changes.length > 0 && (
+        <ol>
+          {changes.map(({ at, from, to, detail }) => (
+            <li key={at}>
+              <time dateTime={new Date(at).toISOString()}>
+                {new Date(at).toLocaleString()}
+              </time>
+              <span>
+                {from} → {to}
+              </span>
+              <small>{detail}</small>
+            </li>
+          ))}
+        </ol>
+      )}
+    </details>
+  )
+}
 
 type Props = {
-  regions: Map<string, Map<string, number>>
+  regions: Map<string, Map<string, ProxyNodeView>>
   duplicates: Map<string, number>
   choices: RegionChoice[]
+  current?: string
+  now?: number
   onChange: (next: RegionChoice[]) => void
 }
 
@@ -16,10 +72,16 @@ export function FirstHopPool({
   regions,
   choices,
   duplicates,
+  current,
+  now,
   onChange,
 }: Props) {
   const [query, setQuery] = useState('')
-  const [active, setActive] = useState('')
+  const [active, setActive] = useState(() =>
+    current
+      ? (choices.find((choice) => poolMatches([choice], current))?.region ?? '')
+      : '',
+  )
   const normalized = query.trim().toLowerCase()
   const allRegions = [
     ...new Set([...regions.keys(), ...choices.map((c) => c.region)]),
@@ -129,13 +191,19 @@ export function FirstHopPool({
             <div role="group" aria-label={regionLabel(code) + '节点'}>
               {names.map((name) => {
                 const copies = duplicates.get(name)
-                const delay = available?.get(name)
-                const status = classifyDelay(delay ?? -1)
+                const record = available?.get(name)
+                const sample = record?.history.at(-1)
+                const status =
+                  now === undefined
+                    ? classifyDelay(sample?.delay ?? -1)
+                    : nodeHealth(sample, now)
+                const selected = name === current
                 return (
-                  <div key={name}>
+                  <div key={name} data-active={selected}>
                     <label>
                       <input
                         type="checkbox"
+                        aria-label={name}
                         checked={
                           !!choice &&
                           (!choice.nodes.length || choice.nodes.includes(name))
@@ -143,29 +211,37 @@ export function FirstHopPool({
                         onChange={(e) => toggleNode(name, e.target.checked)}
                       />
                       <span>{name}</span>
+                      {selected && <b className="entry-current">当前</b>}
                       <small
+                        title={
+                          now !== undefined &&
+                          !copies &&
+                          sample &&
+                          Number.isFinite(Date.parse(sample.time))
+                            ? '内核最近探测 ' +
+                              new Date(sample.time).toLocaleString()
+                            : undefined
+                        }
+                        data-passed={!copies && status === 'measured'}
                         data-warn={
                           !!copies ||
-                          delay === undefined ||
+                          !record ||
                           status === 'timeout' ||
                           status === 'error'
                         }
                       >
-                        {delay === undefined
-                          ? '已移除'
+                        {!record
+                          ? '未找到'
                           : copies
                             ? copies + ' 个同名节点'
                             : status === 'measured'
-                              ? delay + ' ms'
-                              : {
-                                  testing: '测速中',
-                                  error: '失败',
-                                  timeout: '超时',
-                                  untested: '未测',
-                                }[status]}
+                              ? (now === undefined ? '示例 · ' : '可达 · ') +
+                                sample?.delay +
+                                ' ms'
+                              : entryHealthLabel[status]}
                       </small>
                     </label>
-                    {delay !== undefined && (
+                    {!!record && (
                       <button
                         type="button"
                         aria-label={regionLabel(code) + '仅选' + name}

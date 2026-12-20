@@ -102,8 +102,10 @@ requests, installation statistics or provider click reports.
   `api.anchor-ip.cc` and GitHub. Automatic checks can be disabled separately
   in settings. Installer downloads use `dl.anchor-ip.cc` or GitHub Releases.
 - **Fixed IP protection check** compares connections and DNS and IPv6 settings
-  locally. Starting a check also queries an external IP service such as
-  `api.ipapi.is` through the selected line. The screenshot control masks
+  locally. A manual check sends queries through the selected line to services
+  such as `api.ipapi.is`, `ipwho.is` or `ipinfo.io`. It compares the returned address
+  with a response from `api.ip.sb` or `api.ipify.org`. Each provider can see the
+  source address and time of the request. The screenshot control masks
   address fields in the overview and application routing views. It does not
   change what the network or external services can see.
 - **IP information card & latency/link tests**: Queries third-party IP echo
@@ -113,7 +115,14 @@ requests, installation statistics or provider click reports.
   the approximate city and country from ipinfo.io. Periodic checks require
   enabling monitoring for that line. While monitoring is enabled, the client
   keeps the last successful IP for that line and port in local WebView storage
-  to compare across restarts. Disabling monitoring clears that reference.
+  to compare across restarts. Checks run on enablement, on observed route
+  changes, periodically and on reconnection or focus. Only cross-checked
+  results update the stored value. Disabling monitoring clears that value.
+- **User-confirmed exit address** is stored separately in local WebView storage
+  with the line ID, proxy host and port. It remains until you remove it using
+  the reference dialog for that endpoint or clear local WebView storage.
+  Changing the endpoint selects a separate reference. The client keeps up to
+  20 observed entry changes per line in memory for the current session.
 - **mihomo core update / WebDAV backup**: Only triggered when you explicitly
   initiate or configure them.
 

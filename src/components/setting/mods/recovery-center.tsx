@@ -1,6 +1,7 @@
 import { RestoreRounded } from '@mui/icons-material'
 import {
   Alert,
+  Box,
   Button,
   Dialog,
   DialogActions,
@@ -16,6 +17,7 @@ import {
 import { use, useState } from 'react'
 import useSWR from 'swr'
 
+import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import {
   importFixedIpBundle,
   recoveryStatus,
@@ -28,10 +30,15 @@ import {
 import { mutate } from '@/services/mutate'
 import { errorDetail } from '@/services/notice-service'
 import { readTransferFile, saveTransferFile } from '@/services/recovery-files'
+import { regionLabel } from '@/utils/proxy-region'
 
 import { SettingsSearchContext } from '../settings-search-context'
 
 type TransferFile = Awaited<ReturnType<typeof readTransferFile>>
+type RecoveryPoint = Awaited<
+  ReturnType<typeof recoveryStatus>
+>['points'][number]
+type Entry = RecoveryPoint['entries'][number]['current']
 const savedTime = (time?: number | null) =>
   time ? new Date(time * 1000).toLocaleString() : '时间未知'
 type Action = {
@@ -39,6 +46,84 @@ type Action = {
   warning: string
   apply: () => Promise<unknown>
   subscription?: boolean
+  point?: RecoveryPoint
+}
+
+function EntryChoice({ entry }: { entry: Entry }) {
+  switch (entry.mode) {
+    case 'absent':
+      return '无此专线'
+    case 'twoHop':
+      return '两跳 · 不经订阅节点'
+    case 'named':
+      return entry.value || '未指定入口'
+    case 'regions': {
+      const summary = entry.value.map(
+        ({ region, nodes }) =>
+          regionLabel(region) +
+          (nodes.length ? `指定 ${nodes.length} 个` : '全部'),
+      )
+      const count = entry.value.reduce((n, item) => n + item.nodes.length, 0)
+      const names = entry.value
+        .filter((region) => region.nodes.length)
+        .map(({ region, nodes }) => (
+          <div key={region}>
+            {regionLabel(region)} · {nodes.join('、')}
+          </div>
+        ))
+      return (
+        <>
+          {summary.join(' · ')}
+          {count > 4 ? (
+            <details>
+              <summary style={{ cursor: 'pointer' }}>
+                查看 {count} 个指定节点
+              </summary>
+              {names}
+            </details>
+          ) : (
+            names
+          )}
+        </>
+      )
+    }
+  }
+}
+
+function EntryChanges({ point }: { point: RecoveryPoint }) {
+  const { masked } = useRoutePrivacy()
+  if (!point.entries?.length) return null
+  if (masked) {
+    return <Typography variant="caption">截图隐私已隐藏入口差异</Typography>
+  }
+  return point.entries.map(({ line, current, restored }) => (
+    <Box
+      key={line}
+      sx={{
+        typography: 'body2',
+        display: 'grid',
+        gridTemplateColumns: 'auto minmax(0, 1fr)',
+        columnGap: 1.5,
+        rowGap: 0.25,
+        overflowWrap: 'anywhere',
+        pt: 0.5,
+      }}
+    >
+      <strong style={{ gridColumn: '1 / -1' }}>{line} · 中转入口</strong>
+      <Typography variant="inherit" color="text.secondary">
+        当前
+      </Typography>
+      <div>
+        <EntryChoice entry={current} />
+      </div>
+      <Typography variant="inherit" color="primary">
+        恢复后
+      </Typography>
+      <div>
+        <EntryChoice entry={restored} />
+      </div>
+    </Box>
+  ))
 }
 
 export function RecoveryCenter({ initialOpen }: { initialOpen: boolean }) {
@@ -77,6 +162,12 @@ function RecoveryDialog({ close }: { close: () => void }) {
   const canImport = file && password.length > 0 && !busy
   const latest = data?.latest
   const previous = data?.previous
+  const latestPoint = data?.points.find((point) => !point.previous)
+  const previousPoint = data?.points.find((point) => point.previous)
+  const sharedTime =
+    previous !== latest &&
+    latestPoint?.saved != null &&
+    latestPoint.saved === previousPoint?.saved
   const otherBackups = Array.from(settings ?? []).find(
     (dialog) => dialog.id === 'backup-viewer',
   )
@@ -205,6 +296,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         onClick={() =>
                           setAction({
                             label: '恢复最近有效配置',
+                            point: latestPoint,
                             warning:
                               '恢复所有专线、规则和应用绑定，将重新加载内核。',
                             apply: () => restoreFixedSnapshot(false, latest),
@@ -221,6 +313,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         onClick={() =>
                           setAction({
                             label: '回到上一版专线',
+                            point: previousPoint,
                             warning:
                               '当前专线、规则和应用绑定将换回上次保存前的配置。',
                             apply: () => restoreFixedSnapshot(true, previous),
@@ -252,6 +345,12 @@ function RecoveryDialog({ close }: { close: () => void }) {
                       </Typography>
                     )}
                   </Stack>
+                  {sharedTime && (
+                    <Typography color="text.secondary" variant="body2">
+                      两份备份均写于 {savedTime(latestPoint.saved)}
+                      。上一版保留了这次保存前的配置。
+                    </Typography>
+                  )}
                   {data.points
                     ?.filter((point) => !point.previous || previous !== latest)
                     .map((point) => (
@@ -267,8 +366,8 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         }}
                       >
                         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          {point.previous ? '上一版' : '最近有效配置'} ·{' '}
-                          {savedTime(point.saved)}
+                          {point.previous ? '上一版' : '最近有效配置'}
+                          {!sharedTime && ' · 备份于 ' + savedTime(point.saved)}
                         </Typography>
                         <Typography variant="body2" color="text.secondary">
                           {point.lines} 条专线 · {point.services} 项预设 ·{' '}
@@ -279,6 +378,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                             与当前配置不同的项目 · {point.changes.join('、')}
                           </Typography>
                         )}
+                        <EntryChanges point={point} />
                       </Stack>
                     ))}
                   <Divider />
@@ -490,7 +590,10 @@ function RecoveryDialog({ close }: { close: () => void }) {
       {action && (
         <Dialog open onClose={() => setAction(undefined)} maxWidth="xs">
           <DialogTitle>{action.label}</DialogTitle>
-          <DialogContent>{action.warning}</DialogContent>
+          <DialogContent>
+            {action.warning}
+            {action.point && <EntryChanges point={action.point} />}
+          </DialogContent>
           <DialogActions>
             <Button onClick={() => setAction(undefined)}>取消</Button>
             <Button variant="contained" onClick={() => confirm(action)}>

@@ -27,11 +27,21 @@ import {
 } from '@/components/connection/dispatch-records'
 import { configuredPath } from '@/components/fixed-ip/line-status'
 import { ExitLabel, VerifyExits } from '@/components/fixed-ip/live-exit'
+import {
+  applicationBusiness,
+  businessLabel,
+  businessMatcher,
+} from '@/components/fixed-ip/protection-scope'
 import { useConnectionData } from '@/hooks/use-connection-data'
-import { type FixedIpRouteProfile, getFixedIpConfig } from '@/services/cmds'
+import {
+  type FixedIpRouteProfile,
+  getFixedIpConfig,
+  getFixedIpPresetCatalog,
+} from '@/services/cmds'
 import {
   configuredLines,
   connectionOutbound,
+  recordedEntry,
   connectionPort,
   endpointAddress,
   indexLines,
@@ -41,7 +51,6 @@ import {
 } from '@/utils/connection-route'
 import parseTraffic from '@/utils/parse-traffic'
 import { processBasename } from '@/utils/process-bindings'
-import { isAuthorizedBackup } from '@/utils/traffic-classifier'
 
 import type { RouteDemo } from './route-demo'
 import { RouteTrack } from './route-track'
@@ -102,6 +111,7 @@ function rankApplication(
   lines: ReadonlyMap<string, FixedIpRouteProfile>,
   blocked: Set<string> | undefined,
   enabled: boolean,
+  match?: ReturnType<typeof businessMatcher>,
 ) {
   const bound = enabled ? app.bindings.find((line) => line.enabled) : undefined
   const rows = app.active.length ? app.active : app.closed
@@ -110,35 +120,30 @@ function rankApplication(
   const exit = primary && connectionOutbound(primary.chains)
   const mixed = rows.some((row) => connectionOutbound(row.chains) !== exit)
   const blockedEntry = !!bound && blocked?.has(bound.id)
-  let backups = 0
-  let missed = false
-  if (bound) {
-    for (const row of app.active) {
-      if (residentialLine(row, lines)?.id === bound.id) continue
-      if (
-        !connectionPort(row.metadata) &&
-        isAuthorizedBackup(row.chains, bound, lines)
-      )
-        backups++
-      else missed = true
-    }
-  }
-  const background =
-    !app.bindings.length &&
-    !fixed &&
-    (!key || key === '内核中转' || systemProcess.test(key))
+  const business =
+    match && key !== '内核中转'
+      ? applicationBusiness(app.active, match)
+      : undefined
+  const missed = !!business?.misses
+  const backups = business?.backup ?? 0
   const warning = blockedEntry
     ? '中转已阻断'
     : missed
-      ? '绑定未命中'
-      : backups
-        ? '使用备用'
-        : mixed && app.active.length
-          ? '多出口'
+      ? '业务未命中'
+      : business?.blocked
+        ? '业务已拦截'
+        : backups
+          ? '使用备用'
           : ''
+  const background =
+    !business?.total &&
+    !app.bindings.length &&
+    !fixed &&
+    (!key || key === '内核中转' || systemProcess.test(key))
+  const badge = warning || (mixed && app.active.length ? '多出口' : '')
   const rank = background
     ? 6
-    : blockedEntry || missed
+    : blockedEntry || missed || business?.blocked
       ? 0
       : backups || (mixed && fixed && app.active.length)
         ? 1
@@ -149,7 +154,16 @@ function rankApplication(
             : app.bindings.length
               ? 4
               : 5
-  return { id: key, item: app, background, primary, warning, backups, rank }
+  return {
+    id: key,
+    item: app,
+    background,
+    primary,
+    warning,
+    badge,
+    business,
+    rank,
+  }
 }
 
 function AppTraffic({ app }: { app: Application }) {
@@ -242,9 +256,21 @@ function LiveDispatch({
     response: { data },
   } = useConnectionData({ enabled: true })
   const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
+  const { data: catalog } = useSWR(
+    config?.enabled ? ['getFixedIpPresetCatalog'] : null,
+    () => getFixedIpPresetCatalog(false),
+    { revalidateOnFocus: false },
+  )
   const navigate = useNavigate()
   const { masked } = useRoutePrivacy()
   const lines = useMemo(() => configuredLines(config), [config])
+  const match = useMemo(
+    () =>
+      config?.enabled
+        ? businessMatcher(indexLines(lines), catalog, config.excludedDomains)
+        : undefined,
+    [lines, catalog, config],
+  )
   const { blockedLines, requestBinding, dialog } = useProcessBinding(
     lines,
     masked,
@@ -260,6 +286,7 @@ function LiveDispatch({
         navigate={navigate}
         masked={masked}
         requestBinding={requestBinding}
+        match={match}
       />
       {dialog}
     </>
@@ -276,6 +303,7 @@ function DispatchPanel({
   requestBinding,
   blockedLines,
   masked = false,
+  match,
 }: DispatchProps & {
   data: Pick<RouteDemo, 'activeConnections' | 'closedConnections'>
   lines: FixedIpRouteProfile[]
@@ -283,6 +311,7 @@ function DispatchPanel({
   navigate?: ReturnType<typeof useNavigate>
   blockedLines?: Set<string>
   masked?: boolean
+  match?: ReturnType<typeof businessMatcher>
   requestBinding?: (name: string, line: FixedIpRouteProfile) => void
 }) {
   const detailsRef = useRef<ConnectionDetailRef>(null)
@@ -369,7 +398,7 @@ function DispatchPanel({
     if (r.metadata.type === 'Inner') return '内部中转 · ' + outbound
     const line = lineOf(r)
     return line
-      ? line.name + ' · ' + endpointAddress(line.residential)
+      ? line.name + ' · 当前配置 ' + endpointAddress(line.residential)
       : outbound
   }
   const matches = (row: IConnectionsItem) => {
@@ -389,7 +418,7 @@ function DispatchPanel({
     )
   }
   const ranked = Array.from(groups, ([id, item]) =>
-    rankApplication(id, item, byLeaf, blockedLines, enabled && !demo),
+    rankApplication(id, item, byLeaf, blockedLines, enabled && !demo, match),
   )
   if (!demo)
     ranked.sort(
@@ -418,7 +447,6 @@ function DispatchPanel({
     key !== undefined && selection?.app === key ? selection : undefined
   const bound = enabled ? app?.bindings.find((line) => line.enabled) : undefined
   const {
-    hits,
     mixed,
     activeCount,
     closedCount,
@@ -443,11 +471,23 @@ function DispatchPanel({
     setSelected(key)
     setSelection(undefined)
   }
-  const backupHits = current?.backups ?? 0
-  const missedBinding = !!bound && hits + backupHits < (app?.active.length ?? 0)
+  const business = current?.business
+  const backupHits = business?.backup ?? 0
+  const context = (record: IConnectionsItem) =>
+    !match || closed || record.metadata.type === 'Inner'
+      ? ''
+      : {
+          hits: '业务 · 命中',
+          misses: '业务 · 未命中',
+          blocked: '业务 · 已拦截',
+          backup: '业务 · 指定备用',
+          outside: '其他请求',
+          unresolved: '业务 · 出口待确认',
+          unknown: '待确认',
+        }[match(record)]
   const primaryExit = app?.active[0] && connectionOutbound(app.active[0].chains)
   const routeSummary = mixed
-    ? '混合出口'
+    ? '多出口'
     : backupHits
       ? '已切至指定备用'
       : !primaryExit
@@ -565,7 +605,7 @@ function DispatchPanel({
             </div>
           )}
           <div className="dispatch-list">
-            {visible.map(({ id, item, primary, warning }) => {
+            {visible.map(({ id, item, primary, warning, badge }) => {
               const summary = primary
                 ? exitLabel(primary)
                 : item.bindings.map(bindingName).join('、')
@@ -587,8 +627,8 @@ function DispatchPanel({
                         item.active[0].chains[0]
                       ) : (
                         <>
-                          {warning
-                            ? warning + ' · '
+                          {badge
+                            ? badge + ' · '
                             : item.active.length
                               ? item.bindings.length
                                 ? '已绑定 · '
@@ -729,35 +769,26 @@ function DispatchPanel({
                   {!!app.active.length && (
                     <div
                       className="dispatch-routing"
-                      data-mixed={mixed || missedBinding || backupHits > 0}
+                      data-mixed={!!current?.warning || !!business?.unknown}
                     >
-                      <strong>整个应用</strong>
-                      <span>{routeSummary}</span>
-                      <span>
-                        {hits + backupHits}/{app.active.length} 条活动连接命中
-                        {backupHits
-                          ? '绑定专线或备用'
-                          : bound
-                            ? '绑定专线'
-                            : '专线'}
-                      </span>
+                      <strong>
+                        {routeSummary} · {app.active.length} 条连接
+                      </strong>
+                      {business && <span>{businessLabel(business)}</span>}
                     </div>
                   )}
-                  {missedBinding || backupHits > 0 ? (
+                  {business?.misses || backupHits > 0 ? (
                     <small>
                       {backupHits > 0 &&
                         backupHits + ' 条连接正使用指定备用专线，出口已切换。'}
-                      {app.active.length > hits + backupHits && (
-                        <>
-                          {app.active.length - hits - backupHits}{' '}
-                          条活动连接未命中绑定专线，请检查回退策略、排除域名和旧连接。
-                        </>
-                      )}
+                      {!!business?.misses &&
+                        '有业务连接未命中指定专线，请检查策略和已有连接。'}
                     </small>
                   ) : (
-                    mixed && (
+                    mixed &&
+                    business && (
                       <small>
-                        不同网站可能使用不同出口，选择下方出口可查看对应目标。
+                        业务范围按当前端口、进程和网站规则判断。其他请求可使用不同出口。
                       </small>
                     )
                   )}
@@ -851,6 +882,7 @@ function DispatchPanel({
                                 <ExitLabel
                                   line={lineOf(first)}
                                   outbound={connectionOutbound(first.chains)}
+                                  recorded={recordedEntry(first.chains)}
                                 />
                               </>
                             )}
@@ -876,6 +908,7 @@ function DispatchPanel({
                         <option key={r.id} value={r.id}>
                           {[
                             closed ? '已关闭' : '',
+                            context(r),
                             masked ? '目标 ' + (index + 1) : destination(r),
                             r.metadata.network.toUpperCase(),
                             demo ? '' : exitLabel(r),

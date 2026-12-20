@@ -476,6 +476,8 @@ export type ExitIpIntelligence_Deserialize = {
   exitIp: string
   expectedIp: string
   ipMatched: boolean
+  confirmed: boolean
+  sampledEntry?: string | null
   country?: string | null
   city?: string | null
   timezone?: string | null
@@ -495,6 +497,8 @@ export type ExitIpIntelligence_Serialize = {
   exitIp: string
   expectedIp: string
   ipMatched: boolean
+  confirmed: boolean
+  sampledEntry: string | null
   country: string | null
   city: string | null
   timezone: string | null
@@ -630,6 +634,8 @@ export type FixedIpExitCheckResult_Deserialize = {
   exitIp: string
   expectedIp: string
   matched: boolean
+  confirmed: boolean
+  sampledEntry?: string | null
   latencyMs: number
   endpoint: string
   location?: string | null
@@ -639,6 +645,8 @@ export type FixedIpExitCheckResult_Serialize = {
   exitIp: string
   expectedIp: string
   matched: boolean
+  confirmed: boolean
+  sampledEntry: string | null
   latencyMs: number
   endpoint: string
   location: string | null
@@ -698,6 +706,7 @@ export type FixedPointSummary_Deserialize = {
   services: number
   bindings: number
   changes: string[]
+  entries: RecoveryEntryChange[]
 }
 
 export type FixedPointSummary_Serialize = {
@@ -707,6 +716,7 @@ export type FixedPointSummary_Serialize = {
   services: number
   bindings: number
   changes: string[]
+  entries: RecoveryEntryChange[]
 }
 
 export type HopDiagnosticStage =
@@ -1529,6 +1539,18 @@ export type PurityGrade =
   | 'datacenterWarning'
   | 'mismatch'
   | 'unknown'
+
+export type RecoveryEntry =
+  | { mode: 'absent' }
+  | { mode: 'twoHop' }
+  | { mode: 'named'; value: string }
+  | { mode: 'regions'; value: FirstHopRegionSelection[] }
+
+export type RecoveryEntryChange = {
+  line: string
+  current: RecoveryEntry
+  restored: RecoveryEntry
+}
 
 export type RecoveryStatus =
   | RecoveryStatus_Serialize

@@ -9,6 +9,7 @@ import { getFixedIpConfig } from '@/services/cmds'
 
 import {
   autoHopNode,
+  entryRegions,
   firstHopIssue,
   type EntrySelection,
 } from './first-hop-options'
@@ -49,7 +50,10 @@ export function FirstHopSetup() {
           ? '当前由本机直连 VPS。确认后将增加订阅中转。'
           : '本机 → 订阅节点 → 跳板 VPS → 固定 IP。这里只修改主专线中转。'}
       </p>
-      {available ? (
+      {(available ||
+        (!isProxyViewError &&
+          proxyView &&
+          entryRegions(selection).length > 0)) && (
         <>
           <FirstHopPicker
             view={proxyView}
@@ -83,7 +87,8 @@ export function FirstHopSetup() {
             <span>确认应用后才改变线路。更换入口不会修改固定 IP 配置。</span>
           </div>
         </>
-      ) : (
+      )}
+      {!available && (
         <>
           <p>
             {isProxyViewError

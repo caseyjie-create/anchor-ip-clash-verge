@@ -11,6 +11,7 @@ import {
   type FixedIpConfig,
   type FixedIpRouteProfile,
 } from '@/services/cmds'
+import { nodeHealth } from '@/store/entry-history'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
   configuredLines,
@@ -24,6 +25,8 @@ import {
   regionLabel,
 } from '@/utils/proxy-region'
 
+import { getEntryGeneration, useEntryGeneration } from './first-hop-history'
+import { entryHealthLabel, memberName, poolMatches } from './first-hop-options'
 import { lineEvidence, linePolicy } from './line-evidence'
 
 export function useLineVerdict(
@@ -85,19 +88,7 @@ export function useLineVerdict(
   }
 }
 
-export function memberName(view: ProxyViewV1 | undefined, name: string) {
-  const seen = new Set<string>()
-  while (view && name && !seen.has(name)) {
-    seen.add(name)
-    const group =
-      view.global?.name === name
-        ? view.global
-        : view.groups.find((g) => g.name === name)
-    if (!group?.now || group.type === 'LoadBalance') break
-    name = group.now
-  }
-  return name
-}
+export { memberName }
 
 type Route = Pick<
   FixedIpConfig,
@@ -132,22 +123,29 @@ export function autoEntry(
   code?: string,
   pool?: FixedIpConfig['firstHopPool'],
   id = 'main',
+  upstream?: string,
 ) {
   const label =
     (pool?.length ? poolLabel(pool) : regionLabel(code ?? '')) + '优选 · '
   const target = pool?.length ? poolGroupName(id) : autoGroupName(code ?? '')
+  if (upstream !== target) return { status: label + '等待内核确认' }
   const group = view?.groups.find(({ name }) => name === target)
   if (!group) return { status: label + '等待内核更新' }
   const node = group.now
   if (!node || /^(REJECT|REJECT-DROP|DIRECT|COMPATIBLE|PASS)$/i.test(node))
     return { status: label + '暂无可用节点' }
-  const member = group.members.find((m) => m.name === node)
+  const choices = pool?.length ? pool : [{ region: code ?? '', nodes: [] }]
+  if (!poolMatches(choices, node)) return { status: label + '节点不在已选范围' }
+  const members = group.members.filter((m) => m.name === node)
+  if (members.length > 1) return { status: label + node + ' · 同名节点待确认' }
+  const member = members[0]
   const record = member?.kind === 'node' && view?.records[member.recordId]
   if (!record) return { status: label + '节点待确认' }
-  const delay = record.history.at(-1)?.delay
-  if (delay === undefined) return { node, status: label + node + ' · 等待测速' }
-  if (delay <= 0 || delay >= 10000) return { status: label + '入口测速失败' }
-  return { node, status: label + node + ' · ' + delay + ' ms', available: true }
+  const sample = record.history.at(-1)
+  const health = nodeHealth(sample, Date.now())
+  const detail =
+    health === 'measured' ? sample?.delay + ' ms' : entryHealthLabel[health]
+  return { status: label + node + ' · ' + detail }
 }
 export type Line = { port?: number; profileId?: string; outbound?: string }
 
@@ -220,14 +218,32 @@ export const sampleExit = async (
   outbound?: string,
   runtime?: string,
   family?: 4 | 6,
+  entry?: string,
 ) => {
   try {
+    const result = await verifyFixedIpExit(port, outbound, runtime, family)
+    if ((result.sampledEntry ?? undefined) !== entry)
+      return {
+        error: '当前入口与检测路径不同，请刷新后重新实测',
+        checkedAt: Date.now(),
+      }
     return {
-      ...(await verifyFixedIpExit(port, outbound, runtime, family)),
+      ...result,
       checkedAt: Date.now(),
     }
   } catch (error) {
-    return { error: error || '检测失败', checkedAt: Date.now() }
+    const reason =
+      typeof error === 'object' && error !== null && 'detail' in error
+        ? String(error.detail)
+        : String(error)
+    return {
+      error: reason.includes('不同的公网 IP')
+        ? '两个来源返回不同的公网 IP，请核对出口或分别实测 IPv4、IPv6'
+        : reason.includes('变更')
+          ? '检测期间线路已变更，请重新实测'
+          : '未取得有效公网 IP，请检查线路后重试',
+      checkedAt: Date.now(),
+    }
   }
 }
 // Scope in-flight requests and cached IPs to the saved config without serializing credentials.
@@ -248,9 +264,10 @@ export function exitSampleKey(
     profileId,
     port,
     revisions.get(config),
-    port ? undefined : outbound,
+    outbound,
     runtime,
     entry,
+    getEntryGeneration(outbound),
   ] as const
 }
 
@@ -270,7 +287,8 @@ export function useSampleExpired(time?: number) {
   )
   useEffect(() => {
     if (!time) return
-    const delay = Math.max(0, time + 300_000 - Date.now())
+    const now = Date.now()
+    const delay = time > now ? 0 : Math.max(0, time + 300_000 - now)
     const timer = window.setTimeout(() => setExpired(time), delay)
     return () => window.clearTimeout(timer)
   }, [time])
@@ -287,11 +305,16 @@ export function lineTarget(
 }
 export function useExitTarget(line: Line) {
   const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
-  const { data: routes } = useExitRoutes()
+  const { data: routes, error: routeError } = useExitRoutes()
   const outbound = line.outbound ?? lineTarget(config, line.profileId)
+  useEntryGeneration(outbound)
+  const { proxyView, isProxyViewError } = useProxiesData()
   const supported =
-    !!line.port || !!(outbound && routes?.targets.includes(outbound))
-  const { proxyView } = useProxiesData()
+    !routeError &&
+    !isProxyViewError &&
+    !!outbound &&
+    !!routes &&
+    (!!line.port || routes.targets.includes(outbound))
   const blocked = blockedRoute(routes, outbound, proxyView)
   const key =
     supported && !blocked
@@ -349,7 +372,8 @@ export function useExitSample(line: Line) {
   const { data } = useSWR<Awaited<ReturnType<typeof sampleExit>>>(key, null)
   const { trigger, isMutating } = useSWRMutation(
     key,
-    () => sampleExit(line.port, outbound, routes?.revision),
+    () =>
+      sampleExit(line.port, outbound, routes?.revision, undefined, key?.[6]),
     {
       populateCache: true,
       revalidate: false,
@@ -361,7 +385,11 @@ export function useExitSample(line: Line) {
     routes,
     blocked,
     available: !!key,
-    data: failed ? undefined : data,
+    sampledTarget: key?.[6],
+    data:
+      failed || (data?.sampledEntry ?? undefined) !== key?.[6]
+        ? undefined
+        : data,
     error: failed ? data.error : undefined,
     mutate: trigger,
     isValidating: isMutating,

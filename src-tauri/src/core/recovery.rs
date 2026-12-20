@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use clash_verge_config_render::FixedIpConfig;
+use clash_verge_config_render::{FixedIpConfig, FixedIpRouteProfile, fixed_ip::FirstHopRegionSelection};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -45,6 +45,106 @@ pub struct FixedPointSummary {
     services: usize,
     bindings: usize,
     changes: Vec<String>,
+    entries: Vec<RecoveryEntryChange>,
+}
+
+#[derive(Serialize, specta::Type)]
+pub struct RecoveryEntryChange {
+    line: String,
+    current: RecoveryEntry,
+    restored: RecoveryEntry,
+}
+
+#[derive(Serialize, specta::Type, PartialEq)]
+#[serde(tag = "mode", content = "value", rename_all = "camelCase")]
+enum RecoveryEntry {
+    Absent,
+    TwoHop,
+    Named(String),
+    Regions(Vec<FirstHopRegionSelection>),
+}
+
+fn entry_label(name: &str) -> String {
+    if name.contains([':', '/', '\\', '@', '?', '='])
+        || name.chars().any(char::is_control)
+        || name.parse::<std::net::IpAddr>().is_ok()
+        || name.split_whitespace().any(|word| word.is_ascii() && word.len() > 32)
+    {
+        return "名称已隐藏".to_owned();
+    }
+    name.to_owned()
+}
+
+fn entry(
+    three_hop: bool,
+    target: &str,
+    region: Option<&str>,
+    pool: Option<&[FirstHopRegionSelection]>,
+) -> RecoveryEntry {
+    if !three_hop {
+        return RecoveryEntry::TwoHop;
+    }
+    if let Some(pool) = pool {
+        return RecoveryEntry::Regions(
+            pool.iter()
+                .map(|selection| FirstHopRegionSelection {
+                    region: selection.region.clone(),
+                    nodes: selection.nodes.iter().map(|s| entry_label(s)).collect(),
+                })
+                .collect(),
+        );
+    }
+    if let Some(region) = region {
+        return RecoveryEntry::Regions(vec![FirstHopRegionSelection {
+            region: region.to_owned(),
+            nodes: vec![],
+        }]);
+    }
+    RecoveryEntry::Named(entry_label(target))
+}
+
+fn entry_changes(current: &FixedIpConfig, point: &FixedIpConfig) -> Vec<RecoveryEntryChange> {
+    let main = |config: &FixedIpConfig| {
+        if config.vps.server.trim().is_empty() && config.residential.server.trim().is_empty() {
+            return RecoveryEntry::Absent;
+        }
+        entry(
+            config.use_three_hop,
+            &config.first_hop_target,
+            config.first_hop_region.as_deref(),
+            config.first_hop_pool.as_deref(),
+        )
+    };
+    let mut changes = Vec::new();
+    let mut compare = |line: String, current: RecoveryEntry, restored: RecoveryEntry| {
+        if current != restored {
+            changes.push(RecoveryEntryChange {
+                line,
+                current,
+                restored,
+            });
+        }
+    };
+    compare("主专线".to_owned(), main(current), main(point));
+    let extra = |line: &FixedIpRouteProfile| {
+        entry(
+            line.use_three_hop,
+            &line.first_hop_target,
+            line.first_hop_region.as_deref(),
+            line.first_hop_pool.as_deref(),
+        )
+    };
+    let mut restored: std::collections::BTreeMap<_, _> = point.extra_profiles.iter().map(|p| (&p.id, p)).collect();
+    for (index, line) in current.extra_profiles.iter().enumerate() {
+        let next = restored.remove(&line.id).map_or(RecoveryEntry::Absent, extra);
+        let label = format!("附加专线 {} {}", index + 1, entry_label(&line.name));
+        compare(label, extra(line), next);
+    }
+    for (index, line) in restored.into_values().enumerate() {
+        let label = format!("恢复的专线 {} {}", index + 1, entry_label(&line.name));
+        compare(label, RecoveryEntry::Absent, extra(line));
+    }
+    changes
 }
 
 async fn saved_time(path: &Path) -> Option<u64> {
@@ -92,6 +192,7 @@ fn describe_point(
         previous,
         saved,
         changes,
+        entries: entry_changes(current, point),
         lines: usize::from(primary) + point.extra_profiles.len(),
         services: point.preset_ids.len() + point.extra_profiles.iter().map(|p| p.preset_ids.len()).sum::<usize>(),
         bindings: point.process_names.len()
@@ -361,6 +462,31 @@ pub async fn transfer_subscriptions(bundle: String, passphrase: String) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_second_backups_show_rollback_direction_without_proxy_credentials() -> Result<()> {
+        let current: FixedIpConfig = serde_json::from_value(serde_json::json!({
+            "vps": {"server":"private.example", "password":"secret"},
+            "firstHopPool":[{"region":"JP","nodes":[]},{"region":"US","nodes":["US 02"]}],
+            "extraProfiles":[{"id":"test","name":"Work","useThreeHop":false}]
+        }))?;
+        let mut prior = current.clone();
+        prior.first_hop_pool = None;
+        prior.first_hop_region = Some("KR".into());
+        prior.extra_profiles[0].use_three_hop = true;
+        prior.extra_profiles[0].first_hop_target = "https://private.example/token".into();
+        let latest = describe_point(false, Some(42), &current, &current);
+        let previous = describe_point(true, Some(42), &prior, &current);
+        assert!(latest.entries.is_empty());
+        assert_eq!(previous.saved, latest.saved);
+        let value = serde_json::to_value(previous)?;
+        assert_eq!(value["entries"][0]["current"]["value"][1]["nodes"][0], "US 02");
+        assert_eq!(value["entries"][0]["restored"]["value"][0]["region"], "KR");
+        assert_eq!(value["entries"][1]["current"]["mode"], "twoHop");
+        assert!(!value.to_string().contains("private.example"));
+        assert!(!value.to_string().contains("secret"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn incomplete_update_keeps_previous_point_and_corruption_is_rejected() -> Result<()> {

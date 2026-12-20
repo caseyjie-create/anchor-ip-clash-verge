@@ -5,7 +5,7 @@ import useSWRMutation from 'swr/mutation'
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import { getFixedIpConfig, getFixedIpDiagnostics } from '@/services/cmds'
 
-import { sampleExit, useExitTarget } from './line-status'
+import { sampleExit, useExitTarget, useSampleExpired } from './line-status'
 
 function useFamilyCheck(
   target: ReturnType<typeof useExitTarget>,
@@ -19,7 +19,7 @@ function useFamilyCheck(
   )
   const { trigger, isMutating } = useSWRMutation(
     familyKey,
-    () => sampleExit(key?.[2], outbound, routes?.revision, family),
+    () => sampleExit(key?.[2], outbound, routes?.revision, family, key?.[6]),
     { populateCache: true, revalidate: false },
   )
   return { data, trigger, isMutating }
@@ -34,6 +34,7 @@ function FamilyReading({
 }) {
   const { data, isMutating } = check
   const { masked } = useRoutePrivacy()
+  const expired = useSampleExpired(data?.checkedAt)
   const failed = data && 'error' in data
   return (
     <Typography
@@ -42,7 +43,8 @@ function FamilyReading({
       color={failed ? 'warning.main' : 'text.primary'}
       sx={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}
     >
-      <b>IPv{family}</b>{' '}
+      <b>IPv{family}</b>
+      {expired && !isMutating ? ' 历史检测' : ''}{' '}
       {isMutating
         ? '检测中…'
         : !data

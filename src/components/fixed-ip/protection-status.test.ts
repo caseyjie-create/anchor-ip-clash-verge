@@ -1,0 +1,79 @@
+import { expect, it } from 'vitest'
+
+import { protectionStatus } from './protection-status'
+
+const sample = {
+  confirmed: true,
+  matched: true,
+  expectedIp: '203.0.113.42',
+  exitIp: '203.0.113.42',
+}
+const business = {
+  total: 2,
+  hits: 2,
+  misses: 0,
+  backup: 0,
+  outside: 7,
+  previous: 0,
+  blocked: 0,
+  unknown: 0,
+}
+const input = {
+  enabled: true,
+  blocked: false,
+  policy: 'primary' as const,
+  business,
+  sample,
+  fresh: true,
+  checking: false,
+  failed: false,
+  ready: true,
+  waiting: 0,
+  strict: true,
+}
+
+it('separates unrelated destinations from missing and unresolved business connections', () => {
+  expect(protectionStatus(input).tone).toBe('ok')
+  expect(
+    protectionStatus({ ...input, business: { ...business, previous: 1 } }).tone,
+  ).toBe('warn')
+  expect(
+    protectionStatus({
+      ...input,
+      business: { ...business, hits: 1, misses: 1 },
+    }).tone,
+  ).toBe('bad')
+  expect(
+    protectionStatus({ ...input, business: { ...business, unknown: 1 } }).tone,
+  ).toBe('warn')
+  expect(
+    protectionStatus({ ...input, business: { ...business, total: 0, hits: 0 } })
+      .tone,
+  ).toBe('neutral')
+})
+it('never reports protection for stale, pending, single-source or fallback results', () => {
+  for (const change of [
+    { fresh: false },
+    { waiting: 1 },
+    { sample: { ...sample, confirmed: false } },
+    { sample: undefined },
+    { policy: 'backup' as const },
+    { policy: 'direct' as const },
+    { strict: false },
+    { checking: true },
+    { ready: false },
+    { failed: true },
+  ]) {
+    expect(protectionStatus({ ...input, ...change }).tone).not.toBe('ok')
+  }
+})
+it('checks an explicitly confirmed address ahead of the gateway and detects subsequent drift', () => {
+  const gateway = { ...sample, expectedIp: 'gateway.example', matched: false }
+  expect(protectionStatus({ ...input, sample: gateway }).tone).toBe('warn')
+  expect(
+    protectionStatus({ ...input, sample: gateway, pinned: sample.exitIp }).tone,
+  ).toBe('ok')
+  expect(protectionStatus({ ...input, pinned: '203.0.113.11' }).tone).toBe(
+    'bad',
+  )
+})

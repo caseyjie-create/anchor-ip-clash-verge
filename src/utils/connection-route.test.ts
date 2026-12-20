@@ -5,6 +5,7 @@ import type { FixedIpRouteProfile } from '@/services/cmds'
 import {
   connectionOutbound,
   indexLines,
+  recordedEntry,
   routeForConnection,
 } from './connection-route'
 
@@ -54,7 +55,13 @@ it('keeps a shared Tokyo dialer separate from each application exit', () => {
   }
   expect(routeForConnection(record, lines, false).matched).toBe(line)
   expect(connectionOutbound(record.chains)).toBe('Residential_ISP')
+  expect(recordedEntry(record.chains)).toBe('Tokyo-01')
+  expect(recordedEntry(['Residential_ISP', '固定住宅IP'])).toBeUndefined()
+  expect(
+    recordedEntry(['Tokyo-01', 'US_VPS_Jump', 'AnchorIP_ISP_us']),
+  ).toBeUndefined()
   record.chains.unshift('REJECT')
+  expect(recordedEntry(record.chains)).toBeUndefined()
   expect(connectionOutbound(record.chains)).toBe('REJECT')
   expect(routeForConnection(record, lines, false).matched).toBeUndefined()
 })

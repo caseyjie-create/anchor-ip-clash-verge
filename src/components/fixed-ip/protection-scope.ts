@@ -7,16 +7,104 @@ import {
   connectionPort,
   indexLines,
   isExitCheck,
+  recordedEntry,
 } from '@/utils/connection-route'
 import { processBasename, processKey } from '@/utils/process-bindings'
-import { isAuthorizedBackup } from '@/utils/traffic-classifier'
+import {
+  createDomainIndex,
+  isAuthorizedBackup,
+  matchSensitiveFamily,
+  protectionRules,
+  ruleDomain,
+} from '@/utils/traffic-classifier'
+
+function counts() {
+  return {
+    total: 0,
+    hits: 0,
+    misses: 0,
+    backup: 0,
+    blocked: 0,
+    unknown: 0,
+    outside: 0,
+    previous: 0,
+  }
+}
+type Business = ReturnType<typeof counts>
+
+export function businessLabel(b: Business) {
+  return (
+    [
+      b.total && '业务连接 ' + b.hits + '/' + b.total + ' 命中',
+      b.backup && b.backup + ' 条指定备用',
+      b.misses && b.misses + ' 条未命中',
+      b.blocked && b.blocked + ' 条已拦截',
+      b.previous && b.previous + ' 条仍走旧入口',
+      b.unknown && b.unknown + ' 条待确认',
+      b.outside && '其他请求 ' + b.outside + ' 条',
+    ]
+      .filter(Boolean)
+      .join(' · ') || '等待业务连接'
+  )
+}
+
+export function businessMatcher(
+  byLeaf: ReadonlyMap<string, FixedIpRouteProfile>,
+  catalog: PresetCatalogResponse | undefined,
+  excluded: string[],
+) {
+  const match = protectionRules(
+    byLeaf,
+    new Map(
+      catalog?.categories.flatMap(({ items }) =>
+        items.map((item) => [item.id, item] as const),
+      ),
+    ),
+    excluded,
+  )
+  return (row: IConnectionsItem, lineId?: string) => {
+    const expected = match(row)
+    if (expected === null) return 'unknown'
+    if (!expected || (lineId && expected.line.id !== lineId)) return 'outside'
+    const leaf = connectionOutbound(row.chains)
+    if (!leaf || leaf === '固定住宅IP' || leaf.startsWith('固定IP·'))
+      return 'unresolved'
+    if (/^REJECT(-DROP)?$/i.test(leaf)) return 'blocked'
+    if (leaf === expected.leaf) return 'hits'
+    if (
+      !connectionPort(row.metadata) &&
+      isAuthorizedBackup(row.chains, expected.line, byLeaf)
+    )
+      return 'backup'
+    return 'misses'
+  }
+}
+
+type Outcome = ReturnType<ReturnType<typeof businessMatcher>>
+function add(b: Business, outcome: Outcome) {
+  b[outcome === 'unresolved' ? 'unknown' : outcome]++
+  if (outcome !== 'outside' && outcome !== 'unknown') b.total++
+}
+
+export function applicationBusiness(
+  rows: readonly IConnectionsItem[],
+  match: ReturnType<typeof businessMatcher>,
+) {
+  const summary = counts()
+  for (const row of rows) add(summary, match(row))
+  return summary
+}
 
 export function protectedApps(
   line: FixedIpRouteProfile,
   lines: FixedIpRouteProfile[],
   connections: readonly IConnectionsItem[],
+  catalog?: PresetCatalogResponse,
+  excluded: string[] = [],
+  currentEntry?: string,
 ) {
   const byLeaf = indexLines(lines)
+  const match = businessMatcher(byLeaf, catalog, excluded)
   const bindings = new Set(
     line.processNames
       .map(processKey)
@@ -32,6 +120,7 @@ export function protectedApps(
       backup: number
       blocked: number
       unknown: number
+      business: Business
       outlets: Set<string>
     }
   >()
@@ -47,6 +136,7 @@ export function protectedApps(
         backup: 0,
         blocked: 0,
         unknown: 0,
+        business: counts(),
         outlets: new Set(),
       }
       apps.set(key, item)
@@ -55,11 +145,20 @@ export function protectedApps(
   }
   for (const name of line.processNames)
     if (bindings.has(processKey(name))) app(name)
-  for (const { metadata, chains } of connections) {
+  for (const row of connections) {
+    const { metadata, chains } = row
     if (metadata.type === 'Inner' || isExitCheck(metadata)) continue
-    const name = metadata.process || metadata.processPath
-    if (!name || !processKey(name)) continue
+    const port = connectionPort(metadata)
+    const name =
+      metadata.process ||
+      metadata.processPath ||
+      (port ? '独立端口 ' + port : '未知进程')
     const item = app(name)
+    const outcome = match(row, line.id)
+    add(item.business, outcome)
+    const recorded = recordedEntry(chains)
+    if (outcome === 'hits' && recorded && recorded !== currentEntry)
+      item.business.previous++
     const leaf = connectionOutbound(chains)
     item.total++
     if (!leaf) item.unknown++
@@ -76,13 +175,30 @@ export function protectedApps(
     }
   }
   const rows = [...apps.values()].filter(
-    (a) => a.hits || a.backup || bindings.has(processKey(a.name)),
+    (a) =>
+      a.hits ||
+      a.backup ||
+      a.business.total ||
+      bindings.has(processKey(a.name)),
   )
   rows.sort(
-    (a, b) => b.other - a.other || b.blocked - a.blocked || b.total - a.total,
+    (a, b) =>
+      b.business.misses - a.business.misses ||
+      b.other - a.other ||
+      b.blocked - a.blocked ||
+      b.total - a.total,
   )
+  const business = counts()
+  const byProcess = new Map<string, (typeof rows)[number]>()
+  for (const row of rows) {
+    byProcess.set(processKey(row.name), row)
+    for (const k of Object.keys(business) as (keyof Business)[])
+      business[k] += row.business[k]
+  }
   return {
     rows,
+    byProcess,
+    business,
     bound: bindings.size,
     mixed: rows.filter((a) => a.outlets.size > 1).length,
   }
@@ -96,22 +212,20 @@ export function websiteCount(
   if (!catalog && line.presetIds.length) return undefined
   const ids = new Set(line.presetIds)
   const names = new Set<string>()
+  const exclusions = createDomainIndex([
+    { label: 'excluded', suffixes: excluded.map(ruleDomain) },
+  ])
+  const add = (raw: string) => {
+    const domain = ruleDomain(raw)
+    if (domain && !matchSensitiveFamily(domain, exclusions)) names.add(domain)
+  }
   for (const category of catalog?.categories ?? []) {
     for (const item of category.items)
       if (ids.has(item.id)) {
-        for (const name of [...item.domains, ...(item.cidrs ?? [])])
-          names.add(name.toLowerCase())
+        item.domains.forEach(add)
+        for (const cidr of item.cidrs ?? []) names.add(cidr.toLowerCase())
       }
   }
-  for (const raw of line.customDomains) {
-    const domain = raw
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .split(/[/?#]/)[0]
-      .replace(/^\*\./, '')
-    if (domain.includes('.')) names.add(domain)
-  }
-  for (const raw of excluded) names.delete(raw.trim().toLowerCase())
+  line.customDomains.forEach(add)
   return names.size
 }

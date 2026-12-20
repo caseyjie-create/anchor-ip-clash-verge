@@ -1,4 +1,10 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { type ConnectionFrame, MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
 const MAX_CLOSED_CONNS_NUM = 500
@@ -419,6 +425,20 @@ const clearClosedConnectionData = () => {
     closedConnections: [],
   }
   notifyConnectionListeners()
+}
+
+export function useConnectionFeedFresh() {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const tick = () => setNow(Date.now())
+    const timer = window.setInterval(tick, 2000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+  return lastFlushAt > 0 && now - lastFlushAt < 10000
 }
 
 export const useConnectionData = (options?: { enabled?: boolean }) => {

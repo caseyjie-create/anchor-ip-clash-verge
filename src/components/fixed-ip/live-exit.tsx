@@ -19,16 +19,27 @@ import {
   useExitSample,
   useLinePath,
 } from './line-status'
+import { useExitReference } from './use-exit-reference'
 
-export function LivePath({ line }: { line: FixedIpRouteProfile }) {
+export function LivePath({
+  line,
+  recorded,
+}: {
+  line: FixedIpRouteProfile
+  recorded?: string
+}) {
   const { masked } = useRoutePrivacy()
   const { entry, blocked } = useLinePath(line)
-  if (blocked) return <>中转入口不可用 · 请重选节点</>
+  if (blocked && !recorded) return <>当前入口不可用 · 连接记录仍保留</>
   if (masked) return <>{entry ? '订阅中转 → ' : ''}VPS → 住宅出口</>
   return (
     <>
       {[
-        entry,
+        recorded
+          ? '连接记录 ' + recorded
+          : entry
+            ? '当前策略 ' + entry
+            : undefined,
         'VPS ' + endpointAddress(line.vps),
         '住宅 ' + endpointAddress(line.residential),
       ]
@@ -42,13 +53,23 @@ export function ExitLabel({
   line,
   outbound,
   action = false,
+  recorded,
 }: {
   line?: FixedIpRouteProfile
   outbound?: string
   action?: boolean
+  recorded?: string
 }) {
-  const { data, error, available, blocked, isValidating, mutate } =
-    useExitSample(probeFor(line, outbound))
+  const reference = useExitReference(line)
+  const {
+    data,
+    error,
+    available,
+    blocked,
+    isValidating,
+    mutate,
+    sampledTarget,
+  } = useExitSample(probeFor(line, outbound))
   const sample =
     !line || data?.expectedIp === line.residential.server.trim()
       ? data
@@ -56,6 +77,8 @@ export function ExitLabel({
   const time = sample && new Date(sample.checkedAt).toLocaleTimeString()
   const expired = useSampleExpired(sample?.checkedAt)
   const { masked } = useRoutePrivacy()
+  if (recorded && recorded !== sampledTarget)
+    return <span className="flight-warning">旧连接 · 出口未核实</span>
   if (blocked) return <span className="flight-warning">已阻止直连</span>
   if (!line && (!outbound || /^REJECT(-DROP)?$/i.test(outbound)))
     return <span>{outbound ? '无出口' : '路径未知'}</span>
@@ -63,7 +86,14 @@ export function ExitLabel({
     <>
       <span
         className="exit-reading"
-        data-verified={!!sample && !expired && (!line || sample.matched)}
+        data-verified={
+          !!sample?.confirmed &&
+          !expired &&
+          !isValidating &&
+          (!line ||
+            (reference.ready &&
+              (reference.ip ? reference.ip === sample.exitIp : sample.matched)))
+        }
         title={
           sample
             ? '本次探测的公网 IP · ' + time
@@ -77,8 +107,11 @@ export function ExitLabel({
           : error
             ? '检测失败'
             : sample
-              ? (expired ? '上次检测 ' : '线路实测 ') +
-                (masked ? '••••••' : sample.exitIp)
+              ? (expired
+                  ? '历史检测 '
+                  : !sample.confirmed
+                    ? '单源待核 '
+                    : '线路实测 ') + (masked ? '••••••' : sample.exitIp)
               : available
                 ? '公网 IP 未测'
                 : '暂不可测'}
@@ -128,7 +161,13 @@ export function VerifyExits({
         for (let job = queue.shift(); job; job = queue.shift()) {
           const result = await mutate(
             job.key,
-            sampleExit(job.probe.port, job.probe.outbound, routes?.revision),
+            sampleExit(
+              job.probe.port,
+              job.probe.outbound,
+              routes?.revision,
+              undefined,
+              job.key[6],
+            ),
             { revalidate: false },
           )
           if (!result || 'error' in result) failed++

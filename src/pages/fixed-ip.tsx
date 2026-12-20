@@ -60,6 +60,7 @@ import {
   ExtraProfilesPanel,
   ListField,
 } from '@/components/fixed-ip/extra-profiles-panel'
+import { useEntryGeneration } from '@/components/fixed-ip/first-hop-history'
 import {
   autoHopNode,
   duplicateEntryNames,
@@ -78,6 +79,7 @@ import {
   useLineVerdict,
   resolveEntry,
   useExitRoutes,
+  useSampleExpired,
 } from '@/components/fixed-ip/line-status'
 import { LineVerdict } from '@/components/fixed-ip/line-verdict'
 import {
@@ -250,6 +252,8 @@ const FixedIpPage = () => {
   const [lastReport, setLastReport] = useState<{
     id: string
     report: FixedIpChainReport
+    checkedAt: number
+    generation: number
     revision: string
   } | null>(null)
   const [showVpsPwd, setShowVpsPwd] = useState(false)
@@ -418,7 +422,13 @@ const FixedIpPage = () => {
         )
         const report = await diagnoseFixedIpChain(id, routes.revision)
         await mutateProxyView().catch(() => {})
-        setLastReport({ id, report, revision: routes.revision })
+        setLastReport({
+          id,
+          report,
+          checkedAt: Date.now(),
+          generation: key?.[7] ?? 0,
+          revision: routes.revision,
+        })
         const intel = report.exitIntel
         if (key) {
           await publishSample(
@@ -428,6 +438,8 @@ const FixedIpPage = () => {
                   exitIp: intel.exitIp,
                   expectedIp: intel.expectedIp,
                   matched: intel.ipMatched,
+                  confirmed: intel.confirmed,
+                  sampledEntry: intel.sampledEntry,
                   latencyMs: intel.latencyMs,
                   endpoint: intel.provider,
                   location: [intel.country, intel.city]
@@ -528,8 +540,12 @@ const FixedIpPage = () => {
     scopedLines[0] ??
     checkLines[0]
   const checkId = checkLine.id === 'main' ? undefined : checkLine.id
+  const generation = useEntryGeneration(lineTarget(savedConfig, checkLine.id))
+  const reportExpired = useSampleExpired(lastReport?.checkedAt)
   const chainReport =
+    !reportExpired &&
     lastReport?.id === checkLine.id &&
+    lastReport.generation === generation &&
     lastReport.revision === exitRoutes?.revision
       ? lastReport.report
       : null
@@ -1632,7 +1648,8 @@ const FixedIpPage = () => {
                         verdict.evidence.misses ||
                         verdict.evidence.waiting ||
                         !chainReport.overallOk ||
-                        !chainReport.exitIntel?.ipMatched
+                        !chainReport.exitIntel?.confirmed ||
+                        !chainReport.exitIntel.ipMatched
                           ? 'warning'
                           : 'success'
                       }
@@ -1645,9 +1662,11 @@ const FixedIpPage = () => {
                           ? '已启用，暂时无法确认公网出口。请查看下方诊断。'
                           : '住宅代理检测出口 ' +
                             chainReport.exitIntel.exitIp +
-                            (chainReport.exitIntel.ipMatched
-                              ? ' · 与配置一致'
-                              : ' · 与代理地址不同或使用域名，请向服务商核对。')}
+                            (!chainReport.exitIntel.confirmed
+                              ? ' · 仅单一来源，未验证'
+                              : chainReport.exitIntel.ipMatched
+                                ? ' · 与配置一致'
+                                : ' · 与代理地址不同或使用域名，请向服务商核对。')}
                     </Alert>
                     {savedConfig?.enabled && (
                       <Stack
@@ -1675,7 +1694,8 @@ const FixedIpPage = () => {
                       open={
                         !!verdict.warning ||
                         !chainReport.overallOk ||
-                        !chainReport.exitIntel?.ipMatched
+                        !chainReport.exitIntel?.confirmed ||
+                        !chainReport.exitIntel.ipMatched
                       }
                     >
                       <summary>分段诊断与出口信息</summary>

@@ -139,7 +139,7 @@ const TrafficLedgerPage = () => {
         config,
         new Map(
           library?.categories.flatMap((c) =>
-            c.items.map((i) => [i.id, i.domains] as const),
+            c.items.map((i) => [i.id, i] as const),
           ),
         ),
       ),

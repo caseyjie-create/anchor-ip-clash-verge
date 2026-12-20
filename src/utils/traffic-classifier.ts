@@ -1,3 +1,5 @@
+import { ipv4, ipv6 } from 'cidr-block'
+
 import type { FixedIpConfig, FixedIpRouteProfile } from '@/services/cmds'
 
 import {
@@ -161,54 +163,146 @@ export function isAuthorizedBackup(
   return false
 }
 
+type PresetDomains = ReadonlyMap<
+  string,
+  string[] | { domains: string[]; cidrs?: string[] }
+>
+
 export function protectedRoutes(
   config: FixedIpConfig | undefined,
-  presets: Map<string, string[]>,
+  presets: PresetDomains,
 ) {
-  const lines = indexLines(config?.enabled ? configuredLines(config) : [])
-  const normalize = (domain: string) =>
-    domain
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .split(/[/?#]/)[0]
-      .replace(/^\*\./, '')
-      .replace(/\.$/, '')
+  return protectionRules(
+    indexLines(config?.enabled ? configuredLines(config) : []),
+    presets,
+    config?.excludedDomains ?? [],
+  )
+}
+
+export function ruleDomain(raw: string) {
+  const domain = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split(/[/?#:]/)[0]
+    .replace(/^(?:\*\.)+/, '')
+    .replace(/^\.+|\.+$/g, '')
+  return domain.includes('.') && /^[a-z0-9.-]+$/.test(domain) ? domain : ''
+}
+
+export function protectionRules(
+  lines: ReadonlyMap<string, FixedIpRouteProfile>,
+  presets: PresetDomains,
+  exclusions: string[],
+) {
   const excluded = createDomainIndex([
     {
       label: 'excluded',
-      suffixes: (config?.excludedDomains ?? []).map(normalize),
+      suffixes: exclusions.map(ruleDomain),
     },
   ])
-  // The renderer gives additional lines priority over the primary line.
+  // Network rules are ordered globally by specificity, with extra lines
+  // preceding the main line for ties. Ports and processes take precedence.
   const rules = [...lines]
     .sort((a, b) => Number(a[1].id === 'main') - Number(b[1].id === 'main'))
     .map(([leaf, line]) => ({
       leaf,
       line,
       lines,
-      processes: new Set(line.processNames.map(processKey).filter(Boolean)),
-      index: createDomainIndex([
-        {
-          label: leaf,
-          suffixes: [
-            ...line.customDomains.map(normalize),
-            ...line.presetIds.flatMap((id) => presets.get(id) ?? []),
-          ],
-        },
-      ]),
+      processes: new Set(
+        line.processNames
+          .map(processKey)
+          .filter((name) => name && !name.startsWith('#')),
+      ),
     }))
+  const domains = new Map<string, string>()
+  const ranges: {
+    leaf: string
+    bits: number
+    includes: (ip: string) => boolean
+  }[] = []
+  let complete = true
+  for (const { line, leaf } of rules) {
+    const add = (raw: string) => {
+      const domain = ruleDomain(raw)
+      if (domain && !domains.has(domain)) domains.set(domain, leaf)
+    }
+    line.customDomains?.forEach(add)
+    for (const id of line.presetIds ?? []) {
+      const preset = presets.get(id)
+      if (!preset) {
+        complete = false
+        continue
+      }
+      if (Array.isArray(preset)) {
+        preset.forEach(add)
+        continue
+      }
+      preset.domains.forEach(add)
+      for (const raw of preset.cidrs ?? []) {
+        const [address, width] = raw.split('/')
+        const bits = Number(width)
+        if (bits >= 8 && ipv4.isValidCIDR(raw)) {
+          const ip = ipv4.address(address)
+          if (
+            ip.isPrivateAddress() ||
+            ip.isLoopbackAddress() ||
+            ip.isMulticastAddress() ||
+            address.startsWith('169.254.') ||
+            address === '0.0.0.0'
+          )
+            continue
+          const block = ipv4.cidr(raw)
+          ranges.push({
+            leaf,
+            bits,
+            includes: (value) =>
+              ipv4.isValidAddress(value) && block.includes(ipv4.address(value)),
+          })
+        } else if (bits >= 16 && ipv6.isValidCIDR(raw)) {
+          const ip = ipv6.address(address)
+          if (
+            ip.isLoopbackAddress() ||
+            ip.isMulticastAddress() ||
+            ip.isUnspecifiedAddress()
+          )
+            continue
+          const block = ipv6.cidr(raw)
+          ranges.push({
+            leaf,
+            bits,
+            includes: (value) =>
+              ipv6.isValidAddress(value) && block.includes(ipv6.address(value)),
+          })
+        }
+      }
+    }
+  }
+  ranges.sort((a, b) => b.bits - a.bits)
+  // undefined means outside the configured scope. null means scope is unknown.
   return (conn: IConnectionsItem) => {
     const meta = conn.metadata
     const host = meta.host ?? ''
     const port = connectionPort(meta)
-    if (port) return rules.find((r) => String(r.line.localPort) === port)
+    if (port)
+      return rules.find((r) => String(r.line.localPort) === port) ?? null
     if (matchSensitiveFamily(host, excluded)) return
     const proc = processKey(meta.process || meta.processPath || '')
-    return (
-      rules.find((r) => r.processes.has(proc)) ??
-      rules.find((r) => matchSensitiveFamily(host, r.index))
+    const bound = rules.find((r) => r.processes.has(proc))
+    if (bound) return bound
+    let leaf = matchSensitiveFamily(host, domains)
+    if (!leaf && ranges.length) {
+      const ip = meta.destinationIP || host
+      leaf = ranges.find((r) => r.includes(ip))?.leaf ?? null
+    }
+    if (leaf) return rules.find((r) => r.leaf === leaf)
+    if (
+      !complete ||
+      !host ||
+      ipv4.isValidAddress(host) ||
+      ipv6.isValidAddress(host)
     )
+      return null
   }
 }
 

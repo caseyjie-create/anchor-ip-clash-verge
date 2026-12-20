@@ -1,7 +1,8 @@
 import { Autocomplete, Box, MenuItem, TextField } from '@mui/material'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
-import type { ProxyViewV1 } from '@/types/proxy-view'
+import { nodeHealth } from '@/store/entry-history'
+import type { ProxyNodeView, ProxyViewV1 } from '@/types/proxy-view'
 import { classifyDelay, compareByDelay } from '@/utils/delay'
 import {
   automaticRegion,
@@ -10,6 +11,7 @@ import {
   regionCode,
 } from '@/utils/proxy-region'
 
+import { usePoolHistory } from './first-hop-history'
 import {
   autoHopNode,
   duplicateEntryNames,
@@ -19,11 +21,11 @@ import {
   firstHopGroupIssue,
   firstHopIssue,
   firstHopNode,
+  memberName,
   poolMatches,
   type EntrySelection,
 } from './first-hop-options'
-import { FirstHopPool } from './first-hop-pool'
-import { autoEntry, memberName } from './line-status'
+import { EntryHistory, FirstHopPool } from './first-hop-pool'
 
 import './first-hop-picker.scss'
 
@@ -37,15 +39,15 @@ const methods = [
 
 function collectOptions(view?: ProxyViewV1) {
   const groups = (view?.groups ?? []).filter(firstHopGroup)
-  const byRegion = new Map<string, Map<string, number>>()
+  const byRegion = new Map<string, Map<string, ProxyNodeView>>()
   const nodes = new Map<string, { region: string; delay: number }>()
   for (const node of Object.values(view?.records ?? {})) {
     if (!autoHopNode(node)) continue
     const region = automaticRegion(node.name)
     const code = region && regionCode(region)
     if (code) {
-      const members = byRegion.get(code) ?? new Map<string, number>()
-      members.set(node.name, node.history.at(-1)?.delay ?? -1)
+      const members = byRegion.get(code) ?? new Map<string, ProxyNodeView>()
+      members.set(node.name, node)
       byRegion.set(code, members)
     }
     if (firstHopNode(node))
@@ -66,6 +68,7 @@ function collectOptions(view?: ProxyViewV1) {
 }
 
 interface FirstHopPickerProps {
+  demo?: boolean
   view?: ProxyViewV1
   safeGroups?: readonly string[]
   issue?: string
@@ -75,6 +78,7 @@ interface FirstHopPickerProps {
 }
 
 export function FirstHopPicker({
+  demo = false,
   view,
   safeGroups,
   issue: reportedIssue,
@@ -82,12 +86,9 @@ export function FirstHopPicker({
   onChange,
   onRegionChange,
 }: FirstHopPickerProps) {
-  const {
-    firstHopTarget: target,
-    firstHopRegion: code,
-    firstHopPool,
-  } = selection
+  const { firstHopTarget: target } = selection
   const choices = entryRegions(selection)
+  const history = usePoolHistory(choices, demo ? null : selection.id)
   const { groups, nodes, regions, manual, duplicates } = useMemo(
     () => collectOptions(view),
     [view],
@@ -107,6 +108,12 @@ export function FirstHopPicker({
           : 'node'
   const [browsing, setBrowsing] = useState<Method>()
   const mode = browsing ?? method
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (mode !== 'region' || demo) return
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000)
+    return () => window.clearInterval(timer)
+  }, [mode, demo])
   const [filter, setFilter] = useState('')
   const changeFilter = (label: string) => {
     setFilter(label)
@@ -123,6 +130,7 @@ export function FirstHopPicker({
     [groups, safeGroups],
   )
   const setMode = (next: Method) => {
+    if (next === 'region') setNow(Date.now())
     setBrowsing(next)
     if (next !== 'node') changeFilter('')
   }
@@ -140,18 +148,26 @@ export function FirstHopPicker({
       .map(([name]) => name)
   }, [area, mode, groups, nodes, allowedGroups])
   const member = memberName(view, target)
-  const automatic = choices.length
-    ? autoEntry(view, code, firstHopPool, selection.id)
-    : undefined
-  const count = choices.reduce((total, choice) => {
+  const current = history?.current
+  const blocked = current && !poolMatches(choices, current)
+  const candidates = choices.flatMap((choice) => {
     const entries = regions.get(choice.region)
-    return (
-      total +
-      (choice.nodes.length
-        ? choice.nodes.filter((n) => entries?.has(n)).length
-        : (entries?.size ?? 0))
-    )
-  }, 0)
+    return entries
+      ? [...entries.values()].filter(
+          (node) => !choice.nodes.length || choice.nodes.includes(node.name),
+        )
+      : []
+  })
+  const count = candidates.length
+  const health = candidates.map((node) =>
+    duplicates.has(node.name)
+      ? 'untested'
+      : nodeHealth(node.history.at(-1), now),
+  )
+  const failures = health.filter((s) => s === 'timeout' || s === 'error').length
+  const passed = health.filter((s) => s === 'measured').length
+  const active = health[candidates.findIndex((node) => node.name === current)]
+  const warning = blocked || active === 'timeout' || active === 'error'
   const selected =
     !issue && method === mode && options.includes(target) ? target : null
   const pick = (value: string) => {
@@ -191,6 +207,8 @@ export function FirstHopPicker({
           regions={regions}
           choices={choices}
           duplicates={duplicates}
+          current={blocked ? undefined : current}
+          now={demo ? undefined : now}
           onChange={(next) => onChange(entryFromRegions(next))}
         />
       )}
@@ -310,7 +328,7 @@ export function FirstHopPicker({
           />
         </div>
       )}
-      {mode === 'region' && !regions.size && (
+      {mode === 'region' && !regions.size && !choices.length && (
         <p>没有识别出地区，请检查订阅或手动选择节点。</p>
       )}
       {mode === 'group' && !allowedGroups.size && (
@@ -319,7 +337,17 @@ export function FirstHopPicker({
       <div
         className="hop-result"
         aria-live="polite"
-        data-tone={issue ? (defaultMissing ? 'idle' : 'warn') : 'ready'}
+        data-tone={
+          issue
+            ? defaultMissing
+              ? 'idle'
+              : 'warn'
+            : warning
+              ? 'warn'
+              : choices.length && active !== 'measured'
+                ? 'idle'
+                : 'ready'
+        }
       >
         {issue ? (
           <>
@@ -352,9 +380,15 @@ export function FirstHopPicker({
                   (duplicates.size ? ' 个候选名称' : ' 个候选节点')
                 : target}
               {choices.length
-                ? automatic?.node && poolMatches(choices, automatic.node)
-                  ? ' · 当前 ' + automatic.node
-                  : ' · 应用后自动选择'
+                ? !history
+                  ? ' · 应用后自动选择'
+                  : blocked
+                    ? ' · 暂无有效入口'
+                    : current
+                      ? ' · 组内当前 ' +
+                        current +
+                        (warning ? ' · 探测失败' : '')
+                      : ' · 等待内核确认'
                 : group && member !== target
                   ? ' → ' + member
                   : ''}
@@ -367,6 +401,14 @@ export function FirstHopPicker({
           </>
         )}
       </div>
+      {mode === 'region' && history && (
+        <EntryHistory
+          history={history}
+          passed={passed}
+          failures={failures}
+          pending={count - passed - failures}
+        />
+      )}
     </section>
   )
 }

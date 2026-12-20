@@ -77,6 +77,28 @@ export function connectionOutbound(chains: readonly string[]) {
   )
 }
 
+// Only an explicit dialer chain links a node to this connection. Other
+// Mihomo builds report the jump on a separate, uncorrelated Inner socket.
+export function recordedEntry(chains: readonly string[]) {
+  const outbound = connectionOutbound(chains)
+  if (!isResidentialProxy(outbound)) return
+  const jump =
+    outbound === 'Residential_ISP'
+      ? 'US_VPS_Jump'
+      : outbound.replace('AnchorIP_ISP_', 'AnchorIP_VPS_')
+  const position = chains.indexOf(outbound)
+  const node = chains[0]
+  if (
+    position >= 2 &&
+    chains[position - 1] === jump &&
+    node &&
+    !/^(?:AnchorIP_|US_VPS_Jump|住宅代理|固定住宅IP|固定IP·|GLOBAL$|PASS$|COMPATIBLE$)/i.test(
+      node,
+    )
+  )
+    return node
+}
+
 export function residentialLine(
   { chains, metadata }: Connection,
   lines: Lines,

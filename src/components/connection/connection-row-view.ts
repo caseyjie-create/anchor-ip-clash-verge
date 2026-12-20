@@ -7,6 +7,7 @@ import {
   endpointAddress,
   indexLines,
   isResidentialProxy,
+  recordedEntry,
   residentialLine,
 } from '@/utils/connection-route'
 
@@ -79,8 +80,11 @@ export function connectionChainFormatter(config?: FixedIpConfig) {
                 : '代理'
     const label = line?.name || outlet || '未提供出站'
     const raw = chains.slice().reverse()
+    const entry = recordedEntry(chains)
     const via = line
-      ? '配置 ' + endpointAddress(line.residential)
+      ? (entry ? '记录入口 ' + entry + ' · ' : '') +
+        '当前配置 ' +
+        endpointAddress(line.residential)
       : raw.filter((hop) => hop !== outlet).join(' → ')
     const detail = [port && '端口 ' + port, via].filter(Boolean).join(' · ')
     const text = [

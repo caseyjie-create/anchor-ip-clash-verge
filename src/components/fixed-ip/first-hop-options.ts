@@ -23,6 +23,28 @@ export const firstHopGroup = (group: ProxyGroupView) =>
 export const autoHopNode = (node: ProxyNodeView) =>
   eligible(node.name) && eligible(node.type) && !isSubscriptionNotice(node.name)
 
+export const entryHealthLabel = {
+  testing: '测速中',
+  error: '探测失败',
+  timeout: '探测超时',
+  untested: '未测',
+  stale: '待复测',
+}
+
+export function memberName(view: ProxyViewV1 | undefined, name: string) {
+  const seen = new Set<string>()
+  while (view && name && !seen.has(name)) {
+    seen.add(name)
+    const group =
+      view.global?.name === name
+        ? view.global
+        : view.groups.find((g) => g.name === name)
+    if (!group?.now || group.type === 'LoadBalance') break
+    name = group.now
+  }
+  return name
+}
+
 export function duplicateEntryNames(view?: ProxyViewV1) {
   const counts = new Map<string, number>()
   for (const node of Object.values(view?.records ?? {})) {

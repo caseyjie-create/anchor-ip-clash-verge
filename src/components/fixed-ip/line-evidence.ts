@@ -69,14 +69,14 @@ export function lineEvidence(
     const process = processKey(name)
     const bound = bindings.has(process)
     const matched = !!outbound && connectionOutbound(chains) === outbound
-    if (bindings.size ? !bound : !matched || !process) continue
-    if (matched) hits++
-    else if (
+    const viaBackup =
+      !matched &&
       byLeaf &&
       !connectionPort(metadata) &&
       isAuthorizedBackup(chains, line, byLeaf)
-    )
-      backup++
+    if (bindings.size ? !bound : !matched && !viaBackup) continue
+    if (matched) hits++
+    else if (viaBackup) backup++
     else misses++
     seen.add(process)
     const time = Date.parse(start)

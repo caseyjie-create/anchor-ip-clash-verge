@@ -55,6 +55,7 @@ function HopExample({
           选择地区后自动比较入口延迟。更换入口时，住宅出口 IP 保持不变。
         </p>
         <FirstHopPicker
+          demo
           view={demoProxyView}
           safeGroups={demoProxyView.groups.map((g) => g.name)}
           selection={selection}

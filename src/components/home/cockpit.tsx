@@ -23,6 +23,7 @@ import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import { ReferenceControl } from '@/components/fixed-ip/exit-reference'
 import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import {
   autoEntry,
@@ -40,11 +41,19 @@ import {
 import { MonitorToggle } from '@/components/fixed-ip/local-ports'
 import { ProtectionCheck } from '@/components/fixed-ip/protection-check'
 import {
+  applicationBusiness,
+  businessLabel,
+  businessMatcher,
   protectedApps,
   websiteCount,
 } from '@/components/fixed-ip/protection-scope'
+import { protectionStatus } from '@/components/fixed-ip/protection-status'
+import { useExitReference } from '@/components/fixed-ip/use-exit-reference'
 import { useClashModeController } from '@/hooks/use-clash-mode-controller'
-import { useConnectionData } from '@/hooks/use-connection-data'
+import {
+  useConnectionData,
+  useConnectionFeedFresh,
+} from '@/hooks/use-connection-data'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import { useSystemState } from '@/hooks/use-system-state'
@@ -54,6 +63,7 @@ import {
   getFixedIpConfig,
   getFixedIpPresetCatalog,
   type FixedIpConfig,
+  type PresetCatalogResponse,
 } from '@/services/cmds'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
@@ -63,6 +73,7 @@ import {
   indexLines,
   isExitCheck,
   residentialLine,
+  recordedEntry,
 } from '@/utils/connection-route'
 import parseTraffic from '@/utils/parse-traffic'
 import { processKey } from '@/utils/process-bindings'
@@ -131,6 +142,12 @@ function ProcessList({
     response: { data },
   } = useConnectionData({ enabled: true })
   const { masked } = useRoutePrivacy()
+  const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
+  const { data: catalog } = useSWR<PresetCatalogResponse>(
+    ['getFixedIpPresetCatalog'],
+    null,
+  )
+  const fresh = useConnectionFeedFresh()
   const { blockedLines, requestBinding, dialog } = useProcessBinding(
     lines,
     masked,
@@ -149,7 +166,16 @@ function ProcessList({
         blockedLines={blockedLines}
         lines={lines}
         open={open}
-        connections={data.activeConnections}
+        connections={fresh ? data.activeConnections : []}
+        match={
+          config?.enabled
+            ? businessMatcher(
+                indexLines(lines),
+                catalog,
+                config.excludedDomains ?? [],
+              )
+            : undefined
+        }
       />
       {dialog}
     </>
@@ -164,7 +190,9 @@ export function ProcessRows({
   demo,
   bindTo,
   onBind,
+  match,
 }: {
+  match?: ReturnType<typeof businessMatcher>
   lines: Line[]
   open: (process?: string) => void
   blockedLines?: Set<string>
@@ -178,11 +206,18 @@ export function ProcessRows({
   const byLeaf = indexLines(lines)
   const [expanded, setExpanded] = useState(false)
   const targets = new Map<string, Line | undefined>()
-  type Path = { line?: Line; path: string; count: number }
+  type Path = {
+    leaf: string
+    recorded?: string
+    line?: Line
+    path: string
+    count: number
+  }
   const byApp = new Map<
     string,
     {
       name: string
+      rows: IConnectionsItem[]
       routes: Map<string, Path>
       paths: Set<string>
       fixed: Set<Line>
@@ -211,6 +246,7 @@ export function ProcessRows({
     const key = processKey(name)
     const group = byApp.get(key) ?? {
       name,
+      rows: [] as IConnectionsItem[],
       routes: new Map<string, Path>(),
       paths: new Set<string>(),
       fixed: new Set<Line>(),
@@ -233,9 +269,19 @@ export function ProcessRows({
         : leaf === 'DIRECT'
           ? '本地直连'
           : conn.chains.slice().reverse().join(' → ') || '内核未提供路径'
-    const prev = group.routes.get(leaf)
+    group.rows.push(conn)
+    const recorded = line ? recordedEntry(conn.chains) : undefined
+    const routeKey = JSON.stringify([leaf, line ? recorded : pathLabel])
+    const prev = group.routes.get(routeKey)
     if (prev) prev.count++
-    else group.routes.set(leaf, { line, path: pathLabel, count: 1 })
+    else
+      group.routes.set(routeKey, {
+        leaf,
+        recorded,
+        line,
+        path: pathLabel,
+        count: 1,
+      })
     if (leaf && path.lane !== 'reject') targets.set(leaf, line)
     group.count++
     if (line) {
@@ -270,6 +316,7 @@ export function ProcessRows({
       count,
       hits,
       viaBackup,
+      rows,
       canBind,
     }) => {
       const binding = bindings.get(processKey(name))
@@ -281,23 +328,29 @@ export function ProcessRows({
         binding?.backupProfileId &&
         viaBackup === count &&
         [...fixed].find((l) => l.id === binding.backupProfileId)
+      const business = match && applicationBusiness(rows, match)
       const summary = hits + '/' + count + ' 命中专线'
       return {
         state: demo
           ? ''
-          : backup && !mixed
-            ? '备用专线 · ' + backup.name
-            : binding && !fixed.has(binding) && !mixed
-              ? '绑定未命中'
-              : mixed
-                ? '混合出口 · ' + summary
-                : hits && hits < count
-                  ? '部分未命中 · ' + summary
-                  : binding
-                    ? '整应用绑定'
-                    : hits
-                      ? '规则命中 · ' + hits + '/' + count
-                      : '',
+          : business &&
+              (business.total ||
+                business.unknown ||
+                (business.outside && (binding || hits)))
+            ? businessLabel(business)
+            : backup && !mixed
+              ? '备用专线 · ' + backup.name
+              : binding && !fixed.has(binding) && !mixed
+                ? '绑定未命中'
+                : mixed
+                  ? '混合出口 · ' + summary
+                  : hits && hits < count
+                    ? '部分未命中 · ' + summary
+                    : binding
+                      ? '整应用绑定'
+                      : hits
+                        ? '规则命中 · ' + hits + '/' + count
+                        : '',
         routes,
         name,
         path: [...[...fixed].map((line) => line.name), ...paths].join('、'),
@@ -348,7 +401,8 @@ export function ProcessRows({
       </div>
       {!demo && active.length > 0 && (
         <small className="flight-legend">
-          点击应用查看分流原因。应用按已有连接统计，IP 为线路单独实测。
+          业务连接按网站、应用和端口规则统计。IP
+          为当前线路单独实测，点击应用查看连接记录。
         </small>
       )}
       {list
@@ -377,7 +431,9 @@ export function ProcessRows({
                 <span
                   className={
                     state.startsWith('混合') ||
-                    state.startsWith('备用') ||
+                    state.includes('备用') ||
+                    state.includes('待确认') ||
+                    state.includes('已拦截') ||
                     state.includes('未命中') ||
                     state.includes('已阻断')
                       ? 'flight-warning'
@@ -393,14 +449,17 @@ export function ProcessRows({
                 <span className="app-routes">
                   {[...routes]
                     .sort((a, b) => Number(!!b[1].line) - Number(!!a[1].line))
-                    .map(([leaf, route]) => (
-                      <span key={leaf} className="app-path">
+                    .map(([routeKey, route]) => (
+                      <span key={routeKey} className="app-path">
                         <span className="app-hops">
                           <em>{route.count} 条</em>
                           {route.line ? (
                             <>
                               <b>{route.line.name}</b> ·{' '}
-                              <LivePath line={route.line} />
+                              <LivePath
+                                line={route.line}
+                                recorded={route.recorded}
+                              />
                             </>
                           ) : masked &&
                             !['本地直连', '已拦截', '内核未提供路径'].includes(
@@ -411,7 +470,11 @@ export function ProcessRows({
                             route.path
                           )}
                         </span>
-                        <ExitLabel line={route.line} outbound={leaf} />
+                        <ExitLabel
+                          line={route.line}
+                          outbound={route.leaf}
+                          recorded={route.recorded}
+                        />
                       </span>
                     ))}
                 </span>
@@ -671,10 +734,12 @@ function FixedRouteHero({
     () => getFixedIpPresetCatalog(false),
     { revalidateOnFocus: false },
   )
-  const apps = protectedApps(line, lines, data.activeConnections)
+  const fresh = useConnectionFeedFresh()
+  const reference = useExitReference(line)
   const count = websiteCount(line, catalog, excluded)
   const {
     sample: measured,
+    sampledTarget,
     steps,
     entry: node,
     blocked,
@@ -685,6 +750,14 @@ function FixedRouteHero({
     isValidating,
     available,
   } = useLinePath(line)
+  const apps = protectedApps(
+    line,
+    lines,
+    fresh ? data.activeConnections : [],
+    catalog,
+    excluded,
+    sampledTarget,
+  )
   const [more, setMore] = useState(false)
   const configured =
     enabled && line.enabled && !!line.vps.server && !!line.residential.server
@@ -701,7 +774,13 @@ function FixedRouteHero({
   const upstream = jump && routes?.dialers[jump]
   const auto =
     line.useThreeHop && (line.firstHopRegion || line.firstHopPool?.length)
-      ? autoEntry(view, line.firstHopRegion, line.firstHopPool, line.id)
+      ? autoEntry(
+          view,
+          line.firstHopRegion,
+          line.firstHopPool,
+          line.id,
+          upstream || undefined,
+        )
       : undefined
   const unsafe = configured && blocked
   const directSelected =
@@ -718,39 +797,20 @@ function FixedRouteHero({
   const verdict = useLineVerdict(line, outbound, view, ruleMode)
   const { policy, evidence } = verdict
   const location = sample?.location || ''
-  const mismatch =
-    !!sample &&
-    !sample.matched &&
-    /^(?:\d{1,3}\.){3}\d{1,3}$|:/.test(sample.expectedIp)
-  const status = !configured
-    ? '未启用'
-    : policy.state === 'direct' ||
-        policy.state === 'blocked' ||
-        verdict.fallback
-      ? verdict.policyText
-      : unsafe
-        ? '中转已阻断'
-        : !view || pending
-          ? '等候内核'
-          : !ruleMode
-            ? '规则分流未生效'
-            : policy.state === 'pending'
-              ? '规则出站待确认'
-              : evidence.misses
-                ? '应用未全部命中'
-                : error
-                  ? '检测失败'
-                  : mismatch
-                    ? '出口待核对'
-                    : !sample
-                      ? '住宅出口待实测'
-                      : expired
-                        ? '上次检测已过 5 分钟'
-                        : !evidence.hits || evidence.waiting
-                          ? '等待应用验证'
-                          : sample.matched
-                            ? '本线出口一致'
-                            : '本线出口已测'
+  const health = protectionStatus({
+    enabled: configured,
+    blocked: unsafe,
+    policy: policy.state,
+    business: apps.business,
+    sample,
+    pinned: reference.ip,
+    fresh: !expired,
+    checking: isValidating,
+    failed: !!error,
+    ready: usable && available && reference.ready && count !== undefined,
+    waiting: evidence.waiting,
+    strict: line.failClosed && !line.backupProfileId,
+  })
   const reason = !configured
     ? '专线设置已保留，确认后启用。'
     : verdict.issue || verdict.fallback
@@ -765,35 +825,19 @@ function FixedRouteHero({
             : '原入口缺失或可能切至直连，已阻止直连 VPS。请改选地区或具体节点。'
         : !ruleMode
           ? '当前模式不使用专线的应用和网站规则。请在顶部切回规则模式。'
-          : mismatch
-            ? '实测出口与住宅代理地址不同，请向服务商核对。'
-            : error
-              ? '本次查询失败，请检查入口节点、跳板及住宅代理。'
-              : verdict.warning
+          : health.reason ||
+            (error && (masked ? '出口核验失败，请重新实测' : error)) ||
+            (policy.state === 'pending' ? verdict.warning : '')
   return (
     <section className="line-overview" aria-label="固定专线概览">
       <div className="line-toolbar">
         <h2>{line.name}</h2>
         <span
           className="line-health"
-          data-tone={
-            !configured
-              ? 'neutral'
-              : verdict.issue || (unsafe && !verdict.fallback) || error
-                ? 'bad'
-                : mismatch ||
-                    policy.state !== 'primary' ||
-                    evidence.misses ||
-                    !evidence.hits ||
-                    evidence.waiting ||
-                    expired ||
-                    !sample?.matched
-                  ? 'warn'
-                  : 'ok'
-          }
+          data-tone={health.tone}
           aria-live="polite"
         >
-          {status}
+          实时保护 · {health.label}
         </span>
         <div className="line-commands">
           {controls}
@@ -874,7 +918,7 @@ function FixedRouteHero({
               检查并启用
             </Button>
           ) : (
-            (!!error || mismatch) && (
+            (!!error || health.tone === 'bad') && (
               <Button size="small" onClick={showLines}>
                 检查专线
               </Button>
@@ -915,7 +959,13 @@ function FixedRouteHero({
                       ? '本线住宅实测 · 非当前规则出口'
                       : expired
                         ? '上次检测 · 建议复测'
-                        : '住宅出口实测'}
+                        : sample
+                          ? sample.confirmed
+                            ? reference.ip && reference.ip !== sample.exitIp
+                              ? '住宅实测 · 与基准不同'
+                              : '住宅出口 · 双源一致'
+                            : '仅单一来源 · 未核实'
+                          : '住宅出口实测'}
                   </small>
                   <strong data-read={!!sample} aria-live="polite">
                     {isValidating
@@ -951,12 +1001,7 @@ function FixedRouteHero({
                   <RouteMap
                     from={from}
                     to={inferPlace(location) ?? to}
-                    active={
-                      !!sample &&
-                      !expired &&
-                      !mismatch &&
-                      policy.state === 'primary'
-                    }
+                    active={health.tone === 'ok'}
                   />
                 )}
               </div>
@@ -974,6 +1019,17 @@ function FixedRouteHero({
               >
                 {sample ? '重新实测' : '实测出口'}
               </Button>
+              <ReferenceControl
+                reference={reference}
+                sampleIp={
+                  sample?.confirmed &&
+                  !expired &&
+                  policy.state === 'primary' &&
+                  !isValidating
+                    ? sample.exitIp
+                    : undefined
+                }
+              />
               <MonitorToggle
                 port={line.localPort}
                 profileId={primary ? undefined : line.id}
@@ -1008,20 +1064,23 @@ function FixedRouteHero({
           </button>
           {apps.mixed > 0 ? (
             <button
-              className="scope-warning"
+              className={apps.business.misses ? 'scope-warning' : undefined}
               type="button"
               onClick={() =>
                 openApp(apps.rows.find((r) => r.outlets.size > 1)?.name)
               }
             >
-              {apps.mixed} 个应用使用多个出口
+              {apps.mixed} 个应用
+              {apps.business.misses ? '使用多个出口' : '按规则分流'}
             </button>
           ) : (
             !apps.bound && <small>仅按规则或独立端口保护</small>
           )}
         </div>
       )}
-      {configured && <LineVerdict result={verdict} />}
+      {configured && (
+        <LineVerdict result={verdict} business={apps.business} stale={!fresh} />
+      )}
       <div className="line-facts">
         <span>
           {network} · {protectionLabel(line)}
