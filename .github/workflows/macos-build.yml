@@ -1,0 +1,157 @@
+name: AnchorIP macOS Build & Verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to build (defaults to triggering ref)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    name: Rust & Frontend Checks (macOS arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies & fetch macOS arm64 sidecar
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run prebuild aarch64-apple-darwin
+
+      - name: Frontend typecheck, arch check, lint, and tests
+        run: |
+          pnpm typecheck
+          pnpm arch:check
+          pnpm lint
+          pnpm test
+
+      - name: Rust macOS clippy and unit tests
+        run: |
+          cargo clippy -p clash-verge --locked --lib -- -D warnings
+          cargo test --locked -p clash-verge-config-render --lib
+          cargo test --locked -p clash-verge --lib
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch_label }})
+    needs: test-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch_label: aarch64
+            lipo_arch: arm64
+          - target: x86_64-apple-darwin
+            arch_label: x64
+            lipo_arch: x86_64
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.29.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.15.0
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies & fetch target macOS sidecar
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run prebuild ${{ matrix.target }}
+
+      - name: Build macOS .app and .dmg (ad-hoc signed)
+        env:
+          CI: 'true'
+          APPLE_SIGNING_IDENTITY: '-'
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          pnpm exec tauri build --target ${{ matrix.target }} --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Verify bundle, codesign, arch, and package updater tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          BUNDLE_DIR="target/${{ matrix.target }}/release/bundle"
+          APP_PATH="$BUNDLE_DIR/macos/AnchorIP.app"
+          DMG_SRC=$(ls "$BUNDLE_DIR/dmg/"*.dmg | head -n 1)
+          OUT_DIR="dist-macos-${{ matrix.arch_label }}"
+          mkdir -p "$OUT_DIR"
+
+          echo "=== Verifying Info.plist ==="
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist" | grep -qx "$VERSION"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Contents/Info.plist" | grep -qx "io.github.caseyjie-create.anchor-ip"
+          /usr/libexec/PlistBuddy -c "Print :NSAppleEventsUsageDescription" "$APP_PATH/Contents/Info.plist"
+
+          echo "=== Verifying icon (icon.icns present, stale Assets.car absent) ==="
+          test -f "$APP_PATH/Contents/Resources/icon.icns"
+          test ! -f "$APP_PATH/Contents/Resources/Assets.car"
+
+          echo "=== Verifying Mach-O architectures ==="
+          lipo -info "$APP_PATH/Contents/MacOS/AnchorIP" | grep -q "${{ matrix.lipo_arch }}"
+          lipo -info "$APP_PATH/Contents/MacOS/verge-mihomo" | grep -q "${{ matrix.lipo_arch }}"
+
+          echo "=== Ensuring deep ad-hoc codesign & verifying ==="
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+          if [ "${{ matrix.arch_label }}" = "aarch64" ]; then
+            echo "=== Smoke testing bundled mihomo binary ==="
+            "$APP_PATH/Contents/MacOS/verge-mihomo" -v
+          fi
+
+          echo "=== Verifying DMG integrity ==="
+          hdiutil verify "$DMG_SRC"
+          MOUNT_DIR=$(mktemp -d)
+          hdiutil attach "$DMG_SRC" -nobrowse -readonly -mountpoint "$MOUNT_DIR"
+          ls -la "$MOUNT_DIR"
+          test -d "$MOUNT_DIR/AnchorIP.app"
+          codesign --verify --deep --strict "$MOUNT_DIR/AnchorIP.app"
+          hdiutil detach "$MOUNT_DIR"
+
+          DMG_OUT="$OUT_DIR/AnchorIP_${VERSION}_${{ matrix.arch_label }}.dmg"
+          TAR_OUT="$OUT_DIR/AnchorIP_${VERSION}_${{ matrix.arch_label }}.app.tar.gz"
+          cp "$DMG_SRC" "$DMG_OUT"
+          COPYFILE_DISABLE=1 tar -czf "$TAR_OUT" -C "$BUNDLE_DIR/macos" AnchorIP.app
+          shasum -a 256 "$DMG_OUT" "$TAR_OUT" | tee "$OUT_DIR/SHA256SUMS.txt"
+          ls -lh "$OUT_DIR"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: anchorip-macos-${{ matrix.arch_label }}
+          path: dist-macos-${{ matrix.arch_label }}/*
+          retention-days: 7

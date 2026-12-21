@@ -31,6 +31,7 @@ import {
   type FixedIpRouteProfile,
 } from '@/services/cmds'
 import { errorDetail, showNotice } from '@/services/notice-service'
+import getSystem from '@/utils/get-system'
 
 import {
   clearExitDriftHistory,
@@ -81,7 +82,11 @@ export const CliGuardModal = ({
   currentExitIp,
   onClose,
 }: CliGuardModalProps) => {
+  const isWindows = getSystem() === 'windows'
   const [tab, setTab] = useState<'terminal' | 'hook' | 'drift'>('terminal')
+  const [hookOs, setHookOs] = useState<'win' | 'unix'>(
+    isWindows ? 'win' : 'unix',
+  )
   const [launching, setLaunching] = useState(false)
   const { masked } = useRoutePrivacy()
   const { data: drift } = useExitDriftSummary(line.id)
@@ -107,8 +112,10 @@ export const CliGuardModal = ({
       ? line.residential.server.trim()
       : 'YOUR_EXPECTED_EXIT_IP')
 
-  const hookCommand =
+  const psHookCommand =
     'powershell -NoProfile -ExecutionPolicy Bypass -Command "& (Join-Path $env:USERPROFILE \'.claude\\\\anchor-ip-guard.ps1\')"'
+  const unixHookCommand = '"$HOME/.claude/anchor-ip-guard.sh"'
+  const activeHookCommand = hookOs === 'win' ? psHookCommand : unixHookCommand
 
   const claudeSettingsJson = JSON.stringify(
     {
@@ -118,7 +125,7 @@ export const CliGuardModal = ({
             hooks: [
               {
                 type: 'command',
-                command: hookCommand,
+                command: activeHookCommand,
               },
             ],
           },
@@ -128,7 +135,7 @@ export const CliGuardModal = ({
             hooks: [
               {
                 type: 'command',
-                command: hookCommand,
+                command: activeHookCommand,
               },
             ],
           },
@@ -141,6 +148,7 @@ export const CliGuardModal = ({
 
   const escapePsDouble = (v: string) =>
     v.replaceAll('`', '``').replaceAll('"', '`"').replaceAll('$', '`$')
+  const escapeShSingle = (v: string) => v.replaceAll("'", "'\\''")
   const rawPortUrl = `http://127.0.0.1:${port || 18101}`
   const psProxyAuthBlock = hasAuth
     ? `$secPass = ConvertTo-SecureString "${escapePsDouble(line.localPortPassword!)}" -AsPlainText -Force\n$cred = [PSCredential]::new("${escapePsDouble(line.localPortUsername!.trim())}", $secPass)\n$irmParams = @{ Uri = "https://api.ipapi.is"; Proxy = $proxy; ProxyCredential = $cred; TimeoutSec = 6 }`
@@ -171,6 +179,40 @@ try {
   Write-Error "[AnchorIP Guard] Pre-flight check failed: $_"
   exit 2
 }`
+
+  const unixProxyUrl = `http://${authPrefix}127.0.0.1:${port || 18101}`
+  const unixHookScript = `#!/usr/bin/env bash
+# ~/.claude/anchor-ip-guard.sh (AnchorIP Claude Code Pre-flight IP Guard for macOS/Linux)
+# 首次保存后请执行：chmod +x ~/.claude/anchor-ip-guard.sh
+set -euo pipefail
+PROXY='${escapeShSingle(unixProxyUrl)}'
+EXPECTED='${escapeShSingle(expectedIp)}'
+BODY="$(curl -fsS --max-time 6 -x "$PROXY" https://api.ipapi.is)" || {
+  echo "[AnchorIP Guard] Pre-flight check failed" >&2
+  exit 2
+}
+python3 - "$EXPECTED" <<'PY' <<<"$BODY"
+import json, sys
+expected = sys.argv[1]
+data = json.load(sys.stdin)
+ip = str(data.get("ip", ""))
+cc = str((data.get("location") or {}).get("country_code", "")).upper()
+if cc in {"CN", "HK", "RU", "BY", "KP", "IR", "CU", "SY"}:
+    sys.stderr.write(f"[AnchorIP Guard] Blocked: unsupported exit region ({cc} / {ip})\\n")
+    sys.exit(2)
+if expected != "YOUR_EXPECTED_EXIT_IP" and ip != expected:
+    sys.stderr.write(f"[AnchorIP Guard] Blocked: exit IP drifted ({ip} != {expected})\\n")
+    sys.exit(2)
+if data.get("is_datacenter") or data.get("is_tor") or data.get("is_abuser"):
+    sys.stderr.write(f"[AnchorIP Guard] Blocked: risky exit IP ({ip})\\n")
+    sys.exit(2)
+PY`
+
+  const activeHookScript = hookOs === 'win' ? psHookScript : unixHookScript
+  const activeHookPath =
+    hookOs === 'win'
+      ? '~/.claude/anchor-ip-guard.ps1'
+      : '~/.claude/anchor-ip-guard.sh（保存后执行 chmod +x ~/.claude/anchor-ip-guard.sh）'
 
   const handleLaunchTerminal = async () => {
     if (!port) {
@@ -332,24 +374,46 @@ try {
                 IP、落入受限地区（CN/HK/RU 等）或机房段立即硬阻断，从根源避免账号误封。
               </Alert>
 
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                  目标系统：
+                </Typography>
+                <Chip
+                  size="small"
+                  clickable
+                  color={hookOs === 'unix' ? 'primary' : 'default'}
+                  variant={hookOs === 'unix' ? 'filled' : 'outlined'}
+                  label="macOS / Linux (.sh)"
+                  onClick={() => setHookOs('unix')}
+                />
+                <Chip
+                  size="small"
+                  clickable
+                  color={hookOs === 'win' ? 'primary' : 'default'}
+                  variant={hookOs === 'win' ? 'filled' : 'outlined'}
+                  label="Windows PowerShell (.ps1)"
+                  onClick={() => setHookOs('win')}
+                />
+              </Stack>
+
               <Box>
                 <Stack
                   direction="row"
                   sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                    步骤 1：将以下脚本保存为 ~/.claude/anchor-ip-guard.ps1
+                    步骤 1：将以下脚本保存为 {activeHookPath}
                   </Typography>
                   <Button
                     size="small"
                     startIcon={<ContentCopyRounded fontSize="small" />}
-                    onClick={() => copyText(psHookScript, '防封校验脚本')}
+                    onClick={() => copyText(activeHookScript, '防封校验脚本')}
                   >
                     复制脚本
                   </Button>
                 </Stack>
                 <Box component="pre" sx={[codeBoxSx, { maxHeight: 220 }]}>
-                  {psHookScript}
+                  {activeHookScript}
                 </Box>
               </Box>
 

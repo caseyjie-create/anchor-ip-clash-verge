@@ -285,6 +285,14 @@ export const useCustomTheme = () => {
     const rootEle = document.documentElement
     if (rootEle) {
       rootEle.style.setProperty('color-scheme', mode)
+      rootEle.style.setProperty(
+        '--lightningcss-light',
+        mode === 'light' ? 'initial' : ' ',
+      )
+      rootEle.style.setProperty(
+        '--lightningcss-dark',
+        mode === 'dark' ? 'initial' : ' ',
+      )
       const backgroundColor = dt.background_color
       const selectColor = mode === 'light' ? '#f5f5f5' : '#3E3E3E'
       const scrollColor = mode === 'light' ? '#90939980' : '#555555'

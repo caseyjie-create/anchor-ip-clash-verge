@@ -34,6 +34,7 @@ import type {
 } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import type { ProxyViewV1 } from '@/types/proxy-view'
+import getSystem from '@/utils/get-system'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import { processKey } from '@/utils/process-bindings'
 
@@ -693,7 +694,11 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
               </TextField>
               <ListField
                 label="绑定进程 / 指纹浏览器（PROCESS-NAME，逗号分隔）"
-                placeholder="例如：BitBrowser.exe, AdsPower Global.exe, Chrome.exe"
+                placeholder={
+                  getSystem() === 'windows'
+                    ? '例如：BitBrowser.exe, AdsPower Global.exe, Chrome.exe'
+                    : '例如：BitBrowser, AdsPower Global, Google Chrome'
+                }
                 values={profile.processNames}
                 update={(names) =>
                   props.updateProcesses(profile.id, names, true)

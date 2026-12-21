@@ -675,7 +675,7 @@ impl CoreManager {
 
         // A failed start must not leave a locally reported running mode.
         if result.is_err() {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if matches!(startup, StartupDecision::Sidecar) {
                 SERVICE_MANAGER.withdraw_sidecar_allowance();
             }
@@ -880,7 +880,50 @@ impl CoreManager {
             return startup_decision(&SERVICE_MANAGER.current().await, service_required);
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            // Keep AnchorIP decoupled from the upstream shared `clash-verge-service` LaunchDaemon
+            // whenever TUN mode is off so running alongside official Clash Verge Rev never evicts it.
+            if !service_required {
+                return StartupDecision::Sidecar;
+            }
+            if matches!(SERVICE_MANAGER.current().await, ServiceStatus::NotInstalled)
+                && SERVICE_MANAGER.require_install_for_session().is_err()
+            {
+                return StartupDecision::Wait;
+            }
+            if matches!(
+                SERVICE_MANAGER.current().await,
+                ServiceStatus::Ready | ServiceStatus::NeedsReinstall
+            ) && crate::core::service::active_service_session().is_err()
+            {
+                let inspection = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    clash_verge_service_ipc::inspect_installation(&[]),
+                )
+                .await;
+                if matches!(inspection, Ok(Ok(status)) if status.core_busy) {
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "Shared Clash service is occupied by another client on macOS; using isolated AnchorIP Sidecar"
+                    );
+                    if let Err(err) = Config::disable_tun_and_persist().await {
+                        logging!(
+                            warn,
+                            Type::Core,
+                            "Failed to disable TUN while falling back from busy service: {err:#}"
+                        );
+                    } else {
+                        Handle::notice(crate::core::notify::NoticeStatus::TunModeAutoDisabled, "");
+                    }
+                    return StartupDecision::Sidecar;
+                }
+            }
+            return startup_decision(&SERVICE_MANAGER.current().await, service_required);
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             if service_required
                 && matches!(SERVICE_MANAGER.current().await, ServiceStatus::NotInstalled)

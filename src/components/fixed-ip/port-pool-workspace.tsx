@@ -64,6 +64,7 @@ import {
 import { errorDetail, showNotice } from '@/services/notice-service'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import { configuredLines, isLineConfigured } from '@/utils/connection-route'
+import getSystem from '@/utils/get-system'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import { processKey } from '@/utils/process-bindings'
 
@@ -1476,7 +1477,11 @@ export const PortPoolWorkspace = ({
 
                 <ListField
                   label="绑定进程 / 指纹浏览器（逗号分隔）"
-                  placeholder="例如：BitBrowser.exe, AdsPower Global.exe"
+                  placeholder={
+                    getSystem() === 'windows'
+                      ? '例如：BitBrowser.exe, AdsPower Global.exe'
+                      : '例如：BitBrowser, AdsPower Global, Google Chrome'
+                  }
                   values={editingProfile.processNames}
                   update={(names) =>
                     updateProcesses(editingProfile.id, names, true)

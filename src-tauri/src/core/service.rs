@@ -1778,7 +1778,7 @@ async fn wait_for_service_ipc() -> Result<()> {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn can_start_without_service(state: &RunState, tun_enabled: bool) -> bool {
     !tun_enabled
         && !state.op_in_flight
@@ -1823,7 +1823,7 @@ impl ServiceManager {
 
     pub async fn detect_startup_status(&self) {
         RUN_STATE.observe_current_health().await;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             // Resolve optional service failures before the first window reads Run State.
             let tun_enabled = Config::verge().await.data_arc().enable_tun_mode.unwrap_or(false);
@@ -2028,7 +2028,7 @@ mod tests {
         ServiceStatus::from_run_state(&store.settled().await)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn optional_service_can_fall_back_before_window_creation() {
         let store = fake_store();

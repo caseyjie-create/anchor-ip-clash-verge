@@ -6,5 +6,7 @@
     <array>
         <string>io.github.clash-verge-rev.clash-verge-rev.service</string>
     </array>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>AnchorIP 需要控制终端应用，以一键打开预绑定固定住宅 IP 独立端口的命令行窗口。</string>
 </dict>
 </plist>

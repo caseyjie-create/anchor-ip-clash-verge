@@ -21,6 +21,14 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v2.1.0
+
+- 新增 macOS 原生客户端支持，同步发布 Apple Silicon（M1–M4）与 Intel 双架构安装包
+- 修复软件内强制深色模式在系统浅色外观下部分首页卡片背景未同步切换深色
+- macOS 优化与原版 Clash Verge Rev 零冲突共存，默认独立 Sidecar 与隔离端口运行，不抢占原版服务或系统代理
+- macOS 新增原生 Bash/Zsh 版 Claude Code 防封 Hook、加固一键打开终端脚本并适配无 `.exe` 进程名预设
+- macOS 修复应用图标与 DMG 安装器背景，移除旧版图标缓存文件
+
 ## v2.0.0
 
 - 新增「免 VPS 极简两跳」模式，粘贴账密静态住宅代理即可 1 分钟启用固定住宅 IP

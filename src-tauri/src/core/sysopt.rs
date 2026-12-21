@@ -197,10 +197,10 @@ async fn disable_all_proxies(sys: Sysproxy, auto: Autoproxy) -> Result<()> {
     .await?
 }
 
-/// On Windows, check whether the OS system proxy currently points to another client's port
-/// (e.g. official Clash Verge Rev on `7897` while AnchorIP uses `17897`). When true, AnchorIP
+/// On Windows and macOS, check whether the OS system proxy currently points to another client's
+/// port (e.g. official Clash Verge Rev on `7897` while AnchorIP uses `17897`). When true, AnchorIP
 /// must not clear or disable the OS proxy on startup/exit.
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 async fn os_proxy_owned_by_other_client(our_port: u16, our_pac_port: Option<u16>) -> bool {
     tokio::task::spawn_blocking(move || {
         if let Ok(current) = Sysproxy::get_system_proxy()
@@ -234,7 +234,7 @@ async fn os_proxy_owned_by_other_client(our_port: u16, our_pac_port: Option<u16>
     .unwrap_or(false)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 async fn os_proxy_owned_by_other_client(_our_port: u16, _our_pac_port: Option<u16>) -> bool {
     false
 }

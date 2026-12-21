@@ -690,9 +690,20 @@ pub fn launch_proxy_terminal(
     }
     #[cfg(target_os = "macos")]
     {
-        let script = format!(
-            "tell application \"Terminal\" to do script \"export HTTP_PROXY='{http_url}' HTTPS_PROXY='{http_url}' ALL_PROXY='{socks_url}' NO_PROXY='localhost,127.0.0.1,::1'; echo '[AnchorIP] 已绑定端口 127.0.0.1:{port}'\""
+        let sq = |v: &str| v.replace('\'', r"'\''");
+        let shell_cmd = format!(
+            "export HTTP_PROXY='{}' HTTPS_PROXY='{}' ALL_PROXY='{}' http_proxy='{}' https_proxy='{}' all_proxy='{}' NO_PROXY='localhost,127.0.0.1,::1'; printf '\\033]0;{}\\007'; echo '[AnchorIP] 已绑定独立固定 IP 端口 127.0.0.1:{} (HTTP/SOCKS5)'; echo '可直接运行 claude / codex / curl -s https://ipinfo.io/ip'",
+            sq(&http_url),
+            sq(&http_url),
+            sq(&socks_url),
+            sq(&http_url),
+            sq(&http_url),
+            sq(&socks_url),
+            sq(&title),
+            port
         );
+        let applescript_cmd = shell_cmd.replace('\\', r"\\").replace('"', r#"\""#);
+        let script = format!("tell application \"Terminal\"\n  activate\n  do script \"{applescript_cmd}\"\nend tell");
         std::process::Command::new("osascript")
             .args(["-e", &script])
             .spawn()

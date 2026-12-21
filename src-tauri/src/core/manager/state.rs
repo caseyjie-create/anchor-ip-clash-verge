@@ -34,7 +34,7 @@ pub(super) fn explain_core_occupancy(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(super) fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
     use crate::config::mihomo_yaml;
     use serde_yaml_ng::{Mapping, Value};
@@ -196,11 +196,11 @@ impl CoreManager {
     #[tracing::instrument(skip_all, level = "info", fields(pid = tracing::field::Empty))]
     pub(super) async fn start_core_by_sidecar(&self) -> Result<()> {
         self.wait_for_sidecar_exit().await?;
-        // On Windows, upstream clash-verge-service-ipc shares a global execution mutex with
-        // official Clash Verge Rev. Because AnchorIP isolates its own data directory, proxy ports
-        // (17897+), and sidecar named pipe, never acquire that upstream mutex on Windows so both
-        // apps coexist regardless of which one launches first.
-        #[cfg(not(target_os = "windows"))]
+        // On Windows and macOS, upstream clash-verge-service-ipc shares a global execution lock
+        // with official Clash Verge Rev. Because AnchorIP isolates its own data directory, proxy
+        // ports (17897+), and sidecar IPC socket/pipe, never acquire that upstream lock on Windows
+        // or macOS so both apps coexist regardless of launch order.
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let execution = match clash_verge_service_ipc::execution::reserve_sidecar().await {
             Ok(exec) => Some(exec),
             Err(err) => {
@@ -226,7 +226,13 @@ impl CoreManager {
             let yaml = sidecar_config_without_tun(&Config::runtime_config_yaml().await?)?;
             Config::write_runtime_file(&yaml).await?
         };
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        let config_file = {
+            // Sidecar on macOS runs unprivileged; strip TUN before spawn so Mihomo starts cleanly.
+            let yaml = sidecar_config_without_tun(&Config::runtime_config_yaml().await?)?;
+            Config::write_runtime_file(&yaml).await?
+        };
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let config_file = Config::generate_file().await?;
         let app_handle = handle::Handle::app_handle();
         let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
@@ -265,14 +271,14 @@ impl CoreManager {
             )
         })?;
         let (terminated, termination) = tokio::sync::oneshot::channel();
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let exit = match execution {
             Some(exec) => exec.release_after_exit(child.pid(), termination),
             None => tokio::spawn(async move {
                 let _ = termination.await;
             }),
         };
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         let exit = tokio::spawn(async move {
             let _ = termination.await;
         });

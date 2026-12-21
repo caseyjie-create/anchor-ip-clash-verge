@@ -131,6 +131,7 @@ import {
 import { mutate } from '@/services/mutate'
 import { errorDetail, showNotice } from '@/services/notice-service'
 import { configuredLines, isLineConfigured } from '@/utils/connection-route'
+import getSystem from '@/utils/get-system'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import {
   editProcessBindings,
@@ -342,18 +343,23 @@ const FixedIpPage = () => {
     { revalidateOnFocus: false },
   )
 
+  const isWindows = getSystem() === 'windows'
+
   const processPresets = useMemo(() => {
     const names = new Map<string, string>()
     for (const category of presetCatalog?.categories ?? []) {
       for (const item of category.items) {
-        for (const name of item.processNames ?? []) {
+        for (const rawName of item.processNames ?? []) {
+          const name = isWindows
+            ? rawName
+            : rawName.replace(/\.exe$/i, '')
           if (name && !/[\\/:,|?*"<>]/.test(name))
             names.set(name.toLowerCase(), name)
         }
       }
     }
     return [...names.values()]
-  }, [presetCatalog])
+  }, [isWindows, presetCatalog])
   const presets = useMemo(
     () =>
       (presetCatalog?.categories ?? [])
@@ -3116,7 +3122,11 @@ const FixedIpPage = () => {
 
                 <ListField
                   label="自定义绑定进程名（逗号分隔，自动提取可执行文件名）"
-                  placeholder="例如：Cursor.exe, AdsPower Global.exe, chrome.exe"
+                  placeholder={
+                    isWindows
+                      ? '例如：Cursor.exe, AdsPower Global.exe, chrome.exe'
+                      : '例如：Cursor, AdsPower Global, Google Chrome'
+                  }
                   values={draft.processNames}
                   update={(names) => updateProcesses('main', names, true)}
                   commit={() => updateProcesses('main', draft.processNames)}
