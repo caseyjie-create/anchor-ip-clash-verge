@@ -54,9 +54,10 @@ async function currentTabHost() {
 function browserProcessGuess() {
   const ua = navigator.userAgent || ''
   const isWin = /Windows/i.test(ua)
-  if (/Edg\//i.test(ua)) return isWin ? 'msedge.exe' : 'Microsoft Edge'
+  const isMac = /Macintosh|Mac OS X/i.test(ua)
+  if (/Edg\//i.test(ua)) return isWin ? 'msedge.exe' : isMac ? 'Microsoft Edge' : 'msedge'
   if (/Firefox\//i.test(ua)) return isWin ? 'firefox.exe' : 'firefox'
-  return isWin ? 'chrome.exe' : 'Google Chrome'
+  return isWin ? 'chrome.exe' : isMac ? 'Google Chrome' : 'chrome'
 }
 
 let state = { pairing: null, host: '', lines: [], route: null }
@@ -143,12 +144,25 @@ function renderRoute() {
     btn.onclick = async () => {
       $('action-msg').textContent = `正在将 ${host} 绑定至「${line.name}」…`
       try {
+        const browserProc = browserProcessGuess()
         const updated = await localFetch(state.pairing, '/api/v1/bind-domain', {
           method: 'POST',
-          body: JSON.stringify({ domain: host, lineId: line.id }),
+          body: JSON.stringify({
+            domain: host,
+            lineId: line.id,
+            process: browserProc,
+          }),
         })
         state.route = updated
-        $('action-msg').textContent = `已将 ${host} 加入「${line.name}」，规则已生效。`
+        if (updated.lineId === line.id) {
+          $('action-msg').textContent = `已保存并验证：${host} 已命中「${line.name}」。`
+        } else {
+          const actual = updated.lineName || updated.targetGroup || '其他出口'
+          const reason = updated.matchedRule
+            ? `命中更高优先级规则 ${updated.matchedRule}`
+            : '存在更高优先级的进程或模式规则'
+          $('action-msg').textContent = `已保存域名至「${line.name}」，但当前浏览器实际仍命中「${actual}」（${reason}）。`
+        }
         renderRoute()
       } catch (err) {
         $('action-msg').textContent = `绑定失败：${err.message}`

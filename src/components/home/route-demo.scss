@@ -142,6 +142,17 @@
   .flight-demo .demo-count, .demo-footer > span {
     display: none;
   }
+  .layout .flight-home .flight-lanes {
+    flex-wrap: wrap;
+    overflow-x: visible;
+
+    button {
+      flex: 1 1 auto;
+      white-space: nowrap;
+      padding: 8px 6px;
+      font-size: 13px;
+    }
+  }
   .layout .flight-home .flight-app.with-exit {
     grid-template-columns: 30px minmax(56px, 1fr) minmax(80px, 1fr) 104px 14px;
     small { display: none; }

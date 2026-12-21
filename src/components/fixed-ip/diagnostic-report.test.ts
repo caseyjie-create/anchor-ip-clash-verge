@@ -61,4 +61,33 @@ describe('diagnostic-report', () => {
     expect(md).not.toContain('203.0.113.25')
     expect(md).not.toContain('topsecret')
   })
+
+  it('redacts non-HTTP proxy URLs, Bearer headers, JSON secrets, PEM blocks, pairing codes, user paths, and compressed IPv6', () => {
+    const raw = [
+      'proxy=socks5h://alice:s3cr3t@198.51.100.7:1080',
+      'tunnel=ssh://root:hunter2@198.51.100.8:22',
+      'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+      '{"password": "json-secret", "token": "tok_999"}',
+      'pair=anchor-v1:18432:AbCdEfGh12345678',
+      'home=C:\\Users\\alice\\AppData\\Roaming\\anchor',
+      'unix=/Users/bob/Library/Application Support/anchor',
+      'v6=2606:4700:: mapped=::ffff:203.0.113.25',
+      '-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBg\n-----END PRIVATE KEY-----',
+    ].join('\n')
+    const clean = sanitizeDiagnosticText(raw)
+    expect(clean).not.toContain('s3cr3t')
+    expect(clean).not.toContain('hunter2')
+    expect(clean).not.toContain('eyJhbGciOiJIUzI1NiJ9')
+    expect(clean).not.toContain('json-secret')
+    expect(clean).not.toContain('tok_999')
+    expect(clean).not.toContain('AbCdEfGh12345678')
+    expect(clean).not.toContain('alice')
+    expect(clean).not.toContain('/Users/bob')
+    expect(clean).not.toContain('2606:4700::')
+    expect(clean).not.toContain('203.0.113.25')
+    expect(clean).not.toContain('MIIBVQIBADANBg')
+    expect(clean).toContain('<redacted-key-block>')
+    expect(clean).toContain('<redacted-pairing>')
+    expect(clean).toContain('<redacted-ipv6>')
+  })
 })

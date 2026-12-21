@@ -209,10 +209,21 @@ async fn restore_backup_archive(path: PathBuf) -> Result<()> {
     copy_res?;
 
     // Refresh in-memory FixedIpConfig if the archive included fixed_ip.yaml.
+    let write_lock = Config::lock_config_write().await;
     let reloaded = crate::config::fixed_ip::load_fixed_ip_config().await;
     let fixed_draft = Config::fixed_ip().await;
     fixed_draft.edit_draft(|current| *current = reloaded);
     fixed_draft.apply();
+    drop(fixed_draft);
+    // If restored fixed_ip.yaml parsed cleanly (load_fixed_ip_config did not re-flag READ_FAILED),
+    // clear any prior corruption lock / stale exit-lock pauses so restored traffic works immediately.
+    if crate::config::fixed_ip::read_config(&crate::utils::dirs::fixed_ip_path()?)
+        .await
+        .is_ok()
+    {
+        crate::config::fixed_ip::clear_recovery_flags_after_restore();
+    }
+    drop(write_lock);
 
     finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await
 }

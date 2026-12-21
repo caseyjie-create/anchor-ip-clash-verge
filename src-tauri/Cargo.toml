@@ -1,6 +1,6 @@
 [package]
 name = "clash-verge"
-version = "2.3.0"
+version = "2.3.1"
 description = "AnchorIP - Fixed residential IP desktop client based on Clash Verge Rev (v2.6.0)"
 authors = ["zzzgydi", "Tunglies", "wonfen", "MystiPanda", "caseyjie-create"]
 license = "GPL-3.0-only"

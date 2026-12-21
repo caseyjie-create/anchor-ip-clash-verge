@@ -9,7 +9,11 @@ import {
   recordExitIpObservation,
 } from './exit-drift-history'
 import { analyzePortPool } from './port-pool-report'
-import type { CachedPuritySnapshot } from './purity-cache'
+import {
+  lineEndpointFingerprint,
+  PURITY_POOL_MAX_AGE_MS,
+  type CachedPuritySnapshot,
+} from './purity-cache'
 
 const makeLine = (id: string, name: string, port: number): FixedIpRouteProfile => ({
   id,
@@ -94,9 +98,9 @@ describe('port-pool stability and duplicate exit detection', () => {
       makeLine('l4', '日本 01', 18104),
     ]
     const purities: Record<string, CachedPuritySnapshot> = {
-      l1: makePurity('203.0.113.21'),
-      l2: makePurity('203.0.113.22'),
-      l3: makePurity('203.0.113.21'),
+      l1: { ...makePurity('203.0.113.21'), endpointKey: lineEndpointFingerprint(lines[0]) },
+      l2: { ...makePurity('203.0.113.22'), endpointKey: lineEndpointFingerprint(lines[1]) },
+      l3: { ...makePurity('203.0.113.21'), endpointKey: lineEndpointFingerprint(lines[2]) },
     }
     const summary = analyzePortPool(
       lines,
@@ -114,5 +118,79 @@ describe('port-pool stability and duplicate exit detection', () => {
     expect(summary.byLineId.l1.duplicatePeerNames).toEqual(['美国 03'])
     expect(summary.byLineId.l2.state).toBe('independent')
     expect(summary.byLineId.l4.state).toBe('failed')
+  })
+
+  it('excludes single-source, expired, and changed-endpoint snapshots from independent pool exits', () => {
+    const now = 1_750_000_000_000
+    const l1 = makeLine('l1', '单源未确认', 18101)
+    const l2 = makeLine('l2', '过期样本', 18102)
+    const l3 = makeLine('l3', '已换代理', 18103)
+    const purities: Record<string, CachedPuritySnapshot> = {
+      l1: {
+        ...makePurity('203.0.113.31'),
+        confirmed: false,
+        checkedAt: now - 10_000,
+        endpointKey: lineEndpointFingerprint(l1),
+      },
+      l2: {
+        ...makePurity('203.0.113.32'),
+        confirmed: true,
+        checkedAt: now - PURITY_POOL_MAX_AGE_MS - 60_000,
+        endpointKey: lineEndpointFingerprint(l2),
+      },
+      l3: {
+        ...makePurity('203.0.113.33'),
+        confirmed: true,
+        checkedAt: now - 10_000,
+        endpointKey: '3h|novps|socks5|198.51.100.99|1080|',
+      },
+    }
+    const summary = analyzePortPool(
+      [l1, l2, l3],
+      purities,
+      {},
+      new Set<string>(),
+      now,
+    )
+    expect(summary.available).toBe(0)
+    expect(summary.uniqueExitCount).toBe(0)
+    expect(summary.untestedCount).toBe(3)
+    expect(summary.byLineId.l1.state).toBe('untested')
+    expect(summary.byLineId.l2.state).toBe('untested')
+    expect(summary.byLineId.l3.state).toBe('untested')
+  })
+
+  it('excludes disabled and lock-paused lines from duplicate/available counts and hashes residential password into fingerprint', () => {
+    const l1 = makeLine('l1', '美国 01', 18101)
+    const l2 = { ...makeLine('l2', '美国 02（已禁用）', 18102), enabled: false }
+    const l3 = makeLine('l3', '美国 03（已暂停）', 18103)
+    const purities: Record<string, CachedPuritySnapshot> = {
+      l1: { ...makePurity('203.0.113.21'), endpointKey: lineEndpointFingerprint(l1) },
+      l2: { ...makePurity('203.0.113.21'), endpointKey: lineEndpointFingerprint(l2) },
+      l3: { ...makePurity('203.0.113.21'), endpointKey: lineEndpointFingerprint(l3) },
+    }
+    const summary = analyzePortPool(
+      [l1, l2, l3],
+      purities,
+      {},
+      new Set<string>(['l3']),
+    )
+    expect(summary.available).toBe(1)
+    expect(summary.uniqueExitCount).toBe(1)
+    expect(summary.duplicateGroupCount).toBe(0)
+    expect(summary.byLineId.l1.state).toBe('independent')
+    expect(summary.byLineId.l2.state).toBe('untested')
+    expect(summary.byLineId.l3.state).toBe('lock_paused')
+
+    const fp1 = lineEndpointFingerprint({
+      ...l1,
+      residential: { ...l1.residential, password: 'pw-a' },
+    })
+    const fp2 = lineEndpointFingerprint({
+      ...l1,
+      residential: { ...l1.residential, password: 'pw-b' },
+    })
+    expect(fp1).not.toBe(fp2)
+    expect(fp1).not.toContain('pw-a')
   })
 })

@@ -24,12 +24,13 @@ interface Props {
   icon: ReactNode[]
   sortable?: SortableItemRenderProps
   badge?: NavBadge
+  isCollapsed?: boolean
 }
 export const LayoutItem = (props: Props) => {
-  const { to, children, icon, sortable, badge } = props
+  const { to, children, icon, sortable, badge, isCollapsed } = props
   const { verge } = useVerge()
   const { menu_icon } = verge ?? {}
-  const navCollapsed = verge?.collapse_navbar ?? false
+  const navCollapsed = isCollapsed ?? verge?.collapse_navbar ?? false
   const { pathname, search } = useLocation()
   const { group } = workspaceFor(pathname, search)
   const inDemo =

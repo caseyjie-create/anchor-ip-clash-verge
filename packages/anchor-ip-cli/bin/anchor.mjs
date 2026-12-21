@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import { AnchorLocalClient } from '../lib/client.mjs'
-import { loadProjectConfig, matchLineBySelector } from '../lib/project-config.mjs'
+import {
+  buildSpawnSpec,
+  evaluateCliExitCheck,
+  loadProjectConfig,
+  parseCliFlags,
+  resolveLineSelector,
+} from '../lib/project-config.mjs'
 
 function printHelp() {
   console.log(`AnchorIP CLI (V2.3) — Project-level fixed residential IP runner & diagnostics
@@ -11,7 +17,7 @@ Usage:
   anchor lines                                     List configured fixed IP lines
   anchor explain <host> [--process <name>]         Explain how a domain/app is routed
   anchor check [line]                              Verify live public exit IP for a line
-  anchor run [--line <id|name>] [--verify] [--] <cmd...>
+  anchor run [--line <id|name>] [--verify] [--exact-ip] [--no-strict] [--] <cmd...>
                                                    Run a command inside a line's isolated proxy env
 
 Project config:
@@ -22,38 +28,30 @@ Project config:
 `)
 }
 
-function parseFlags(argv) {
-  const flags = {}
-  const rest = []
-  let afterSep = false
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]
-    if (!afterSep && arg === '--') {
-      afterSep = true
-      continue
+function selectLineOrExit(lines, selector) {
+  const resolved = resolveLineSelector(lines, selector)
+  if (resolved.ambiguous.length > 1) {
+    console.error(`Error: line selector "${selector}" is ambiguous and matches multiple lines:`)
+    for (const candidate of resolved.ambiguous) {
+      console.error(`  - ${candidate.id}  (${candidate.name})`)
     }
-    if (!afterSep && arg.startsWith('--')) {
-      const name = arg.slice(2)
-      const next = argv[i + 1]
-      if (name === 'verify' || name === 'strict' || name === 'json' || name === 'help') {
-        flags[name] = true
-      } else if (next !== undefined) {
-        flags[name] = next
-        i++
-      }
-    } else {
-      rest.push(arg)
-    }
+    console.error('Please specify an exact line ID with --line <id>.')
+    process.exit(2)
   }
-  return { flags, rest }
+  if (!resolved.match) {
+    console.error(`Error: fixed IP line "${selector}" not found. Run "anchor lines" to inspect available lines.`)
+    process.exit(1)
+  }
+  return resolved.match
 }
 
 async function cmdRun(client, args) {
   const sepIdx = args.indexOf('--')
-  const flagSlice = sepIdx >= 0 ? args.slice(0, sepIdx) : args
-  const cmdSlice = sepIdx >= 0 ? args.slice(sepIdx + 1) : []
-  const { flags, rest } = parseFlags(flagSlice)
-  const command = sepIdx >= 0 ? cmdSlice : rest
+  const { flags, rest } =
+    sepIdx >= 0
+      ? parseCliFlags(args.slice(0, sepIdx))
+      : parseCliFlags(args, { stopAtPositional: true })
+  const command = sepIdx >= 0 ? args.slice(sepIdx + 1) : rest
   if (!command.length) {
     console.error('Error: missing command to execute. Example: anchor run --line main -- claude')
     process.exit(2)
@@ -61,15 +59,12 @@ async function cmdRun(client, args) {
 
   const projectCfg = loadProjectConfig()
   const selector = flags.line || projectCfg?.line || 'main'
-  const verify = Boolean(flags.verify || projectCfg?.verifyExit)
+  const verify = flags.verify !== undefined ? Boolean(flags.verify) : Boolean(projectCfg?.verifyExit)
   const strict = flags.strict !== undefined ? Boolean(flags.strict) : (projectCfg?.strictMode ?? true)
+  const forceExactIp = Boolean(flags['exact-ip'])
 
   const lines = await client.getLines()
-  const target = matchLineBySelector(lines, selector)
-  if (!target) {
-    console.error(`Error: fixed IP line "${selector}" not found. Run "anchor lines" to inspect available lines.`)
-    process.exit(1)
-  }
+  const target = selectLineOrExit(lines, selector)
   if (!target.ready) {
     console.error(`Error: line "${target.name}" (${target.id}) is disabled or not ready.`)
     process.exit(1)
@@ -94,15 +89,17 @@ async function cmdRun(client, args) {
   }
 
   if (verify) {
-    process.stderr.write(`[anchor] Verifying exit IP for "${target.name}" (:${target.localPort})...\n`)
+    process.stderr.write(`[anchor] Verifying exit IP for "${target.name}" (:${target.localPort}, mode=${target.exitLockMode || 'alertOnly'})...\n`)
     const check = await client.checkExit(target.id)
     process.stderr.write(
-      `[anchor] Verified exit: ${check.exitIp}${check.location ? ` (${check.location})` : ''} · ${check.latencyMs}ms\n`,
+      `[anchor] Verified exit: ${check.exitIp}${check.location ? ` (${check.location})` : ''} · ${check.latencyMs}ms${check.confirmed === false ? ' [single-source]' : ''}\n`,
     )
-    if (strict && target.lockedExitIp && check.exitIp !== target.lockedExitIp) {
-      console.error(
-        `Blocked: live exit ${check.exitIp} does not match locked IP ${target.lockedExitIp}.`,
-      )
+    const verdict = evaluateCliExitCheck(target, check, { strict, forceExactIp })
+    if (verdict.warning) {
+      process.stderr.write(`[anchor] ${verdict.warning}\n`)
+    }
+    if (!verdict.allowed) {
+      console.error(verdict.reason)
       process.exit(3)
     }
   }
@@ -121,10 +118,15 @@ async function cmdRun(client, args) {
     ANCHOR_IP_PORT: String(target.localPort),
   }
 
-  const child = spawn(command[0], command.slice(1), {
+  const spec = buildSpawnSpec(command, process.platform, childEnv)
+  const child = spawn(spec.file, spec.args, {
+    ...spec.options,
     stdio: 'inherit',
     env: childEnv,
-    shell: process.platform === 'win32',
+  })
+  child.on('error', (err) => {
+    console.error(`[anchor] Failed to launch "${command[0]}": ${err.message}`)
+    process.exit(127)
   })
   child.on('exit', (code, signal) => {
     if (signal) process.kill(process.pid, signal)
@@ -159,7 +161,7 @@ async function main() {
     return
   }
   if (sub === 'explain') {
-    const { flags, rest: pos } = parseFlags(rest)
+    const { flags, rest: pos } = parseCliFlags(rest)
     const host = flags.host || pos[0]
     if (!host) {
       console.error('Usage: anchor explain <host> [--process chrome.exe]')
@@ -174,13 +176,9 @@ async function main() {
     return
   }
   if (sub === 'check') {
-    const { flags, rest: pos } = parseFlags(rest)
+    const { flags, rest: pos } = parseCliFlags(rest)
     const lines = await client.getLines()
-    const target = matchLineBySelector(lines, flags.line || pos[0] || 'main')
-    if (!target) {
-      console.error('Line not found.')
-      process.exit(1)
-    }
+    const target = selectLineOrExit(lines, flags.line || pos[0] || 'main')
     const result = await client.checkExit(target.id)
     console.log(JSON.stringify({ line: target.name, ...result }, null, 2))
     return

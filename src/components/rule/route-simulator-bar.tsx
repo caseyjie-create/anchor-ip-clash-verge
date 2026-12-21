@@ -1,63 +1,111 @@
-import { AltRouteRounded, SearchRounded } from '@mui/icons-material'
+import {
+  AltRouteRounded,
+  ArrowForwardRounded,
+  SearchRounded,
+} from '@mui/icons-material'
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
-  Chip,
   Stack,
   TextField,
   Typography,
 } from '@mui/material'
-import { useState } from 'react'
+import { Fragment, useMemo, useRef, useState } from 'react'
+import useSWR from 'swr'
 
 import {
+  getFixedIpConfig,
   type RouteSimulationResult,
   simulateFixedIpRoute,
 } from '@/services/cmds'
+import { configuredLines } from '@/utils/connection-route'
 
-const OUTCOME_META: Record<
-  string,
-  {
-    label: string
-    color: 'success' | 'error' | 'warning' | 'info' | 'default'
-  }
-> = {
-  fixed_ip: { label: '命中固定专线', color: 'success' },
-  paused_lock: { label: '专线已锁定暂停 (REJECT)', color: 'error' },
-  proxy: { label: '普通代理出口', color: 'info' },
-  direct: { label: '本机直连 (DIRECT)', color: 'warning' },
-  reject: { label: '规则拦截 (REJECT)', color: 'error' },
-  unknown: { label: '未识别出口', color: 'default' },
+const OUTCOME_META: Record<string, { label: string; badge: string }> = {
+  fixed_ip: { label: '命中固定专线', badge: 'v2-badge v2-badge-emerald' },
+  paused_lock: {
+    label: '专线锁定暂停 (REJECT)',
+    badge: 'v2-badge v2-badge-rose',
+  },
+  proxy: { label: '普通代理出口', badge: 'v2-badge v2-badge-cobalt' },
+  direct: { label: '本机直连 (DIRECT)', badge: 'v2-badge v2-badge-amber' },
+  reject: { label: '规则拦截 (REJECT)', badge: 'v2-badge v2-badge-rose' },
+  unknown: { label: '未识别出口', badge: 'v2-badge v2-badge-cobalt' },
 }
 
+const SAMPLE_HOSTS = [
+  'api.anthropic.com',
+  'chatgpt.com',
+  'github.com',
+  'youtube.com',
+] as const
+
 export function RouteSimulatorBar() {
+  const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig, {
+    revalidateOnFocus: false,
+  })
+  const boundProcesses = useMemo(() => {
+    const set = new Set<string>()
+    for (const line of configuredLines(config)) {
+      for (const proc of line.processNames) {
+        if (proc.trim()) set.add(proc.trim())
+      }
+    }
+    return Array.from(set).sort()
+  }, [config])
+
   const [host, setHost] = useState('')
   const [processName, setProcessName] = useState('')
+  const [procPopupOpen, setProcPopupOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<RouteSimulationResult | null>(null)
+  const [queriedTarget, setQueriedTarget] = useState<{
+    host: string
+    processName: string
+  } | null>(null)
+  const requestSeqRef = useRef(0)
 
-  const runSimulation = async () => {
-    const trimmedHost = host.trim()
-    const trimmedProc = processName.trim()
+  const invalidateStaleResult = () => {
+    requestSeqRef.current += 1
+    setLoading(false)
+    setResult(null)
+    setQueriedTarget(null)
+    setError(null)
+  }
+
+  const runSimulation = async (overrideHost?: string, overrideProc?: string) => {
+    const trimmedHost = (overrideHost ?? host).trim()
+    const trimmedProc = (overrideProc ?? processName).trim()
     if (!trimmedHost && !trimmedProc) {
+      invalidateStaleResult()
       setError(
         '请输入要测试的域名/网址或应用进程名（如 chatgpt.com / chrome.exe）',
       )
       return
     }
+    const seq = ++requestSeqRef.current
+    const effectiveHost = trimmedHost || 'example.com'
     setLoading(true)
     setError(null)
+    setResult(null)
+    setQueriedTarget(null)
     try {
       const res = await simulateFixedIpRoute({
-        host: trimmedHost || 'example.com',
+        host: effectiveHost,
         processName: trimmedProc || null,
       })
+      if (seq !== requestSeqRef.current) return
       setResult(res)
+      setQueriedTarget({ host: effectiveHost, processName: trimmedProc })
     } catch (err) {
+      if (seq !== requestSeqRef.current) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (seq === requestSeqRef.current) {
+        setLoading(false)
+      }
     }
   }
 
@@ -68,12 +116,12 @@ export function RouteSimulatorBar() {
   return (
     <Box
       className="v2-surface-card"
-      sx={{ p: 1.5, display: 'flex', flexDirection: 'column', gap: 1.25 }}
+      sx={{ p: 1.5, display: 'flex', flexDirection: 'column', gap: 1.15 }}
     >
       <Stack
-        direction={{ xs: 'column', sm: 'row' }}
+        direction={{ xs: 'column', md: 'row' }}
         spacing={1}
-        sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}
+        sx={{ alignItems: { xs: 'stretch', md: 'center' } }}
       >
         <Stack
           direction="row"
@@ -87,23 +135,51 @@ export function RouteSimulatorBar() {
         </Stack>
         <TextField
           size="small"
-          placeholder="访问域名或网址（如 chatgpt.com / api.anthropic.com）"
+          placeholder="输入域名或网址（如 chatgpt.com / api.anthropic.com）"
           value={host}
-          onChange={(e) => setHost(e.target.value)}
+          onChange={(e) => {
+            setHost(e.target.value)
+            invalidateStaleResult()
+          }}
           onKeyDown={(e) => {
+            if (e.defaultPrevented || e.nativeEvent.isComposing) return
             if (e.key === 'Enter') void runSimulation()
           }}
           sx={{ flex: 2, minWidth: 200 }}
         />
-        <TextField
+        <Autocomplete
+          freeSolo
           size="small"
-          placeholder="应用进程名（可选，如 chrome.exe / claude.exe）"
-          value={processName}
-          onChange={(e) => setProcessName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void runSimulation()
+          open={procPopupOpen}
+          onOpen={() => setProcPopupOpen(true)}
+          onClose={() => setProcPopupOpen(false)}
+          options={boundProcesses}
+          inputValue={processName}
+          onInputChange={(_, val) => {
+            setProcessName(val)
+            invalidateStaleResult()
           }}
-          sx={{ flex: 1.2, minWidth: 170 }}
+          sx={{ flex: 1.25, minWidth: 180 }}
+          renderInput={(params) => (
+            <TextField
+              {...params}
+              placeholder={
+                boundProcesses.length
+                  ? '选择或输入进程（如 chrome.exe）'
+                  : '应用进程名（可选）'
+              }
+              onKeyDown={(e) => {
+                if (
+                  procPopupOpen ||
+                  e.defaultPrevented ||
+                  e.nativeEvent.isComposing
+                ) {
+                  return
+                }
+                if (e.key === 'Enter') void runSimulation()
+              }}
+            />
+          )}
         />
         <Button
           variant="contained"
@@ -117,73 +193,118 @@ export function RouteSimulatorBar() {
         </Button>
       </Stack>
 
+      <div className="v2-sim-quick">
+        <Typography variant="caption" color="text.secondary" sx={{ mr: 0.25 }}>
+          快捷测试：
+        </Typography>
+        {SAMPLE_HOSTS.map((sample) => (
+          <button
+            key={sample}
+            type="button"
+            className="v2-sim-pill"
+            onClick={() => {
+              setHost(sample)
+              void runSimulation(sample, processName)
+            }}
+          >
+            {sample}
+          </button>
+        ))}
+      </div>
+
       {error && (
         <Alert severity="warning" sx={{ py: 0.25 }}>
           {error}
         </Alert>
       )}
 
-      {result && meta && (
-        <Box
-          sx={{
-            p: 1.25,
-            borderRadius: 1.5,
-            border: '1px solid var(--v2-border, var(--divider-color))',
-            bgcolor: 'action.hover',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 0.75,
-          }}
-        >
+      {result && meta && queriedTarget && (
+        <div className="v2-sim-result">
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ display: 'block', mb: 0.25 }}
+          >
+            本次推演对象：
+            <strong style={{ fontFamily: 'Consolas, monospace' }}>
+              {queriedTarget.host}
+            </strong>
+            {queriedTarget.processName
+              ? ` · 进程 ${queriedTarget.processName}`
+              : '（未指定进程）'}
+          </Typography>
           <Stack
             direction="row"
             spacing={1}
             useFlexGap
-            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            sx={{
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+            }}
           >
-            <Chip size="small" color={meta.color} label={meta.label} />
-            <Typography variant="body2" sx={{ fontWeight: 700 }}>
-              {result.lineName
-                ? `${result.lineName}（${result.targetGroup}）`
-                : result.targetGroup}
-            </Typography>
-            <Typography variant="caption" color="text.secondary">
-              模式：{result.mode.toUpperCase()}
-              {result.matchedRule
-                ? ` · 命中第 ${result.matchedRuleIndex ?? '-'} 条：${result.matchedRule}`
-                : ' · 未命中显式规则'}
-            </Typography>
+            <Stack
+              direction="row"
+              spacing={0.85}
+              useFlexGap
+              sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            >
+              <span className={meta.badge}>{meta.label}</span>
+              <Typography variant="body2" sx={{ fontWeight: 750 }}>
+                {result.lineName
+                  ? `${result.lineName}（${result.targetGroup}）`
+                  : result.targetGroup}
+              </Typography>
+              <span className="v2-badge v2-badge-cyan">
+                {result.mode.toUpperCase()}
+              </span>
+            </Stack>
+            {result.matchedRule && (
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ fontFamily: 'Consolas, monospace' }}
+              >
+                #{result.matchedRuleIndex ?? '-'} {result.matchedRule}
+              </Typography>
+            )}
           </Stack>
 
-          {result.hopSummary.length > 0 && (
-            <Typography variant="caption" color="text.secondary">
-              链路路径：{result.hopSummary.join(' → ')}
-            </Typography>
+          {(result.hopSummary ?? []).length > 0 && (
+            <div className="v2-sim-hops">
+              <span>推演链路</span>
+              {(result.hopSummary ?? []).map((hop, idx) => (
+                <Fragment key={hop}>
+                  {idx > 0 && <ArrowForwardRounded sx={{ fontSize: 13 }} />}
+                  <span className="v2-sim-hop-node">{hop}</span>
+                </Fragment>
+              ))}
+            </div>
           )}
 
-          {result.warnings.map((warn) => (
+          {(result.warnings ?? []).map((warn) => (
             <Alert key={warn} severity="warning" sx={{ py: 0.15 }}>
               {warn}
             </Alert>
           ))}
 
-          {result.conflicts.length > 0 && (
-            <Box sx={{ mt: 0.25 }}>
+          {(result.conflicts ?? []).length > 0 && (
+            <Box sx={{ pt: 0.25 }}>
               <Typography
                 variant="caption"
                 color="text.secondary"
-                sx={{ fontWeight: 600 }}
+                sx={{ fontWeight: 650 }}
               >
-                较低优先级同时匹配的规则（存在规则覆盖，共{' '}
-                {result.conflicts.length} 条）：
+                较低优先级同时匹配的规则（存在覆盖，共{' '}
+                {(result.conflicts ?? []).length} 条）：
               </Typography>
-              <Stack spacing={0.25} sx={{ mt: 0.25 }}>
-                {result.conflicts.slice(0, 4).map((c) => (
+              <Stack spacing={0.25} sx={{ mt: 0.35 }}>
+                {(result.conflicts ?? []).slice(0, 4).map((c) => (
                   <Typography
                     key={`${c.ruleIndex}-${c.rule}`}
                     variant="caption"
                     color="text.secondary"
-                    sx={{ fontFamily: 'monospace' }}
+                    sx={{ fontFamily: 'Consolas, monospace' }}
                   >
                     #{c.ruleIndex} {c.rule}
                     {c.lineName ? `（${c.lineName}）` : ''}
@@ -192,7 +313,7 @@ export function RouteSimulatorBar() {
               </Stack>
             </Box>
           )}
-        </Box>
+        </div>
       )}
     </Box>
   )

@@ -1,4 +1,5 @@
 import {
+  CheckCircleOutlineRounded,
   ContentCopyRounded,
   ExtensionRounded,
   TerminalRounded,
@@ -17,6 +18,7 @@ import {
   Stack,
   Typography,
 } from '@mui/material'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useEffect, useState } from 'react'
 
 import { getLocalApiPairing, type LocalApiPairing } from '@/services/cmds'
@@ -27,7 +29,10 @@ interface LocalBridgeModalProps {
   onClose: () => void
 }
 
+type BridgeTab = 'extension' | 'mcp' | 'cli'
+
 export function LocalBridgeModal({ open, onClose }: LocalBridgeModalProps) {
+  const [tab, setTab] = useState<BridgeTab>('extension')
   const [pairing, setPairing] = useState<LocalApiPairing | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reveal, setReveal] = useState(false)
@@ -52,8 +57,22 @@ export function LocalBridgeModal({ open, onClose }: LocalBridgeModalProps) {
     }
   }, [open])
 
+  const handleClose = () => {
+    setReveal(false)
+    onClose()
+  }
+
   const copyText = async (text: string, label: string) => {
-    await navigator.clipboard.writeText(text)
+    try {
+      await writeText(text)
+    } catch {
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        showNotice.error(`复制${label}失败，请手动复制`)
+        return
+      }
+    }
     showNotice.success(`已复制${label}`)
   }
 
@@ -62,9 +81,7 @@ export function LocalBridgeModal({ open, onClose }: LocalBridgeModalProps) {
       mcpServers: {
         'anchor-ip': {
           command: 'node',
-          args: [
-            '<AnchorIP源码目录>/packages/anchor-ip-mcp/bin/anchor-ip-mcp.mjs',
-          ],
+          args: ['<anchor-ip-mcp 路径>/bin/anchor-ip-mcp.mjs'],
         },
       },
     },
@@ -72,50 +89,68 @@ export function LocalBridgeModal({ open, onClose }: LocalBridgeModalProps) {
     2,
   )
 
-  const projectYaml = `# 放在项目根目录（不含代理密码）\nline: main\nverify_exit: true\nstrict_mode: true`
+  const projectYaml = `# 放在项目根目录（不含任何代理密码）\nline: main\nverify_exit: true\nstrict_mode: true`
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <ExtensionRounded color="primary" />
-        CLI / MCP / 浏览器助手本机桥接
+    <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
+      <DialogTitle
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 1,
+        }}
+      >
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <ExtensionRounded color="primary" />
+          <span>CLI / MCP / 浏览器助手本机桥接</span>
+        </Stack>
+        {pairing && (
+          <span className="v2-badge v2-badge-emerald">
+            <CheckCircleOutlineRounded sx={{ fontSize: 13 }} />
+            127.0.0.1:{pairing.port}
+          </span>
+        )}
       </DialogTitle>
       <DialogContent dividers>
-        <Stack spacing={2}>
-          <Alert severity="info" sx={{ py: 0.25 }}>
-            本机桥接接口仅监听回环地址 <code>127.0.0.1</code>{' '}
-            并强制令牌认证；不暴露住宅代理密码、VPS 密码或订阅地址。
-          </Alert>
+        <Stack spacing={1.75}>
+          <div className="v2-segmented" role="tablist" aria-label="选择桥接生态">
+            {(
+              [
+                ['extension', '浏览器助手 (Chrome/Edge/Firefox)'],
+                ['mcp', 'MCP 诊断服务'],
+                ['cli', '项目级 CLI'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-pressed={tab === key}
+                onClick={() => setTab(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
           {error && <Alert severity="error">{error}</Alert>}
 
-          {pairing && (
-            <Box
-              sx={{
-                p: 1.5,
-                borderRadius: 1.5,
-                border: '1px solid var(--divider-color)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 1,
-              }}
-            >
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                1. 浏览器助手配对码（Chrome / Edge / Firefox）
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                监听地址：{pairing.baseUrl} ·
-                复制下方配对码粘贴到「AnchorIP
-                浏览器助手」扩展弹窗即可查看当前网页固定 IP 并一键切换绑定。
+          {tab === 'extension' && pairing && (
+            <Stack spacing={1.25}>
+              <Typography variant="body2" color="text.secondary">
+                加载 <code>packages/browser-extension</code>{' '}
+                扩展后，点击浏览器右上角 AnchorIP 图标粘贴下方配对码，即可查看当前网页命中的固定 IP 专线并一键切换绑定。
               </Typography>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <Box
                   component="code"
                   sx={{
                     flex: 1,
-                    p: 1,
-                    borderRadius: 1,
-                    bgcolor: 'action.hover',
+                    p: 1.1,
+                    borderRadius: 1.5,
+                    border: '1px solid var(--v2-border, var(--divider-color))',
+                    bgcolor: 'var(--v2-surface-subtle, var(--background-color))',
                     fontSize: 12,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -124,7 +159,7 @@ export function LocalBridgeModal({ open, onClose }: LocalBridgeModalProps) {
                 >
                   {reveal
                     ? pairing.pairingCode
-                    : `anchor-v1:${pairing.port}:••••••••••••••••`}
+                    : `anchor-v1:${pairing.port}:••••••••••••••••••••`}
                 </Box>
                 <IconButton
                   size="small"
@@ -148,105 +183,97 @@ export function LocalBridgeModal({ open, onClose }: LocalBridgeModalProps) {
                   复制配对码
                 </Button>
               </Stack>
-            </Box>
+              <Alert severity="info" sx={{ py: 0.25 }}>
+                本机接口严格仅对浏览器扩展源放行 CORS，绝不响应普通网页请求，且永不返回住宅代理密码或订阅链接。
+              </Alert>
+            </Stack>
           )}
 
-          <Box
-            sx={{
-              p: 1.5,
-              borderRadius: 1.5,
-              border: '1px solid var(--divider-color)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 0.75,
-            }}
-          >
-            <Stack
-              direction="row"
-              sx={{ alignItems: 'center', justifyContent: 'space-between' }}
-            >
-              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                2. Claude Code / Cursor MCP 只读诊断服务
-              </Typography>
-              <Button
-                size="small"
-                startIcon={<ContentCopyRounded />}
-                onClick={() => void copyText(mcpSnippet, 'MCP 配置片段')}
+          {tab === 'mcp' && (
+            <Stack spacing={1.25}>
+              <Stack
+                direction="row"
+                sx={{ alignItems: 'center', justifyContent: 'space-between' }}
               >
-                复制 JSON
-              </Button>
-            </Stack>
-            <Typography variant="caption" color="text.secondary">
-              自动读取本机令牌文件，提供 <code>list_lines</code>、
-              <code>get_exit_ip</code>、<code>explain_route</code>、
-              <code>diagnose_connection</code> 等只读工具。
-            </Typography>
-            <Box
-              component="pre"
-              sx={{
-                m: 0,
-                p: 1,
-                borderRadius: 1,
-                bgcolor: 'action.hover',
-                fontSize: 11,
-                overflowX: 'auto',
-              }}
-            >
-              {mcpSnippet}
-            </Box>
-          </Box>
-
-          <Box
-            sx={{
-              p: 1.5,
-              borderRadius: 1.5,
-              border: '1px solid var(--divider-color)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 0.75,
-            }}
-          >
-            <Stack
-              direction="row"
-              sx={{ alignItems: 'center', justifyContent: 'space-between' }}
-            >
-              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                <TerminalRounded fontSize="small" color="action" />
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                  3. 项目级固定 IP 环境（.anchor-ip.yaml）
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  Claude Code / Cursor / Codex 只读 MCP 配置
                 </Typography>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<ContentCopyRounded />}
+                  onClick={() => void copyText(mcpSnippet, 'MCP 配置片段')}
+                >
+                  复制 JSON
+                </Button>
               </Stack>
-              <Button
-                size="small"
-                startIcon={<ContentCopyRounded />}
-                onClick={() => void copyText(projectYaml, '.anchor-ip.yaml 模板')}
+              <Typography variant="caption" color="text.secondary">
+                自动读取本机令牌文件（<code>{pairing?.instanceFilePath || 'singleton-instance.json'}</code>），提供{' '}
+                <code>list_lines</code>、<code>get_exit_ip</code>、
+                <code>explain_route</code>、<code>diagnose_connection</code> 等 5 个只读工具。
+              </Typography>
+              <Box
+                component="pre"
+                sx={{
+                  m: 0,
+                  p: 1.25,
+                  borderRadius: 1.5,
+                  border: '1px solid var(--v2-border, var(--divider-color))',
+                  bgcolor: 'var(--v2-surface-subtle, var(--background-color))',
+                  fontSize: 11.5,
+                  overflowX: 'auto',
+                }}
               >
-                复制模板
-              </Button>
+                {mcpSnippet}
+              </Box>
             </Stack>
-            <Typography variant="caption" color="text.secondary">
-              在项目根目录放置 <code>.anchor-ip.yaml</code> 后执行{' '}
-              <code>anchor run -- claude</code>
-              ，即可在独立端口隔离环境中运行并自动验证出口。
-            </Typography>
-            <Box
-              component="pre"
-              sx={{
-                m: 0,
-                p: 1,
-                borderRadius: 1,
-                bgcolor: 'action.hover',
-                fontSize: 11,
-                overflowX: 'auto',
-              }}
-            >
-              {projectYaml}
-            </Box>
-          </Box>
+          )}
+
+          {tab === 'cli' && (
+            <Stack spacing={1.25}>
+              <Stack
+                direction="row"
+                sx={{ alignItems: 'center', justifyContent: 'space-between' }}
+              >
+                <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                  <TerminalRounded fontSize="small" color="primary" />
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    项目根目录 .anchor-ip.yaml 模板
+                  </Typography>
+                </Stack>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<ContentCopyRounded />}
+                  onClick={() => void copyText(projectYaml, '.anchor-ip.yaml 模板')}
+                >
+                  复制模板
+                </Button>
+              </Stack>
+              <Typography variant="caption" color="text.secondary">
+                进入不同项目文件夹后执行 <code>anchor run -- claude</code> 或{' '}
+                <code>anchor run --line jp-work --verify -- npm install</code>，自动验证出口并注入该专线的独立端口代理环境变量。
+              </Typography>
+              <Box
+                component="pre"
+                sx={{
+                  m: 0,
+                  p: 1.25,
+                  borderRadius: 1.5,
+                  border: '1px solid var(--v2-border, var(--divider-color))',
+                  bgcolor: 'var(--v2-surface-subtle, var(--background-color))',
+                  fontSize: 11.5,
+                  overflowX: 'auto',
+                }}
+              >
+                {projectYaml}
+              </Box>
+            </Stack>
+          )}
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>关闭</Button>
+        <Button onClick={handleClose}>关闭</Button>
       </DialogActions>
     </Dialog>
   )

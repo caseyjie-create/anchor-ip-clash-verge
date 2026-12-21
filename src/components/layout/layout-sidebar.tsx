@@ -14,6 +14,7 @@ import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
 import { useNavMenuOrder } from '@/pages/_layout/hooks'
 import { navItems } from '@/pages/_navigation'
+import { version as appVersion } from '@root/package.json'
 
 import { SortableItem } from '../base'
 
@@ -26,6 +27,7 @@ type MenuContextPosition = { top: number; left: number }
 
 interface LayoutSidebarProps {
   isCollapsed: boolean
+  isAutoCollapsed?: boolean
 }
 
 const sidebarItems = navItems.flatMap((item) =>
@@ -73,7 +75,7 @@ const mainItems = sidebarItems
 const SENSORS = [PointerSensor, KeyboardSensor]
 
 export const LayoutSidebar = (props: LayoutSidebarProps) => {
-  const { isCollapsed } = props
+  const { isCollapsed, isAutoCollapsed = false } = props
   const { t } = useTranslation()
   const navigate = useNavigate()
   const { verge, mutateVerge, patchVerge } = useVerge()
@@ -139,8 +141,9 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
 
   const handleToggleNavCollapsed = useCallback(() => {
     setMenuContextPosition(null)
-    void patchVerge({ collapse_navbar: !isCollapsed })
-  }, [isCollapsed, patchVerge])
+    if (isAutoCollapsed) return
+    void patchVerge({ collapse_navbar: !(verge?.collapse_navbar ?? false) })
+  }, [isAutoCollapsed, patchVerge, verge?.collapse_navbar])
 
   const labelFor = (item: (typeof navItems)[number]) => {
     if (item.path === '/') return '总览驾驶舱'
@@ -186,6 +189,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
           to={item.path}
           icon={item.icon}
           badge={badge}
+          isCollapsed={isCollapsed}
         >
           {label}
         </LayoutItem>
@@ -200,6 +204,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
             icon={item.icon}
             sortable={sortable}
             badge={badge}
+            isCollapsed={isCollapsed}
           >
             {label}
           </LayoutItem>
@@ -230,7 +235,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
               <strong>AnchorIP</strong>
               <Chip
                 size="small"
-                label="V2.0"
+                label={`V${appVersion}`}
                 color="primary"
                 variant="outlined"
                 sx={{
@@ -374,10 +379,16 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
           },
         }}
       >
-        <MenuItem onClick={handleToggleNavCollapsed} dense>
-          {isCollapsed
-            ? t('layout.components.navigation.menu.expandNavBar')
-            : t('layout.components.navigation.menu.collapseNavBar')}
+        <MenuItem
+          onClick={handleToggleNavCollapsed}
+          dense
+          disabled={isAutoCollapsed}
+        >
+          {isAutoCollapsed
+            ? '窄屏已自动折叠导航栏'
+            : isCollapsed
+              ? t('layout.components.navigation.menu.expandNavBar')
+              : t('layout.components.navigation.menu.collapseNavBar')}
         </MenuItem>
         <MenuItem
           onClick={menuUnlocked ? handleLockMenu : handleUnlockMenu}

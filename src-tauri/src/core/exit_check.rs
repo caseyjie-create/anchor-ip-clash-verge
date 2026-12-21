@@ -118,7 +118,7 @@ pub(crate) async fn measure(
     }
     if let Some(other) = alternate {
         let (first, second) = tokio::join!(read(&client, INFO, None), read(&other, SECOND, None));
-        let first = match first {
+        let mut first = match first {
             Some(value) => value,
             None => read(&client, IPV4, None)
                 .await
@@ -126,20 +126,34 @@ pub(crate) async fn measure(
         };
         // Always cross-check through the authenticated witness route so a hijacked local port
         // cannot pass unchecked even when the primary client fell back to IPV4.
-        let second = match second {
-            Some(value) => value,
-            None => read(&other, IPV4, None)
-                .await
-                .or(read(&other, INFO, None).await)
-                .ok_or_else(|| anyhow::anyhow!("无法通过认证路由核实独立端口，请检查本地端口是否被其他程序占用"))?,
+        let second = if let Some(value) = second {
+            value
+        } else {
+            let prefer_info = first.location.is_none();
+            let first_try = if prefer_info { INFO } else { IPV4 };
+            let second_try = if prefer_info { IPV4 } else { INFO };
+            match read(&other, first_try, None).await {
+                Some(v) => v,
+                None => read(&other, second_try, None)
+                    .await
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("无法通过认证路由核实独立端口，请检查本地端口是否被其他程序占用")
+                    })?,
+            }
         };
         let confirmed = agree(first.ip, Some(second.ip))?;
+        if first.location.is_none() {
+            first.location = second.location;
+        }
         return Ok((first, confirmed));
     }
     let (first, second) = tokio::join!(read(&client, INFO, None), read(&client, SECOND, None));
-    let (first, second) = match (first, second) {
+    let (mut first, second) = match (first, second) {
         (Some(a), Some(b)) => (a, Some(b)),
-        (Some(a), None) | (None, Some(a)) => (a, read(&client, IPV4, None).await),
+        (Some(a), None) | (None, Some(a)) => {
+            let fallback_url = if a.ip.is_ipv6() { IPV6 } else { IPV4 };
+            (a, read(&client, fallback_url, None).await)
+        }
         (None, None) => (
             read(&client, IPV4, None)
                 .await
@@ -147,7 +161,10 @@ pub(crate) async fn measure(
             None,
         ),
     };
-    let confirmed = agree(first.ip, second.map(|v| v.ip))?;
+    let confirmed = agree(first.ip, second.as_ref().map(|v| v.ip))?;
+    if first.location.is_none() {
+        first.location = second.and_then(|v| v.location);
+    }
     Ok((first, confirmed))
 }
 

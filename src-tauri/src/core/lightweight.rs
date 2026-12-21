@@ -169,12 +169,39 @@ pub fn disable_auto_light_weight_mode() {
 }
 
 pub async fn entry_lightweight_mode() -> bool {
+    entry_lightweight_mode_inner(true).await
+}
+
+pub async fn entry_lightweight_mode_interactive() -> bool {
+    entry_lightweight_mode_inner(false).await
+}
+
+async fn entry_lightweight_mode_inner(hide_on_block: bool) -> bool {
+    if exit_lock_prevents_lightweight().await {
+        COUNTDOWN.disarm();
+        logging!(
+            warn,
+            Type::Lightweight,
+            "固定 IP 锁定监控已开启，跳过轻量模式以避免卸载巡检窗口"
+        );
+        if hide_on_block && let Some(window) = WindowManager::get_main_window() {
+            let _ = window.hide();
+            #[cfg(target_os = "macos")]
+            crate::core::handle::Handle::global().set_activation_policy_accessory();
+        }
+        refresh_lightweight_tray_state().await;
+        return false;
+    }
     let entered = begin_lightweight_mode();
     if entered {
         COUNTDOWN.disarm();
     }
     refresh_lightweight_tray_state().await;
     entered
+}
+
+async fn exit_lock_prevents_lightweight() -> bool {
+    Config::fixed_ip().await.latest_arc().has_active_exit_lock()
 }
 
 fn begin_lightweight_mode() -> bool {
@@ -264,11 +291,25 @@ fn enter_lightweight_on_timeout(generation: u64) {
         return;
     }
 
-    logging!(
-        info,
-        Type::Timer,
-        "Lightweight mode timer expired, entering lightweight mode"
-    );
-    begin_lightweight_mode();
-    AsyncHandler::spawn(refresh_lightweight_tray_state);
+    AsyncHandler::spawn(move || async move {
+        if generation != TIMER_GENERATION.load(Ordering::Acquire) {
+            return;
+        }
+        if exit_lock_prevents_lightweight().await {
+            logging!(
+                info,
+                Type::Timer,
+                "Lightweight mode timer expired, skipped because Exit Lock monitoring is active"
+            );
+            refresh_lightweight_tray_state().await;
+            return;
+        }
+        logging!(
+            info,
+            Type::Timer,
+            "Lightweight mode timer expired, entering lightweight mode"
+        );
+        begin_lightweight_mode();
+        refresh_lightweight_tray_state().await;
+    });
 }

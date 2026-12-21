@@ -66,7 +66,7 @@
 
     [aria-current] span {
       background: var(--primary-main);
-      color: white;
+      color: light-dark(#ffffff, #0b1322);
       border-color: transparent;
     }
   }

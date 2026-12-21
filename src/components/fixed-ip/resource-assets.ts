@@ -15,8 +15,10 @@ export interface UserResourceAsset {
   kind: ResourceAssetKind
   name: string
   provider: string
-  /** ISO date string `YYYY-MM-DD`, empty when unknown. */
+  /** Local ISO date string `YYYY-MM-DD`, empty when unknown. */
   expiresAt?: string
+  /** Exact epoch ms preserved for remote subscriptions (`extra.expire`). */
+  expiresAtMs?: number
   monthlyCost?: number
   currency: ResourceCurrency
   manageUrl?: string
@@ -57,6 +59,19 @@ export function getResourceAssets(): UserResourceAsset[] {
   return readStore()
 }
 
+export const sanitizeHttpManageUrl = (raw?: string): string | undefined => {
+  const trimmed = raw?.trim()
+  if (!trimmed) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+      ? trimmed
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function upsertResourceAsset(
   asset: Omit<UserResourceAsset, 'id'> & { id?: string },
 ): UserResourceAsset[] {
@@ -68,7 +83,7 @@ export function upsertResourceAsset(
     name: asset.name.trim(),
     provider: asset.provider.trim(),
     expiresAt: asset.expiresAt?.trim() || undefined,
-    manageUrl: asset.manageUrl?.trim() || undefined,
+    manageUrl: sanitizeHttpManageUrl(asset.manageUrl),
     linkedLineId: asset.linkedLineId?.trim() || undefined,
     notes: asset.notes?.trim() || undefined,
     autoFromProfile: false,
@@ -96,14 +111,60 @@ export function useResourceAssets(): UserResourceAsset[] {
   return data ?? []
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+
+const localDayNumber = (date: Date): number =>
+  Math.floor(
+    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS,
+  )
+
+const formatLocalIsoDate = (date: Date): string =>
+  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+
+/**
+ * Computes natural local calendar days remaining until a manual `YYYY-MM-DD` date.
+ * - Yesterday => -1 ("已过期 1 天")
+ * - Today     =>  0 ("今日到期")
+ * - Tomorrow  =>  1 ("剩余 1 天")
+ */
 export function daysUntilDate(
   isoDate: string | undefined,
   nowMs = Date.now(),
 ): number | null {
   if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate.trim())) return null
   const [y, m, d] = isoDate.trim().split('-').map(Number)
-  const targetUtc = Date.UTC(y, m - 1, d, 23, 59, 59)
-  return Math.ceil((targetUtc - nowMs) / (24 * 60 * 60 * 1000))
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null
+  }
+  const targetDay = Math.floor(dt.getTime() / DAY_MS)
+  const todayDay = localDayNumber(new Date(nowMs))
+  return targetDay - todayDay
+}
+
+/**
+ * Evaluates remaining days for an asset. Subscriptions with exact `expiresAtMs`
+ * preserve instant accuracy (never reporting "今日到期" once the exact timestamp
+ * has already elapsed), while manual `YYYY-MM-DD` entries use local calendar days.
+ */
+export function daysUntilAsset(
+  asset: Pick<UserResourceAsset, 'expiresAt' | 'expiresAtMs'>,
+  nowMs = Date.now(),
+): number | null {
+  if (typeof asset.expiresAtMs === 'number' && Number.isFinite(asset.expiresAtMs)) {
+    if (asset.expiresAtMs < nowMs) {
+      return -Math.max(1, Math.ceil((nowMs - asset.expiresAtMs) / DAY_MS))
+    }
+    const targetDay = localDayNumber(new Date(asset.expiresAtMs))
+    const todayDay = localDayNumber(new Date(nowMs))
+    return Math.max(0, targetDay - todayDay)
+  }
+  return daysUntilDate(asset.expiresAt, nowMs)
 }
 
 export function classifyExpiry(days: number | null): {
@@ -135,15 +196,16 @@ export function extractProfileExpiryAssets(
     }
     const ms = expire > 1e12 ? expire : expire * 1000
     const d = new Date(ms)
-    const iso = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`
+    if (Number.isNaN(d.getTime())) continue
     items.push({
       id: `profile_auto_${p.uid}`,
       kind: 'airport',
       name: p.name || '机场订阅',
       provider: '订阅自动读取',
-      expiresAt: iso,
+      expiresAt: formatLocalIsoDate(d),
+      expiresAtMs: ms,
       currency: 'CNY',
-      manageUrl: p.home?.startsWith('https://') ? p.home : undefined,
+      manageUrl: sanitizeHttpManageUrl(p.home),
       autoFromProfile: true,
     })
   }
@@ -185,7 +247,7 @@ export function evaluateResourceAssets(
   let monthlyCny = 0
 
   const evaluated: EvaluatedResourceAsset[] = combined.map((asset) => {
-    const days = daysUntilDate(asset.expiresAt, nowMs)
+    const days = daysUntilAsset(asset, nowMs)
     const { urgency, label } = classifyExpiry(days)
     if (urgency === 'expired') expiredCount += 1
     else if (urgency === 'day1' || urgency === 'day3' || urgency === 'day7') {

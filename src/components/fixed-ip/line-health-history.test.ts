@@ -78,4 +78,98 @@ describe('line-health-history', () => {
     expect(report.windows.h24.incidentCount).toBe(1)
     expect(report.timeline[0]?.tone).toBe('error')
   })
+
+  it('retains full 30-day metrics via hourly rollup beyond 720 raw samples', () => {
+    const start = 1_700_000_000_000
+    const stepMs = 5 * 60_000
+    const total = 8640 // 30 days at 5-minute intervals
+    const failing = 1001
+    let lastReport = recordLineHealthSample('long-30d', {
+      ts: start,
+      ok: false,
+      kind: 'fail',
+    })
+    for (let i = 1; i < total; i++) {
+      const ok = i >= failing
+      lastReport = recordLineHealthSample('long-30d', {
+        ts: start + i * stepMs,
+        ok,
+        kind: ok ? 'ok' : 'fail',
+        latencyMs: ok ? 150 : undefined,
+        exitIp: ok ? '203.0.113.10' : undefined,
+      })
+    }
+    expect(lastReport.windows.d30.sampleCount).toBe(total)
+    expect(lastReport.windows.d30.okCount).toBe(total - failing)
+    expect(lastReport.windows.d30.uptimePct).toBeCloseTo(88.4, 1)
+    expect(lastReport.windows.d30.observedSpanMs).toBeGreaterThan(
+      29 * 24 * 60 * 60 * 1000,
+    )
+    expect(lastReport.windows.h24.uptimePct).toBe(100)
+  })
+
+  it('excludes offline sleep weeks from observedSpanMs, prevents repeated alertOnly drift inflation, and preserves outage continuity across hourly/raw boundary', () => {
+    const base = 1_700_000_000_000
+    const min = 60_000
+    // 1) Offline 10-day sleep gap must NOT inflate observedSpanMs
+    const sleepSamples: LineHealthSample[] = [
+      { ts: base, ok: true, kind: 'ok', exitIp: '203.0.113.10' },
+      { ts: base + 5 * min, ok: true, kind: 'ok', exitIp: '203.0.113.10' },
+      {
+        ts: base + 10 * 24 * 60 * min,
+        ok: true,
+        kind: 'ok',
+        exitIp: '203.0.113.10',
+      },
+      {
+        ts: base + 10 * 24 * 60 * min + 5 * min,
+        ok: true,
+        kind: 'ok',
+        exitIp: '203.0.113.10',
+      },
+    ]
+    const sleepMetrics = computeWindowMetrics(
+      sleepSamples,
+      30 * 24 * 60 * 60 * 1000,
+      '30d',
+      base + 10 * 24 * 60 * min + 10 * min,
+    )
+    expect(sleepMetrics.observedSpanMs).toBe(10 * min)
+
+    // 2) Repeating alertOnly drift with the same new IP counts as 1 drift, not 3
+    const driftSamples: LineHealthSample[] = [
+      { ts: base, ok: true, kind: 'ok', exitIp: '203.0.113.10' },
+      { ts: base + 5 * min, ok: true, kind: 'drift', exitIp: '203.0.113.99' },
+      { ts: base + 10 * min, ok: true, kind: 'drift', exitIp: '203.0.113.99' },
+      { ts: base + 15 * min, ok: true, kind: 'drift', exitIp: '203.0.113.99' },
+    ]
+    const driftMetrics = computeWindowMetrics(
+      driftSamples,
+      24 * 60 * 60 * 1000,
+      '24h',
+      base + 20 * min,
+    )
+    expect(driftMetrics.driftCount).toBe(1)
+
+    // 3) Outage spanning hourly->raw rollover is counted as 1 incident with full duration
+    const step = 5 * min
+    let report = recordLineHealthSample('boundary-line', {
+      ts: base,
+      ok: true,
+      kind: 'ok',
+      exitIp: '203.0.113.10',
+    })
+    for (let i = 1; i <= 725; i++) {
+      // Failing continuously from sample 4 through sample 8 (spans eviction boundary at 725-720=5)
+      const failing = i >= 4 && i <= 8
+      report = recordLineHealthSample('boundary-line', {
+        ts: base + i * step,
+        ok: !failing,
+        kind: failing ? 'fail' : 'ok',
+        exitIp: failing ? undefined : '203.0.113.10',
+      })
+    }
+    expect(report.windows.d30.incidentCount).toBe(1)
+    expect(report.windows.d30.longestOutageMs).toBe(5 * step)
+  })
 })

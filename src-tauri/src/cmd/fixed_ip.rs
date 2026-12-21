@@ -9,9 +9,9 @@ use crate::core::vps_deploy::{VpsDeployRequest, VpsDeployResult, VpsMaintainRequ
 use crate::core::{CoreManager, handle};
 use crate::feat;
 use clash_verge_config_render::{
-    FIXED_IP_GROUP_NAME, FixedIpConfig, PresetCategory, ProtectedRouteImpact, RESIDENTIAL_PROXY_NAME, RouteQuery,
-    RouteSimulationResult, apply_fixed_ip_chain_with_options, audit_protected_routes, preset_categories,
-    render_preview_yaml_with_presets, sanitize_domain, simulate_route,
+    FixedIpConfig, PresetCategory, ProtectedRouteImpact, RouteQuery, RouteSimulationResult,
+    apply_fixed_ip_chain_with_options, audit_protected_routes, preset_categories, render_preview_yaml_with_presets,
+    sanitize_domain, simulate_route, strip_anchor_generated_rules_for,
 };
 use clash_verge_logging::{Type, logging};
 use serde::Serialize;
@@ -91,6 +91,7 @@ pub(super) async fn apply_fixed_ip_locked(
     });
     draft.apply();
     drop(draft);
+    let previous_pauses = fixed_ip::snapshot_lock_pauses();
     fixed_ip::reconcile_lock_pauses_on_save(&previous, &config);
 
     let apply = CoreManager::global().update_config_forced();
@@ -108,6 +109,7 @@ pub(super) async fn apply_fixed_ip_locked(
                 });
                 rollback.apply();
                 drop(rollback);
+                fixed_ip::restore_lock_pauses(previous_pauses);
                 let _ = CoreManager::global().update_config_forced().await;
                 return Err(err).with_error_code("FIXED_IP_SAVE_FAILED");
             }
@@ -129,6 +131,7 @@ pub(super) async fn apply_fixed_ip_locked(
             });
             rollback.apply();
             drop(rollback);
+            fixed_ip::restore_lock_pauses(previous_pauses);
             // Only reload Mihomo if the rejected call wasn't a pure pre-apply Invalid/Busy outcome.
             if !matches!(
                 outcome,
@@ -151,6 +154,7 @@ pub(super) async fn apply_fixed_ip_locked(
             });
             rollback.apply();
             drop(rollback);
+            fixed_ip::restore_lock_pauses(previous_pauses);
             if let Err(rb_err) = CoreManager::global().update_config_forced().await {
                 logging!(warn, Type::Config, "Fixed IP rollback reload failed: {rb_err:#}");
             }
@@ -608,8 +612,13 @@ pub async fn quick_add_residential_domain(domain: String) -> CmdResult<FixedIpCo
     let lock = Config::lock_config_write().await;
     fixed_ip::ensure_readable().with_error_code("FIXED_IP_READ_FAILED")?;
     let mut cfg = (**Config::fixed_ip().await.latest_arc()).clone();
-    cfg.excluded_domains.retain(|d| !d.eq_ignore_ascii_case(&clean));
-    if !cfg.custom_domains.iter().any(|d| d.eq_ignore_ascii_case(&clean)) {
+    cfg.excluded_domains
+        .retain(|d| sanitize_domain(d).as_deref() != Some(clean.as_str()));
+    if !cfg
+        .custom_domains
+        .iter()
+        .any(|d| sanitize_domain(d).as_deref() == Some(clean.as_str()))
+    {
         cfg.custom_domains.push(clean);
     }
     apply_fixed_ip_locked(cfg, false, &lock).await
@@ -749,13 +758,11 @@ pub fn get_fixed_ip_lock_pauses() -> Vec<fixed_ip::FixedIpLockPause> {
 }
 
 async fn close_connections_for_line(cfg: &FixedIpConfig, profile_id: &str) {
-    let targets: Vec<String> = if profile_id == "main" {
-        vec![FIXED_IP_GROUP_NAME.to_owned(), RESIDENTIAL_PROXY_NAME.to_owned()]
-    } else if let Some(profile) = cfg.extra_profiles.iter().find(|p| p.id == profile_id) {
-        vec![profile.group_name(), profile.residential_proxy_name()]
-    } else {
+    let resolved = cfg.resolved_line_proxy_names();
+    let Some((group_name, res_name)) = resolved.get(profile_id) else {
         return;
     };
+    let targets = [group_name.as_str(), res_name.as_str()];
     let mihomo = handle::Handle::mihomo();
     let Ok(snapshot) = mihomo.get_connections().await else {
         return;
@@ -764,13 +771,7 @@ async fn close_connections_for_line(cfg: &FixedIpConfig, profile_id: &str) {
         .connections
         .unwrap_or_default()
         .into_iter()
-        .filter(|conn| {
-            conn.chains.iter().any(|chain| {
-                targets
-                    .iter()
-                    .any(|target| chain == target || chain.starts_with(&format!("{target} #")))
-            })
-        })
+        .filter(|conn| conn.chains.iter().any(|chain| targets.contains(&chain.as_str())))
         .map(|conn| conn.id)
         .collect();
     futures::future::join_all(matching_ids.into_iter().map(|id| async move {
@@ -800,6 +801,13 @@ pub async fn set_fixed_ip_lock_pause(
     };
     let lock = Config::lock_config_write().await;
     let cfg = (**Config::fixed_ip().await.latest_arc()).clone();
+    if paused && !cfg.enabled {
+        drop(lock);
+        return Err(super::coded_error(
+            "FIXED_IP_INACTIVE",
+            "固定专线总开关未启用，跳过记录锁定暂停",
+        ));
+    }
     let was_paused = fixed_ip::is_line_paused(&line_id);
     let previous_entry = fixed_ip::list_lock_pauses()
         .into_iter()
@@ -823,7 +831,12 @@ pub async fn set_fixed_ip_lock_pause(
     };
 
     if cfg.enabled && was_paused != paused {
-        match CoreManager::global().update_config_forced().await {
+        let mut apply_res = CoreManager::global().update_config_forced().await;
+        if matches!(apply_res, Ok(crate::core::validate::ValidationOutcome::Busy)) {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            apply_res = CoreManager::global().update_config_forced().await;
+        }
+        match apply_res {
             Ok(outcome) if outcome.is_valid() => {
                 if paused {
                     close_connections_for_line(&cfg, &line_id).await;
@@ -835,6 +848,20 @@ pub async fn set_fixed_ip_lock_pause(
                     fixed_ip::set_line_lock_pause(prev);
                 } else {
                     fixed_ip::clear_line_lock_pause(&line_id);
+                }
+                let needs_resync = matches!(other, Err(_))
+                    || matches!(
+                        other,
+                        Ok(ref outcome)
+                            if !matches!(
+                                outcome,
+                                crate::core::validate::ValidationOutcome::Invalid { .. }
+                                    | crate::core::validate::ValidationOutcome::Busy
+                                    | crate::core::validate::ValidationOutcome::Skipped { .. }
+                            )
+                    );
+                if needs_resync {
+                    let _ = CoreManager::global().update_config_forced().await;
                 }
                 drop(lock);
                 return match other {
@@ -906,8 +933,9 @@ pub async fn audit_fixed_ip_change(candidate: FixedIpConfig) -> CmdResult<Vec<Pr
     let catalog = presets::load_cached_or_builtin_presets().await;
     let paused = fixed_ip::paused_line_ids();
     let runtime = Config::runtime().await.data_arc();
-    let base_map = runtime.config.clone().unwrap_or_default();
+    let mut base_map = runtime.config.clone().unwrap_or_default();
     let before_rules = extract_yaml_rules(&base_map);
+    strip_anchor_generated_rules_for(&mut base_map, &before_cfg);
     let after_map = apply_fixed_ip_chain_with_options(base_map, &candidate, Some(&catalog), &paused);
     let after_rules = extract_yaml_rules(&after_map);
     Ok(audit_protected_routes(
@@ -943,7 +971,11 @@ pub fn get_local_api_pairing() -> CmdResult<LocalApiPairing> {
     })
 }
 
-pub(crate) async fn bind_domain_to_fixed_ip_line(raw_domain: &str, line_id: &str) -> CmdResult<RouteSimulationResult> {
+pub(crate) async fn bind_domain_to_fixed_ip_line(
+    raw_domain: &str,
+    line_id: &str,
+    process_name: Option<String>,
+) -> CmdResult<RouteSimulationResult> {
     let Some(domain) = sanitize_domain(raw_domain) else {
         return Err(super::coded_error("INVALID_DOMAIN", "域名格式无效，无法加入固定专线"));
     };
@@ -954,32 +986,33 @@ pub(crate) async fn bind_domain_to_fixed_ip_line(raw_domain: &str, line_id: &str
         return Err(super::coded_error("FIXED_IP_INACTIVE", "固定专线总开关未启用"));
     }
 
-    // Remove the domain from exclusions and from other lines so the requested target wins cleanly.
-    cfg.excluded_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+    // Remove the domain from exclusions and from other lines (canonicalized) so the requested target wins cleanly.
+    let same_domain = |raw: &str| sanitize_domain(raw).as_deref() == Some(domain.as_str());
+    cfg.excluded_domains.retain(|d| !same_domain(d));
     if line_id == "main" {
         if !cfg.is_ready() {
             return Err(super::coded_error("FIXED_IP_NOT_READY", "主专线尚未配置完成"));
         }
         for extra in &mut cfg.extra_profiles {
-            extra.custom_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+            extra.custom_domains.retain(|d| !same_domain(d));
         }
-        if !cfg.custom_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
+        if !cfg.custom_domains.iter().any(|d| same_domain(d)) {
             cfg.custom_domains.push(domain.clone());
         }
     } else {
-        cfg.custom_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+        cfg.custom_domains.retain(|d| !same_domain(d));
         let mut found = false;
         for extra in &mut cfg.extra_profiles {
             if extra.id == line_id {
                 if !extra.is_ready() {
                     return Err(super::coded_error("FIXED_IP_NOT_READY", "所选专线尚未启用或配置不完整"));
                 }
-                if !extra.custom_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
+                if !extra.custom_domains.iter().any(|d| same_domain(d)) {
                     extra.custom_domains.push(domain.clone());
                 }
                 found = true;
             } else {
-                extra.custom_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+                extra.custom_domains.retain(|d| !same_domain(d));
             }
         }
         if !found {
@@ -989,8 +1022,12 @@ pub(crate) async fn bind_domain_to_fixed_ip_line(raw_domain: &str, line_id: &str
 
     apply_fixed_ip_locked(cfg, false, &lock).await?;
     drop(lock);
+    let clean_process = process_name
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     simulate_fixed_ip_route(RouteQuery {
         host: domain,
+        process_name: clean_process,
         ..Default::default()
     })
     .await

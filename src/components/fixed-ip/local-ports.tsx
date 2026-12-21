@@ -34,6 +34,7 @@ import { isLineConfigured } from '@/utils/connection-route'
 
 import { recordExitIpObservation } from './exit-drift-history'
 import {
+  canAutoResumeLock,
   evaluateExitLock,
   extractExitRegion,
   lockModeShortLabel,
@@ -47,6 +48,7 @@ import {
   useSampleExpired,
   useExitTarget,
 } from './line-status'
+import { invalidateCachedPurity } from './purity-cache'
 import {
   LOCK_PAUSES_SWR_KEY,
   updateFixedIpLockPause,
@@ -160,8 +162,30 @@ const ActiveMonitor = ({
     checkedAt?: number
   }>()
   const [confirmingNewExit, setConfirmingNewExit] = useState(false)
-  const lastEnforcedRef = useRef<string>('')
+  const [enforcementError, setEnforcementError] = useState<{
+    reason: string
+    retryCount: number
+    evalKey: string
+  } | null>(null)
+  const [retryingPause, setRetryingPause] = useState(false)
+  const lastSucceededSigRef = useRef<string>('')
+  const inFlightSigRef = useRef<string>('')
   const prevEpochRef = useRef(recheckEpoch)
+  const mountedRef = useRef(true)
+  const retryTimerRef = useRef<number | undefined>(undefined)
+  const prevObservedHealthIpRef = useRef<string | null>(null)
+  const lastRecordedObsRef = useRef<string>('')
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (retryTimerRef.current !== undefined) {
+        window.clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = undefined
+      }
+    }
+  }, [])
 
   const {
     data: result,
@@ -228,15 +252,18 @@ const ActiveMonitor = ({
     const drifted = Boolean(
       effectiveBaseline && effectiveBaseline !== result.exitIp,
     )
+    const ipActuallyChanged =
+      drifted && prevObservedHealthIpRef.current !== result.exitIp
+    prevObservedHealthIpRef.current = result.exitIp
     recordLineHealthSample(lineId, {
       ts: result.checkedAt,
       ok: !lockEval.violated,
-      kind: lockEval.violated ? 'lock_pause' : drifted ? 'drift' : 'ok',
+      kind: lockEval.violated ? 'lock_pause' : ipActuallyChanged ? 'drift' : 'ok',
       latencyMs: result.latencyMs,
       exitIp: result.exitIp,
       note: lockEval.violated
         ? lockEval.reason
-        : drifted
+        : ipActuallyChanged
           ? '检测到公网出口变化'
           : undefined,
     })
@@ -251,12 +278,19 @@ const ActiveMonitor = ({
   ])
 
   useEffect(() => {
+    if (!activePause && lastSucceededSigRef.current.startsWith('pause:')) {
+      lastSucceededSigRef.current = ''
+    }
     if (error || !data?.confirmed) return
-    recordExitIpObservation(
-      lineId,
-      data.exitIp,
-      data.location ?? undefined,
-    )
+    const obsStamp = `${data.checkedAt ?? 0}:${data.exitIp}`
+    if (lastRecordedObsRef.current !== obsStamp) {
+      lastRecordedObsRef.current = obsStamp
+      recordExitIpObservation(
+        lineId,
+        data.exitIp,
+        data.location ?? undefined,
+      )
+    }
     if (!baseline) {
       try {
         if (!localStorage.getItem(savedKey)) {
@@ -272,40 +306,104 @@ const ActiveMonitor = ({
       data,
       baseline,
     )
+
     if (evaluation.violated) {
+      const sampleStamp = data.checkedAt ?? 0
       const sig = `pause:${lineId}:${evaluation.observedIp}:${evaluation.observedRegion ?? ''}`
-      if (
-        lastEnforcedRef.current !== sig &&
-        activePause?.observedIp !== evaluation.observedIp
-      ) {
-        lastEnforcedRef.current = sig
-        void updateFixedIpLockPause({
-          profileId: lineId,
-          paused: true,
-          reason: evaluation.reason,
-          expectedIp: evaluation.expectedIp,
-          observedIp: evaluation.observedIp,
-          expectedRegion: evaluation.expectedRegion,
-          observedRegion: evaluation.observedRegion,
-        })
-          .then(() => {
-            showNotice.error(
-              `「${name}」触发${lockModeShortLabel(exitLockMode)}保护，已自动暂停该专线联网`,
-            )
-          })
-          .catch((err) => {
-            showNotice.error(`暂停专线失败：${errorDetail(err)}`)
-          })
+      const alreadyPausedSame =
+        activePause?.observedIp === evaluation.observedIp &&
+        (activePause?.observedRegion ?? undefined) === evaluation.observedRegion
+      if (alreadyPausedSame) {
+        return
       }
-    } else if (activePause) {
-      const sig = `resume:${lineId}:${data.exitIp}`
-      if (lastEnforcedRef.current !== sig) {
-        lastEnforcedRef.current = sig
+      const attemptKey = `${sig}:${sampleStamp}`
+      if (
+        lastSucceededSigRef.current !== sig &&
+        inFlightSigRef.current !== attemptKey
+      ) {
+        const executePause = (attempt: number) => {
+          if (!mountedRef.current) return
+          inFlightSigRef.current = attemptKey
+          void updateFixedIpLockPause({
+            profileId: lineId,
+            paused: true,
+            reason: evaluation.reason,
+            expectedIp: evaluation.expectedIp,
+            observedIp: evaluation.observedIp,
+            expectedRegion: evaluation.expectedRegion,
+            observedRegion: evaluation.observedRegion,
+          })
+            .then(() => {
+              if (!mountedRef.current) return
+              lastSucceededSigRef.current = sig
+              if (inFlightSigRef.current === attemptKey) {
+                inFlightSigRef.current = ''
+              }
+              setEnforcementError(null)
+              showNotice.error(
+                `「${name}」触发${lockModeShortLabel(exitLockMode)}保护，已自动暂停该专线联网`,
+              )
+            })
+            .catch((err) => {
+              if (!mountedRef.current) return
+              if (lastSucceededSigRef.current === sig) {
+                lastSucceededSigRef.current = ''
+              }
+              if (inFlightSigRef.current === attemptKey) {
+                inFlightSigRef.current = ''
+              }
+              const msg = errorDetail(err)
+              setEnforcementError({
+                reason: msg,
+                retryCount: attempt,
+                evalKey: sig,
+              })
+              if (attempt < 2) {
+                const delay = attempt === 0 ? 2000 : 5000
+                if (retryTimerRef.current !== undefined) {
+                  window.clearTimeout(retryTimerRef.current)
+                }
+                retryTimerRef.current = window.setTimeout(
+                  () => executePause(attempt + 1),
+                  delay,
+                )
+              } else {
+                showNotice.error(`「${name}」阻断未生效：${msg}`)
+              }
+            })
+        }
+        executePause(0)
+      }
+    } else if (
+      activePause &&
+      canAutoResumeLock(evaluation, data, activePause)
+    ) {
+      const sig = `resume:${lineId}:${activePause.pausedAt}:${data.checkedAt}:${data.exitIp}`
+      if (lastSucceededSigRef.current !== sig && inFlightSigRef.current !== sig) {
+        inFlightSigRef.current = sig
         void updateFixedIpLockPause({ profileId: lineId, paused: false })
           .then(() => {
+            if (!mountedRef.current) return
+            lastSucceededSigRef.current = sig
+            if (inFlightSigRef.current === sig) {
+              inFlightSigRef.current = ''
+            }
+            setEnforcementError(null)
             showNotice.success(`「${name}」实测出口已恢复一致，专线已自动解除暂停`)
           })
-          .catch(() => {})
+          .catch(() => {
+            if (!mountedRef.current) return
+            if (inFlightSigRef.current === sig) {
+              inFlightSigRef.current = ''
+            }
+          })
+      }
+    }
+
+    return () => {
+      if (retryTimerRef.current !== undefined) {
+        window.clearTimeout(retryTimerRef.current)
+        retryTimerRef.current = undefined
       }
     }
   }, [
@@ -322,22 +420,22 @@ const ActiveMonitor = ({
   ])
 
   const acceptNewBaseline = async () => {
-    const newIp = data?.exitIp || activePause?.observedIp || change?.to
+    const newIp = activePause
+      ? activePause.observedIp || data?.exitIp || change?.to
+      : data?.exitIp || change?.to
     if (!newIp) return
-    try {
-      localStorage.setItem(savedKey, newIp)
-    } catch {
-      // Ignore storage write errors.
-    }
-    setBaseline(newIp)
-    setDismissedChange(undefined)
 
-    if ((exitLockMode ?? 'alertOnly') !== 'alertOnly' || activePause) {
+    const needsConfigSave =
+      (exitLockMode ?? 'alertOnly') !== 'alertOnly' || Boolean(activePause)
+    if (needsConfigSave) {
       setConfirmingNewExit(true)
       try {
         const cfg: FixedIpConfig = await getFixedIpConfig()
-        const newRegion =
-          extractExitRegion(data?.location) || activePause?.observedRegion || lockedExitRegion
+        const newRegion = activePause
+          ? activePause.observedRegion ||
+            extractExitRegion(data?.location) ||
+            lockedExitRegion
+          : extractExitRegion(data?.location) || lockedExitRegion
         const next: FixedIpConfig =
           lineId === 'main'
             ? {
@@ -358,6 +456,14 @@ const ActiveMonitor = ({
                 ),
               }
         const saved = await saveFixedIpConfig(next)
+        try {
+          localStorage.setItem(savedKey, newIp)
+        } catch {
+          // Ignore storage write errors.
+        }
+        setBaseline(newIp)
+        setDismissedChange(undefined)
+        invalidateCachedPurity(lineId)
         await globalMutate('getFixedIpConfig', saved, { revalidate: false })
         await globalMutate(LOCK_PAUSES_SWR_KEY)
         showNotice.success(`已确认新出口基准并恢复「${name}」`)
@@ -366,7 +472,95 @@ const ActiveMonitor = ({
       } finally {
         setConfirmingNewExit(false)
       }
+      return
     }
+
+    try {
+      localStorage.setItem(savedKey, newIp)
+    } catch {
+      // Ignore storage write errors.
+    }
+    setBaseline(newIp)
+    setDismissedChange(undefined)
+  }
+
+  const handleRetryPause = async () => {
+    if (!data?.confirmed) return
+    const evaluation = evaluateExitLock(
+      { exitLockMode, lockedExitIp, lockedExitRegion },
+      data,
+      baseline,
+    )
+    if (!evaluation.violated) {
+      setEnforcementError(null)
+      return
+    }
+    setRetryingPause(true)
+    try {
+      await updateFixedIpLockPause({
+        profileId: lineId,
+        paused: true,
+        reason: evaluation.reason,
+        expectedIp: evaluation.expectedIp,
+        observedIp: evaluation.observedIp,
+        expectedRegion: evaluation.expectedRegion,
+        observedRegion: evaluation.observedRegion,
+      })
+      lastSucceededSigRef.current = `pause:${lineId}:${evaluation.observedIp}:${evaluation.observedRegion ?? ''}`
+      setEnforcementError(null)
+      showNotice.error(`「${name}」已强制暂停该专线联网`)
+    } catch (err) {
+      const msg = errorDetail(err)
+      setEnforcementError({
+        reason: msg,
+        retryCount: (enforcementError?.retryCount ?? 0) + 1,
+        evalKey: `pause:${lineId}:${evaluation.observedIp}:${evaluation.observedRegion ?? ''}`,
+      })
+      showNotice.error(`阻断仍未生效：${msg}`)
+    } finally {
+      setRetryingPause(false)
+    }
+  }
+
+  const liveLockEval =
+    !error && data?.confirmed
+      ? evaluateExitLock(
+          { exitLockMode, lockedExitIp, lockedExitRegion },
+          data,
+          baseline,
+        )
+      : null
+  const activeEnforcementError =
+    enforcementError &&
+    !activePause &&
+    (exitLockMode ?? 'alertOnly') !== 'alertOnly' &&
+    liveLockEval?.violated &&
+    enforcementError.evalKey ===
+      `pause:${lineId}:${liveLockEval.observedIp}:${liveLockEval.observedRegion ?? ''}`
+      ? enforcementError
+      : null
+
+  if (activeEnforcementError) {
+    return (
+      <Alert
+        severity="error"
+        sx={{ py: 0.25 }}
+        action={
+          <Button
+            size="small"
+            color="inherit"
+            variant="outlined"
+            disabled={retryingPause}
+            onClick={() => void handleRetryPause()}
+          >
+            {retryingPause ? '正在重试…' : '立即重试阻断'}
+          </Button>
+        }
+      >
+        「{name}」阻断未生效：出口已偏离锁定条件，但内核暂停失败（
+        {activeEnforcementError.reason}）。请立即重试或手动关闭专线。
+      </Alert>
+    )
   }
 
   if (activePause) {
@@ -614,8 +808,12 @@ const ExitControls = ({ port, profileId }: Line) => {
   const expired = useSampleExpired(data?.checkedAt)
   const { masked } = useRoutePrivacy()
 
+  const lastExitCtrlObsRef = useRef<string>('')
   useEffect(() => {
     if (data?.confirmed) {
+      const obsKey = `${data.checkedAt ?? 0}:${data.exitIp}`
+      if (lastExitCtrlObsRef.current === obsKey) return
+      lastExitCtrlObsRef.current = obsKey
       recordExitIpObservation(
         profileId ?? 'main',
         data.exitIp,

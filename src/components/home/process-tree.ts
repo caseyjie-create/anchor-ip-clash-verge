@@ -10,7 +10,8 @@ export interface ChildProcessRouteRow {
   actualOutbound: string
   matchedLineId?: string
   matchedLineName?: string
-  status: 'matched' | 'drifted' | 'idle'
+  status: 'matched' | 'drifted' | 'ambiguous' | 'active' | 'idle'
+  ambiguous?: boolean
 }
 
 const normalizeProc = (raw: string) =>
@@ -47,24 +48,21 @@ export function inspectChildProcessRoutes(
   }
   if (!rootPids.length) return []
 
-  // BFS up to depth 4 to collect descendants without cycles.
+  // Walk full descendant tree with cycle guard so deeper children spawned by the
+  // same parent app are not misclassified as unrelated external same-name instances.
   const visited = new Set<number>(rootPids)
-  const queue: Array<{ pid: number; depth: number }> = rootPids.map((pid) => ({
-    pid,
-    depth: 0,
-  }))
+  const queue: number[] = [...rootPids]
   const grouped = new Map<
     string,
     { name: string; pids: number[]; parentName: string }
   >()
 
-  while (queue.length > 0) {
-    const current = queue.shift()!
-    if (current.depth >= 4) continue
-    for (const child of childrenByParent.get(current.pid) ?? []) {
+  while (queue.length > 0 && visited.size < 4096) {
+    const currentPid = queue.shift()!
+    for (const child of childrenByParent.get(currentPid) ?? []) {
       if (visited.has(child.pid)) continue
       visited.add(child.pid)
-      queue.push({ pid: child.pid, depth: current.depth + 1 })
+      queue.push(child.pid)
 
       const childKey = normalizeProc(child.name)
       if (!childKey || childKey === parentKey) continue
@@ -72,7 +70,7 @@ export function inspectChildProcessRoutes(
       if (existing) {
         existing.pids.push(child.pid)
       } else {
-        const directParent = byPid.get(current.pid)?.name ?? parentName
+        const directParent = byPid.get(currentPid)?.name ?? parentName
         grouped.set(childKey, {
           name: processBasename(child.name),
           pids: [child.pid],
@@ -84,9 +82,23 @@ export function inspectChildProcessRoutes(
 
   if (!grouped.size) return []
 
+  // Detect same-name processes running outside this parent's subtree. Because Mihomo
+  // connection records only carry executable name/path (not PID), attributing connections
+  // when unrelated same-name instances exist would blame the wrong parent app.
+  const externalSameName = new Set<string>()
+  for (const entry of tree) {
+    if (visited.has(entry.pid)) continue
+    const key = normalizeProc(entry.name)
+    if (key && grouped.has(key)) {
+      externalSameName.add(key)
+    }
+  }
+
   const connsByProc = new Map<string, IConnectionsItem[]>()
   for (const conn of connections) {
-    const key = normalizeProc(conn.metadata.process || '')
+    const key = normalizeProc(
+      conn.metadata.process || conn.metadata.processPath || '',
+    )
     if (!key || !grouped.has(key)) continue
     const list = connsByProc.get(key) ?? []
     list.push(conn)
@@ -104,6 +116,19 @@ export function inspectChildProcessRoutes(
         connectionCount: 0,
         actualOutbound: '当前无活动连接',
         status: 'idle',
+      })
+      continue
+    }
+
+    if (externalSameName.has(childKey)) {
+      rows.push({
+        name: info.name,
+        pids: info.pids,
+        parentName: info.parentName,
+        connectionCount: procConns.length,
+        actualOutbound: '同名进程，待确认',
+        status: 'ambiguous',
+        ambiguous: true,
       })
       continue
     }
@@ -132,7 +157,7 @@ export function inspectChildProcessRoutes(
         : 'matched'
       : matchedLine
         ? 'matched'
-        : 'idle'
+        : 'active'
 
     rows.push({
       name: info.name,
@@ -146,7 +171,7 @@ export function inspectChildProcessRoutes(
     })
   }
 
-  const order = { drifted: 0, matched: 1, idle: 2 }
+  const order = { drifted: 0, ambiguous: 1, matched: 2, active: 3, idle: 4 }
   rows.sort((a, b) => {
     const diff = order[a.status] - order[b.status]
     if (diff !== 0) return diff

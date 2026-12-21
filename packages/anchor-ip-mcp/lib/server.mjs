@@ -1,4 +1,4 @@
-import { AnchorLocalClient } from '../../anchor-ip-cli/lib/client.mjs'
+import { AnchorLocalClient } from './client.mjs'
 
 export const MCP_PROTOCOL_VERSION = '2024-11-05'
 

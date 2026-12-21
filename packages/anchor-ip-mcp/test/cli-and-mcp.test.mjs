@@ -5,7 +5,16 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { parsePairingCode } from '../../anchor-ip-cli/lib/client.mjs'
-import { loadProjectConfig, matchLineBySelector, parseSimpleProjectYaml } from '../../anchor-ip-cli/lib/project-config.mjs'
+import {
+  buildSpawnSpec,
+  evaluateCliExitCheck,
+  loadProjectConfig,
+  matchLineBySelector,
+  normalizeRegionCode,
+  parseCliFlags,
+  parseSimpleProjectYaml,
+  resolveLineSelector,
+} from '../../anchor-ip-cli/lib/project-config.mjs'
 import { handleMcpRequest, MCP_TOOLS } from '../lib/server.mjs'
 
 test('parsePairingCode parses valid pairing tokens and rejects malformed input', () => {
@@ -88,4 +97,88 @@ test('MCP server handles initialize, tools/list, explain_route, and diagnose_con
   // Notifications must return null (no JSON-RPC reply)
   const notifRes = await handleMcpRequest({ jsonrpc: '2.0', method: 'notifications/initialized' }, () => fakeClient)
   assert.equal(notifRes, null)
+})
+
+test('resolveLineSelector rejects ambiguous abbreviations independent of list order', () => {
+  const orderA = [
+    { id: 'us-shop', name: 'US-shop' },
+    { id: 'us-dev', name: 'US-dev' },
+  ]
+  const orderB = [...orderA].reverse()
+  assert.equal(resolveLineSelector(orderA, 'US').match, null)
+  assert.equal(resolveLineSelector(orderA, 'US').ambiguous.length, 2)
+  assert.equal(resolveLineSelector(orderB, 'US').match, null)
+  assert.equal(resolveLineSelector(orderB, 'us-dev').match?.id, 'us-dev')
+})
+
+test('evaluateCliExitCheck aligns with desktop alertOnly, regionLock, and exactIpLock modes', () => {
+  const sameCountryDifferentIp = {
+    exitIp: '203.0.113.89',
+    location: 'United States · New York',
+    confirmed: true,
+  }
+  // alertOnly warns but allows
+  const alertVerdict = evaluateCliExitCheck(
+    { exitLockMode: 'alertOnly', lockedExitIp: '203.0.113.25' },
+    sameCountryDifferentIp,
+    { strict: true },
+  )
+  assert.equal(alertVerdict.allowed, true)
+  assert.ok(alertVerdict.warning)
+
+  // regionLock allows same country IP rotation, blocks cross-region and unknown region
+  const regionOk = evaluateCliExitCheck(
+    { exitLockMode: 'regionLock', lockedExitIp: '203.0.113.25', lockedExitRegion: 'US' },
+    sameCountryDifferentIp,
+    { strict: true },
+  )
+  assert.equal(regionOk.allowed, true)
+
+  const regionUnknown = evaluateCliExitCheck(
+    { exitLockMode: 'regionLock', lockedExitRegion: 'US' },
+    { exitIp: '203.0.113.89', location: '', confirmed: true },
+    { strict: true },
+  )
+  assert.equal(regionUnknown.allowed, false)
+
+  // exactIpLock blocks different IP
+  const exactBlocked = evaluateCliExitCheck(
+    { exitLockMode: 'exactIpLock', lockedExitIp: '203.0.113.25' },
+    sameCountryDifferentIp,
+    { strict: true },
+  )
+  assert.equal(exactBlocked.allowed, false)
+})
+
+test('parseCliFlags handles --exact-ip, --no-strict, inline values, and preserves child flags without --', () => {
+  const res = parseCliFlags(
+    ['--line=us-dev', '--verify', '--exact-ip', '--no-strict', 'curl', '--silent', '-I', 'https://example.com'],
+    { stopAtPositional: true },
+  )
+  assert.deepEqual(res.flags, {
+    line: 'us-dev',
+    verify: true,
+    'exact-ip': true,
+    strict: false,
+  })
+  assert.deepEqual(res.rest, ['curl', '--silent', '-I', 'https://example.com'])
+})
+
+test('parseSimpleProjectYaml preserves # inside quotes and normalizeRegionCode resolves global ISO countries', () => {
+  const parsed = parseSimpleProjectYaml('line: "US #2" # trailing comment\nverify_exit: true\n')
+  assert.equal(parsed.line, 'US #2')
+  assert.equal(parsed.verify_exit, true)
+
+  assert.equal(normalizeRegionCode('Malaysia · Kuala Lumpur'), 'MY')
+  assert.equal(normalizeRegionCode('MY'), 'MY')
+  assert.equal(normalizeRegionCode('Brazil'), 'BR')
+})
+
+test('buildSpawnSpec never enables shell:true and rejects newlines for Windows batch shims', () => {
+  const spec = buildSpawnSpec(['node', '-e', 'console.log("a & b")'], 'win32', {
+    PATH: '',
+    PATHEXT: '.EXE;.CMD',
+  })
+  assert.equal(spec.options.shell, false)
+  assert.deepEqual(spec.args, ['-e', 'console.log("a & b")'])
 })

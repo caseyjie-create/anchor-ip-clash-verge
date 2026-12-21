@@ -11,7 +11,6 @@ import {
   Button,
   Card,
   CardContent,
-  Chip,
   Dialog,
   DialogActions,
   DialogContent,
@@ -28,10 +27,12 @@ import {
 import { useMemo, useState } from 'react'
 
 import {
+  daysUntilDate,
   deleteResourceAsset,
   evaluateResourceAssets,
   type ResourceAssetKind,
   type ResourceCurrency,
+  sanitizeHttpManageUrl,
   upsertResourceAsset,
   useResourceAssets,
   type UserResourceAsset,
@@ -47,11 +48,11 @@ interface ResourceAssetsPanelProps {
   onCompareProviders?: (kind: ResourceAssetKind) => void
 }
 
-const KIND_LABELS: Record<ResourceAssetKind, string> = {
-  residential: '静态住宅 IP',
-  vps: '跳板 VPS',
-  airport: '机场订阅',
-  fingerprint: '指纹浏览器',
+const KIND_META: Record<ResourceAssetKind, { label: string; badge: string }> = {
+  residential: { label: '静态住宅 IP', badge: 'v2-badge v2-badge-emerald' },
+  vps: { label: '跳板 VPS', badge: 'v2-badge v2-badge-violet' },
+  airport: { label: '机场订阅', badge: 'v2-badge v2-badge-cobalt' },
+  fingerprint: { label: '指纹浏览器', badge: 'v2-badge v2-badge-cyan' },
 }
 
 const EMPTY_FORM: Omit<UserResourceAsset, 'id'> & { id?: string } = {
@@ -86,8 +87,8 @@ export function ResourceAssetsPanel({
   const [dialogOpen, setDialogOpen] = useState(false)
   const [form, setForm] = useState<typeof EMPTY_FORM>(EMPTY_FORM)
 
-  const openAdd = () => {
-    setForm(EMPTY_FORM)
+  const openAdd = (preset?: Partial<typeof EMPTY_FORM>) => {
+    setForm({ ...EMPTY_FORM, ...preset })
     setDialogOpen(true)
   }
 
@@ -112,6 +113,14 @@ export function ResourceAssetsPanel({
       showNotice.warning('请填写资源名称（例如：美国住宅 01）')
       return
     }
+    if (form.expiresAt?.trim() && daysUntilDate(form.expiresAt) === null) {
+      showNotice.warning('到期日期无效，请检查年月日（格式 YYYY-MM-DD）')
+      return
+    }
+    if (form.manageUrl?.trim() && !sanitizeHttpManageUrl(form.manageUrl)) {
+      showNotice.warning('服务商管理/续费链接需以 https:// 或 http:// 开头')
+      return
+    }
     upsertResourceAsset({
       ...form,
       monthlyCost:
@@ -123,229 +132,323 @@ export function ResourceAssetsPanel({
     showNotice.success('已保存资源到期与成本记录（仅存储于本机）')
   }
 
-  const urgencyColor = (
-    urgency: string,
-  ): 'error' | 'warning' | 'info' | 'success' | 'default' => {
-    if (urgency === 'expired' || urgency === 'day1') return 'error'
-    if (urgency === 'day3' || urgency === 'day7') return 'warning'
-    if (urgency === 'ok') return 'success'
-    return 'default'
+  const urgencyBadge = (urgency: string) => {
+    if (urgency === 'expired' || urgency === 'day1')
+      return 'v2-badge v2-badge-rose'
+    if (urgency === 'day3' || urgency === 'day7')
+      return 'v2-badge v2-badge-amber'
+    if (urgency === 'ok') return 'v2-badge v2-badge-emerald'
+    return 'v2-badge v2-badge-cobalt'
   }
+
+  const costText =
+    [
+      summary.monthlyUsd > 0 ? `$${summary.monthlyUsd.toFixed(2)}` : '',
+      summary.monthlyCny > 0 ? `¥${summary.monthlyCny.toFixed(2)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' + ') || '—'
 
   return (
     <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
       <CardContent>
-        <Stack
-          direction={{ xs: 'column', sm: 'row' }}
-          spacing={1.25}
-          sx={{
-            alignItems: { xs: 'stretch', sm: 'center' },
-            justifyContent: 'space-between',
-            mb: 1.5,
-          }}
-        >
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <PaymentsRounded color="primary" fontSize="small" />
-            <Box>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                已购固定 IP / VPS / 订阅到期与月度成本
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                自动读取机场订阅到期日，手动登记静态住宅 IP 与 VPS 到期日及月费，提前 7/3/1 天提醒并标出受影响专线与应用。数据全部留在本机。
-              </Typography>
-            </Box>
-          </Stack>
-          <Button
-            size="small"
-            variant="contained"
-            startIcon={<AddRounded fontSize="small" />}
-            onClick={openAdd}
-            sx={{ whiteSpace: 'nowrap' }}
-          >
-            登记已购资源
-          </Button>
-        </Stack>
-
-        <Stack
-          direction="row"
-          spacing={1}
-          useFlexGap
-          sx={{ flexWrap: 'wrap', mb: 1.5 }}
-        >
-          <Chip
-            size="small"
-            label={`总计 ${summary.items.length} 项资源`}
-          />
-          {summary.expiredCount > 0 && (
-            <Chip
-              size="small"
-              color="error"
-              label={`已过期 ${summary.expiredCount} 项`}
-            />
-          )}
-          {summary.expiringCount > 0 && (
-            <Chip
-              size="small"
-              color="warning"
-              label={`7 天内到期 ${summary.expiringCount} 项`}
-            />
-          )}
-          {(summary.monthlyUsd > 0 || summary.monthlyCny > 0) && (
-            <Chip
-              size="small"
-              color="info"
-              variant="outlined"
-              label={`月度成本：${[
-                summary.monthlyUsd > 0 ? `$${summary.monthlyUsd.toFixed(2)}` : '',
-                summary.monthlyCny > 0 ? `¥${summary.monthlyCny.toFixed(2)}` : '',
-              ]
-                .filter(Boolean)
-                .join(' + ')}`}
-            />
-          )}
-        </Stack>
-
-        {(summary.expiredCount > 0 || summary.expiringCount > 0) && (
-          <Alert
-            severity={summary.expiredCount > 0 ? 'error' : 'warning'}
-            sx={{ mb: 1.5, py: 0.25 }}
-          >
-            有资源已过期或即将到期，请及时续费或更换出口，以免关联的固定专线及受保护应用中断。
-          </Alert>
-        )}
-
-        {summary.items.length === 0 ? (
-          <Box
+        <Stack spacing={1.75}>
+          <Stack
+            direction={{ xs: 'column', sm: 'row' }}
+            spacing={1.25}
             sx={{
-              p: 2.5,
-              borderRadius: 1.5,
-              border: '1px dashed var(--divider-color)',
-              textAlign: 'center',
-              color: 'text.secondary',
+              alignItems: { xs: 'stretch', sm: 'center' },
+              justifyContent: 'space-between',
             }}
           >
-            暂未登记住宅 IP 或 VPS 资源，点击右上角「登记已购资源」即可开始追踪到期日与月度成本。
-          </Box>
-        ) : (
-          <Stack spacing={1}>
-            {summary.items.map((item) => (
-              <Box
-                key={item.id}
-                sx={{
-                  p: 1.25,
-                  borderRadius: 1.5,
-                  border: '1px solid var(--divider-color)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 0.5,
-                }}
-              >
-                <Stack
-                  direction="row"
-                  spacing={1}
-                  sx={{
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    flexWrap: 'wrap',
-                  }}
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <PaymentsRounded color="primary" fontSize="small" />
+              <Box>
+                <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                  已购固定 IP / VPS / 订阅到期与月度成本
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  自动同步订阅到期时间，手动登记静态住宅 IP 与 VPS 到期日及月费，提前 7/3/1 天提醒并关联受影响专线与应用。
+                </Typography>
+              </Box>
+            </Stack>
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={<AddRounded fontSize="small" />}
+              onClick={() => openAdd()}
+              sx={{ whiteSpace: 'nowrap' }}
+            >
+              登记已购资源
+            </Button>
+          </Stack>
+
+          {/* 3-Card V2 KPI Strip */}
+          <div className="v2-kpi-grid">
+            <div className="v2-kpi-card">
+              <div className="v2-kpi-label">
+                <span>已纳管资源</span>
+                <span className="v2-badge v2-badge-cobalt">仅存本机</span>
+              </div>
+              <div className="v2-kpi-value">{summary.items.length}</div>
+            </div>
+
+            <div className="v2-kpi-card">
+              <div className="v2-kpi-label">
+                <span>到期提醒（7 天内 / 已过期）</span>
+                <span
+                  className={
+                    summary.expiredCount > 0
+                      ? 'v2-badge v2-badge-rose'
+                      : summary.expiringCount > 0
+                        ? 'v2-badge v2-badge-amber'
+                        : 'v2-badge v2-badge-emerald'
+                  }
                 >
-                  <Stack
-                    direction="row"
-                    spacing={0.75}
-                    sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                  {summary.expiredCount > 0
+                    ? `${summary.expiredCount} 项已过期`
+                    : summary.expiringCount > 0
+                      ? `${summary.expiringCount} 项临期`
+                      : '全部充裕'}
+                </span>
+              </div>
+              <div className="v2-kpi-value">
+                {summary.expiredCount + summary.expiringCount}
+              </div>
+            </div>
+
+            <div className="v2-kpi-card">
+              <div className="v2-kpi-label">
+                <span>预估月度总支出</span>
+                <span className="v2-badge v2-badge-cyan">月费汇总</span>
+              </div>
+              <div className="v2-kpi-value" style={{ fontSize: 19 }}>
+                {costText}
+              </div>
+            </div>
+          </div>
+
+          {(summary.expiredCount > 0 || summary.expiringCount > 0) && (
+            <Alert
+              severity={summary.expiredCount > 0 ? 'error' : 'warning'}
+              sx={{ py: 0.25, borderRadius: 1.5 }}
+            >
+              检测到资源已过期或将在 7 天内到期，请及时续费或更换出口，以免关联的固定专线及受保护应用中断。
+            </Alert>
+          )}
+
+          {summary.items.length === 0 ? (
+            <Box
+              sx={{
+                p: 2.5,
+                borderRadius: 2,
+                border: '1px dashed var(--v2-border, var(--divider-color))',
+                textAlign: 'center',
+              }}
+            >
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 1.25 }}>
+                暂未登记住宅 IP 或 VPS 资源。可一键套用常见模板开始追踪到期日与月费：
+              </Typography>
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{ justifyContent: 'center', flexWrap: 'wrap' }}
+              >
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() =>
+                    openAdd({
+                      kind: 'residential',
+                      name: '美国静态住宅 01',
+                      linkedLineId: lines[0]?.id ?? '',
+                    })
+                  }
+                >
+                  + 登记静态住宅 IP
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() =>
+                    openAdd({
+                      kind: 'vps',
+                      name: '洛杉矶跳板 VPS',
+                      linkedLineId: lines[0]?.id ?? '',
+                    })
+                  }
+                >
+                  + 登记跳板 VPS
+                </Button>
+              </Stack>
+            </Box>
+          ) : (
+            <Stack spacing={1}>
+              {summary.items.map((item) => {
+                const kindMeta = KIND_META[item.kind]
+                const isUrgent =
+                  item.urgency === 'expired' ||
+                  item.urgency === 'day1' ||
+                  item.urgency === 'day3' ||
+                  item.urgency === 'day7'
+                return (
+                  <div
+                    key={item.id}
+                    className="v2-asset-row"
+                    data-urgency={item.urgency}
                   >
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      label={KIND_LABELS[item.kind]}
-                    />
-                    <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                      {item.name}
-                    </Typography>
-                    {item.provider && (
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      useFlexGap
+                      sx={{
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <Stack
+                        direction="row"
+                        spacing={0.75}
+                        useFlexGap
+                        sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                      >
+                        <span className={kindMeta.badge}>{kindMeta.label}</span>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                          {item.name}
+                        </Typography>
+                        {item.provider && (
+                          <Typography variant="caption" color="text.secondary">
+                            · {item.provider}
+                          </Typography>
+                        )}
+                      </Stack>
+
+                      <Stack
+                        direction="row"
+                        spacing={0.75}
+                        useFlexGap
+                        sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                      >
+                        <span className={urgencyBadge(item.urgency)}>
+                          {item.expiresAt
+                            ? `${item.expiresAt} · ${item.urgencyLabel}`
+                            : item.urgencyLabel}
+                        </span>
+                        {typeof item.monthlyCost === 'number' &&
+                          item.monthlyCost > 0 && (
+                            <Typography
+                              variant="caption"
+                              sx={{
+                                fontWeight: 700,
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {item.currency === 'CNY' ? '¥' : '$'}
+                              {item.monthlyCost.toFixed(2)}/月
+                            </Typography>
+                          )}
+                        {item.manageUrl && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            endIcon={<OpenInNewRounded fontSize="small" />}
+                            onClick={() => {
+                              void openExternalUrl(item.manageUrl!).catch((err) =>
+                                showNotice.error(
+                                  err instanceof Error
+                                    ? err.message
+                                    : '无法打开该外部链接，请确认以 https:// 或 http:// 开头',
+                                ),
+                              )
+                            }}
+                          >
+                            续费/管理
+                          </Button>
+                        )}
+                        {onCompareProviders && isUrgent && (
+                          <Button
+                            size="small"
+                            color="secondary"
+                            onClick={() => onCompareProviders(item.kind)}
+                          >
+                            查看替代（含推广）
+                          </Button>
+                        )}
+                        {!item.autoFromProfile && (
+                          <>
+                            <IconButton
+                              size="small"
+                              aria-label="编辑资源"
+                              onClick={() => openEdit(item)}
+                            >
+                              <EditRounded fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              aria-label="删除资源"
+                              onClick={() => deleteResourceAsset(item.id)}
+                            >
+                              <DeleteOutlineRounded fontSize="small" />
+                            </IconButton>
+                          </>
+                        )}
+                      </Stack>
+                    </Stack>
+
+                    {(item.affectedLineName || item.notes) && (
                       <Typography variant="caption" color="text.secondary">
-                        · {item.provider}
+                        {item.affectedLineName
+                          ? `关联专线：${item.affectedLineName}${
+                              item.affectedApps.length
+                                ? ` · 受影响应用：${item.affectedApps.join('、')}`
+                                : ''
+                            }`
+                          : ''}
+                        {item.affectedLineName && item.notes ? ' · ' : ''}
+                        {item.notes ?? ''}
                       </Typography>
                     )}
-                    <Chip
-                      size="small"
-                      color={urgencyColor(item.urgency)}
-                      label={
-                        item.expiresAt
-                          ? `${item.expiresAt}（${item.urgencyLabel}）`
-                          : item.urgencyLabel
-                      }
-                    />
-                    {typeof item.monthlyCost === 'number' &&
-                      item.monthlyCost > 0 && (
-                        <Typography variant="caption" color="text.secondary">
-                          {item.currency === 'CNY' ? '¥' : '$'}
-                          {item.monthlyCost.toFixed(2)}/月
-                        </Typography>
-                      )}
-                  </Stack>
-
-                  <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                    {item.manageUrl && (
-                      <Button
-                        size="small"
-                        endIcon={<OpenInNewRounded fontSize="small" />}
-                        onClick={() => void openExternalUrl(item.manageUrl!)}
-                      >
-                        续费/管理
-                      </Button>
-                    )}
-                    {onCompareProviders &&
-                      (item.urgency === 'expired' ||
-                        item.urgency === 'day1' ||
-                        item.urgency === 'day3' ||
-                        item.urgency === 'day7') && (
-                        <Button
-                          size="small"
-                          color="secondary"
-                          onClick={() => onCompareProviders(item.kind)}
-                        >
-                          查看替代方案（含推广）
-                        </Button>
-                      )}
-                    {!item.autoFromProfile && (
-                      <>
-                        <IconButton
-                          size="small"
-                          aria-label="编辑资源"
-                          onClick={() => openEdit(item)}
-                        >
-                          <EditRounded fontSize="small" />
-                        </IconButton>
-                        <IconButton
-                          size="small"
-                          aria-label="删除资源"
-                          onClick={() => deleteResourceAsset(item.id)}
-                        >
-                          <DeleteOutlineRounded fontSize="small" />
-                        </IconButton>
-                      </>
-                    )}
-                  </Stack>
-                </Stack>
-
-                {(item.affectedLineName || item.notes) && (
-                  <Typography variant="caption" color="text.secondary">
-                    {item.affectedLineName
-                      ? `关联专线：${item.affectedLineName}${
-                          item.affectedApps.length
-                            ? `（受影响应用：${item.affectedApps.join('、')}）`
-                            : ''
-                        }`
-                      : ''}
-                    {item.affectedLineName && item.notes ? ' · ' : ''}
-                    {item.notes ?? ''}
-                  </Typography>
-                )}
-              </Box>
-            ))}
-          </Stack>
-        )}
+                  </div>
+                )
+              })}
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{ pt: 0.5, flexWrap: 'wrap' }}
+              >
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() =>
+                    openAdd({
+                      kind: 'residential',
+                      name: '美国静态住宅 01',
+                      linkedLineId: lines[0]?.id ?? '',
+                    })
+                  }
+                >
+                  + 登记静态住宅 IP
+                </Button>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() =>
+                    openAdd({
+                      kind: 'vps',
+                      name: '洛杉矶跳板 VPS',
+                      linkedLineId: lines[0]?.id ?? '',
+                    })
+                  }
+                >
+                  + 登记跳板 VPS
+                </Button>
+              </Stack>
+            </Stack>
+          )}
+        </Stack>
       </CardContent>
 
       <Dialog
@@ -439,9 +542,9 @@ export function ResourceAssetsPanel({
             </Stack>
             {lines.length > 0 && (
               <FormControl size="small" fullWidth>
-                <InputLabel>关联固定专线（可选，用于定位受影响应用）</InputLabel>
+                <InputLabel>关联固定专线（定位受影响应用）</InputLabel>
                 <Select
-                  label="关联固定专线（可选，用于定位受影响应用）"
+                  label="关联固定专线（定位受影响应用）"
                   value={form.linkedLineId ?? ''}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, linkedLineId: e.target.value }))

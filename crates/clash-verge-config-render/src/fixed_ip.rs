@@ -3,11 +3,12 @@ mod simulator;
 pub use auto_region::validate_selection as validate_first_hop_selection;
 pub use simulator::{
     ProtectedRouteImpact, RouteConflict, RouteQuery, RouteSimulationResult, audit_protected_routes, simulate_route,
+    strip_anchor_generated_rules, strip_anchor_generated_rules_for,
 };
 
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Sequence, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub const VPS_PROXY_NAME: &str = "US_VPS_Jump";
@@ -406,6 +407,43 @@ impl FixedIpConfig {
     }
 
     #[must_use]
+    pub fn has_active_exit_lock(&self) -> bool {
+        (self.is_ready() && self.exit_lock_mode != ExitLockMode::AlertOnly)
+            || (self.enabled
+                && self
+                    .extra_profiles
+                    .iter()
+                    .any(|profile| profile.is_ready() && profile.exit_lock_mode != ExitLockMode::AlertOnly))
+    }
+
+    /// Computes the exact deduplicated `(group_name, residential_proxy_name)` assigned to each
+    /// ready line ID (`"main"` and ready extra profiles), mirroring `claim_unique_name`.
+    #[must_use]
+    pub fn resolved_line_proxy_names(&self) -> HashMap<String, (String, String)> {
+        let mut used_groups: HashSet<String> = HashSet::new();
+        let mut used_proxies: HashSet<String> = HashSet::new();
+        let mut out = HashMap::new();
+        if self.is_ready() {
+            used_groups.insert(FIXED_IP_GROUP_NAME.to_owned());
+            used_proxies.insert(RESIDENTIAL_PROXY_NAME.to_owned());
+            out.insert(
+                "main".to_owned(),
+                (FIXED_IP_GROUP_NAME.to_owned(), RESIDENTIAL_PROXY_NAME.to_owned()),
+            );
+        }
+        if self.enabled {
+            for extra in &self.extra_profiles {
+                if extra.is_ready() {
+                    let group_name = claim_unique_name(&extra.group_name(), &mut used_groups);
+                    let res_name = claim_unique_name(&extra.residential_proxy_name(), &mut used_proxies);
+                    out.insert(extra.id.clone(), (group_name, res_name));
+                }
+            }
+        }
+        out
+    }
+
+    #[must_use]
     pub fn collect_domains(&self) -> Vec<String> {
         self.collect_domains_with_presets(&preset_categories())
     }
@@ -570,6 +608,9 @@ fn combine_routing_rules(
     let mut rules = Vec::new();
     let mut claimed: HashSet<String> = HashSet::new();
 
+    // Whole-app process bindings always take precedence over domain rules and cost-saving exclusions.
+    rules.extend(process_rules);
+
     if !excluded_domains.is_empty() {
         // Emit protected subdomains of any excluded domain (and any extra-profile exact claims)
         // ahead of the broad exclusion so `google.com` never shadows `gemini.google.com`.
@@ -601,7 +642,6 @@ fn combine_routing_rules(
         rules.extend(bypass.into_iter().map(|(_, rule)| rule));
     }
 
-    rules.extend(process_rules);
     rules.extend(network_rules(catalog, routes, claimed));
     rules
 }
@@ -1031,7 +1071,7 @@ pub fn apply_fixed_ip_chain_with_options(
         let fallback = match chain.backup_profile_id {
             Some(id) => chains
                 .iter()
-                .find(|other| other.id == id && id != chain.id)
+                .find(|other| other.id == id && id != chain.id && !other.paused)
                 .map(|other| other.res_name.as_str()),
             None if !chain.fail_closed => first_hop.as_deref(),
             None => None,
@@ -2161,5 +2201,86 @@ rules: [MATCH]",
             .filter_map(Value::as_str)
             .collect();
         assert!(rules.contains(&"IN-NAME,AnchorIP_In_18109,REJECT"));
+    }
+
+    #[test]
+    fn paused_backup_line_is_never_wired_into_primary_fallback() {
+        let mut fixed = sample_fixed_ip();
+        fixed.backup_profile_id = Some("bk-1".to_owned());
+        fixed.extra_profiles = vec![FixedIpRouteProfile {
+            id: "bk-1".to_owned(),
+            name: "备用美国".to_owned(),
+            enabled: true,
+            local_port: None,
+            local_port_allow_lan: false,
+            local_port_username: None,
+            local_port_password: None,
+            use_three_hop: true,
+            skip_vps_hop: true,
+            first_hop_target: "PROXY".to_owned(),
+            first_hop_region: None,
+            first_hop_pool: None,
+            vps: default_vps_endpoint(),
+            residential: HopEndpoint {
+                proxy_type: HopProxyType::Socks5,
+                server: "203.0.113.88".to_owned(),
+                port: 1080,
+                username: None,
+                password: None,
+                udp: true,
+            },
+            fail_closed: true,
+            exit_lock_mode: ExitLockMode::ExactIpLock,
+            locked_exit_ip: Some("203.0.113.88".to_owned()),
+            locked_exit_region: None,
+            preset_ids: vec![],
+            custom_domains: vec![],
+            process_names: vec![],
+            backup_profile_id: None,
+        }];
+
+        let paused = HashSet::from(["bk-1".to_owned()]);
+        let rendered = apply_fixed_ip_chain_with_options(sample_profile(), &fixed, None, &paused);
+        let main_group = rendered["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == FIXED_IP_GROUP_NAME)
+            .unwrap();
+        let members: Vec<&str> = main_group["proxies"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(members, vec![RESIDENTIAL_PROXY_NAME, "REJECT"]);
+    }
+
+    #[test]
+    fn whole_app_process_rule_precedes_excluded_domain_bypass_and_subdomain_overrides() {
+        let mut fixed = sample_fixed_ip();
+        fixed.process_names = vec!["claude.exe".to_owned()];
+        fixed.custom_domains = vec!["gemini.google.com".to_owned()];
+        fixed.excluded_domains = vec!["google.com".to_owned()];
+
+        let rendered = apply_fixed_ip_chain(sample_profile(), &fixed);
+        let rules: Vec<&str> = rendered["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let proc_pos = rules
+            .iter()
+            .position(|r| *r == "PROCESS-NAME,claude.exe,固定住宅IP")
+            .expect("process rule");
+        let excl_pos = rules
+            .iter()
+            .position(|r| *r == "DOMAIN-SUFFIX,google.com,PROXY")
+            .expect("excluded domain bypass rule");
+        assert!(
+            proc_pos < excl_pos,
+            "whole-app PROCESS-NAME binding must precede excluded_domains bypass rules"
+        );
     }
 }

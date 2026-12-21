@@ -82,7 +82,6 @@ export function LiteModeViewer({ ref }: { ref?: Ref<DialogRef> }) {
             onClick={async () =>
               await mutate(() => entry_lightweight_mode(), {
                 id: 'entry-lightweight-mode',
-                errorNotice: false,
               })
             }
           >

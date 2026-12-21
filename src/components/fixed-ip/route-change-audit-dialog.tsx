@@ -17,6 +17,7 @@ import type { ProtectedRouteImpact } from '@/services/cmds'
 interface RouteChangeAuditDialogProps {
   open: boolean
   impacts: ProtectedRouteImpact[]
+  auditError?: string | null
   saving?: boolean
   onCancel: () => void
   onConfirm: () => void
@@ -34,6 +35,7 @@ const SEVERITY_CHIP: Record<
 export function RouteChangeAuditDialog({
   open,
   impacts,
+  auditError,
   saving,
   onCancel,
   onConfirm,
@@ -49,16 +51,24 @@ export function RouteChangeAuditDialog({
       fullWidth
     >
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-        <WarningAmberRounded color={dangerCount > 0 ? 'error' : 'warning'} />
+        <WarningAmberRounded
+          color={auditError || dangerCount > 0 ? 'error' : 'warning'}
+        />
         配置生效前分流影响预检
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.5}>
-          <Alert severity={dangerCount > 0 ? 'error' : 'warning'}>
-            {dangerCount > 0
-              ? `检测到 ${dangerCount} 个原受保护应用或域名将失去固定 IP 绑定（可能回落至直连或普通代理）。请确认是否继续应用。`
-              : `检测到 ${warnCount} 个受保护应用或域名将切换固定专线，出口 IP 会随之变化。`}
-          </Alert>
+          {auditError ? (
+            <Alert severity="error">
+              生效前分流审计执行失败（{auditError}），无法自动核验本次修改是否会导致受保护应用或域名回落至直连。建议先取消并检查配置，或在明确知情后继续应用。
+            </Alert>
+          ) : (
+            <Alert severity={dangerCount > 0 ? 'error' : 'warning'}>
+              {dangerCount > 0
+                ? `检测到 ${dangerCount} 个原受保护应用或域名将失去固定 IP 绑定（可能回落至直连或普通代理）。请确认是否继续应用。`
+                : `检测到 ${warnCount} 个受保护应用或域名将切换固定专线，出口 IP 会随之变化。`}
+            </Alert>
+          )}
           <Stack spacing={1} sx={{ maxHeight: 320, overflowY: 'auto' }}>
             {impacts.map((item) => {
               const chip = SEVERITY_CHIP[item.severity] ?? SEVERITY_CHIP.safe

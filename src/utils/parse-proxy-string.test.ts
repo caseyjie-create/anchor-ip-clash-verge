@@ -5,24 +5,24 @@ import { parseProxyEndpointString } from './parse-proxy-string'
 describe('parseProxyEndpointString', () => {
   it('parses host:port:user:pass format', () => {
     expect(
-      parseProxyEndpointString('192.0.2.24:8443:sample-isp:example-pass'),
+      parseProxyEndpointString('104.222.58.14:8443:cliproxy_us9:k9m2p8q4'),
     ).toEqual({
-      server: '192.0.2.24',
+      server: '104.222.58.14',
       port: 8443,
-      username: 'sample-isp',
-      password: 'example-pass',
+      username: 'cliproxy_us9',
+      password: 'k9m2p8q4',
     })
   })
 
   it('parses socks5 URI with credentials', () => {
     expect(
-      parseProxyEndpointString('socks5://demo%40x:a%3Abc@198.51.100.18:20880'),
+      parseProxyEndpointString('socks5://user%401:p%3Ass@198.23.214.88:20880'),
     ).toEqual({
       proxyType: 'socks5',
-      server: '198.51.100.18',
+      server: '198.23.214.88',
       port: 20880,
-      username: 'demo@x',
-      password: 'a:bc',
+      username: 'user@1',
+      password: 'p:ss',
     })
   })
 

@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import {
   classifyExpiry,
+  daysUntilAsset,
+  daysUntilDate,
   evaluateResourceAssets,
+  extractProfileExpiryAssets,
+  sanitizeHttpManageUrl,
   type UserResourceAsset,
 } from './resource-assets'
 
@@ -60,5 +64,45 @@ describe('resource-assets', () => {
     expect(res.monthlyUsd).toBe(8)
     expect(res.items[0].id).toBe('vps-1')
     expect(res.items.some((i) => i.autoFromProfile && i.name === '香港中转订阅')).toBe(true)
+  })
+
+  it('computes manual dates by local natural calendar day and preserves exact subscription expiry instants', () => {
+    const localNoon = new Date(2026, 11, 21, 12, 0, 0).getTime()
+    expect(daysUntilDate('2026-12-20', localNoon)).toBe(-1)
+    expect(daysUntilDate('2026-12-21', localNoon)).toBe(0)
+    expect(daysUntilDate('2026-12-22', localNoon)).toBe(1)
+
+    // Subscription expired 1 minute ago must report expired (<0), never "今日到期"
+    expect(
+      daysUntilAsset(
+        { expiresAt: '2026-12-21', expiresAtMs: localNoon - 60_000 },
+        localNoon,
+      ),
+    ).toBeLessThan(0)
+    // Subscription expiring later today reports 0 ("今日到期")
+    expect(
+      daysUntilAsset(
+        { expiresAt: '2026-12-21', expiresAtMs: localNoon + 60_000 },
+        localNoon,
+      ),
+    ).toBe(0)
+  })
+
+  it('rejects impossible calendar dates, out-of-range profile expire timestamps, and non-http manage URLs', () => {
+    expect(daysUntilDate('2026-02-30')).toBeNull()
+    expect(daysUntilDate('2026-13-01')).toBeNull()
+    expect(sanitizeHttpManageUrl('javascript:alert(1)')).toBeUndefined()
+    expect(sanitizeHttpManageUrl('https://provider.example/renew')).toBe(
+      'https://provider.example/renew',
+    )
+    const profiles = [
+      {
+        uid: 'bad-exp',
+        type: 'remote',
+        name: '异常时间戳订阅',
+        extra: { upload: 0, download: 0, total: 0, expire: 1e20 },
+      },
+    ] as unknown as IProfileItem[]
+    expect(extractProfileExpiryAssets(profiles)).toEqual([])
   })
 })

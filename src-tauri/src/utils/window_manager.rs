@@ -254,11 +254,16 @@ impl WindowManager {
             logging!(debug, Type::Window, "开始创建主窗口, show_on_load={}", show_on_load);
 
             if !cfg!(target_os = "windows") && !show_on_load {
-                return false;
+                let needs_hidden_monitor = crate::config::Config::fixed_ip().await.latest_arc().has_active_exit_lock();
+                if !needs_hidden_monitor {
+                    return false;
+                }
             }
 
             #[cfg(target_os = "macos")]
-            Self::set_macos_activation_policy_regular();
+            if show_on_load {
+                Self::set_macos_activation_policy_regular();
+            }
 
             match build_new_window(show_on_load).await {
                 Ok(_) => {

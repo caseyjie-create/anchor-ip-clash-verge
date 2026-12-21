@@ -3,7 +3,7 @@ use crate::{
     utils::{dirs, help},
 };
 use anyhow::{Context as _, Result, bail, ensure};
-use clash_verge_config_render::{ExitLockMode, FixedIpConfig, RESIDENTIAL_PROXY_NAME};
+use clash_verge_config_render::{ExitLockMode, FixedIpConfig};
 use clash_verge_logging::{Type, logging};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -53,16 +53,26 @@ pub(crate) fn is_outbound_paused(config: &FixedIpConfig, outbound: &str) -> bool
     if pauses.is_empty() {
         return false;
     }
-    if outbound == RESIDENTIAL_PROXY_NAME {
-        return pauses.contains_key("main");
-    }
-    config.extra_profiles.iter().any(|profile| {
-        if !pauses.contains_key(&profile.id) {
-            return false;
-        }
-        let base = profile.residential_proxy_name();
-        outbound == base || outbound.starts_with(&format!("{base} #"))
+    let resolved = config.resolved_line_proxy_names();
+    pauses.keys().any(|line_id| {
+        resolved
+            .get(line_id)
+            .is_some_and(|(_, res_name)| res_name == outbound)
     })
+}
+
+pub(crate) fn clear_recovery_flags_after_restore() {
+    READ_FAILED.store(false, Ordering::Release);
+    BLOCK_TRAFFIC.store(false, Ordering::Release);
+    LOCK_PAUSES.lock().clear();
+}
+
+pub(crate) fn snapshot_lock_pauses() -> BTreeMap<String, FixedIpLockPause> {
+    LOCK_PAUSES.lock().clone()
+}
+
+pub(crate) fn restore_lock_pauses(snapshot: BTreeMap<String, FixedIpLockPause>) {
+    *LOCK_PAUSES.lock() = snapshot;
 }
 
 pub(crate) fn set_line_lock_pause(pause: FixedIpLockPause) -> Vec<FixedIpLockPause> {
@@ -82,8 +92,11 @@ pub(crate) fn reconcile_lock_pauses_on_save(previous: &FixedIpConfig, next: &Fix
     if pauses.is_empty() {
         return;
     }
-    if !next.enabled
-        || next.exit_lock_mode == ExitLockMode::AlertOnly
+    if !next.enabled || previous.enabled != next.enabled {
+        pauses.clear();
+        return;
+    }
+    if next.exit_lock_mode == ExitLockMode::AlertOnly
         || previous.exit_lock_mode != next.exit_lock_mode
         || previous.locked_exit_ip != next.locked_exit_ip
         || previous.locked_exit_region != next.locked_exit_region
@@ -142,7 +155,7 @@ pub(crate) fn protect_emergency_fallback(config: &mut Mapping, fixed_ip: &FixedI
     }
 }
 
-async fn read_config(path: &Path) -> Result<Option<FixedIpConfig>> {
+pub(crate) async fn read_config(path: &Path) -> Result<Option<FixedIpConfig>> {
     let bytes = match tokio::fs::read(path).await {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -383,5 +396,41 @@ mod tests {
             .push(serde_yaml_ng::from_str("{name: custom, port: '18101'}")?);
         assert!(check_rendered_ports(&mapping).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn lock_pause_snapshot_restores_pauses_after_failed_save_rollback() {
+        let orig = snapshot_lock_pauses();
+        restore_lock_pauses(BTreeMap::new());
+
+        set_line_lock_pause(FixedIpLockPause {
+            profile_id: "main".to_owned(),
+            paused_at: 1_700_000_000_000,
+            reason: "IP changed".to_owned(),
+            expected_ip: Some("203.0.113.10".to_owned()),
+            observed_ip: Some("203.0.113.99".to_owned()),
+            expected_region: None,
+            observed_region: None,
+        });
+        assert!(is_line_paused("main"));
+
+        let saved_snapshot = snapshot_lock_pauses();
+        let mut prev = FixedIpConfig::default();
+        prev.enabled = true;
+        prev.exit_lock_mode = ExitLockMode::ExactIpLock;
+        prev.locked_exit_ip = Some("203.0.113.10".to_owned());
+
+        let mut candidate = prev.clone();
+        candidate.locked_exit_ip = Some("203.0.113.99".to_owned());
+
+        reconcile_lock_pauses_on_save(&prev, &candidate);
+        assert!(!is_line_paused("main"));
+
+        // Rollback after Mihomo apply failure must restore the previous pause record.
+        restore_lock_pauses(saved_snapshot);
+        assert!(is_line_paused("main"));
+
+        // Restore global static state for test isolation.
+        restore_lock_pauses(orig);
     }
 }

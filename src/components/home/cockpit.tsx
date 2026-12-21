@@ -1,5 +1,6 @@
 import {
   AddRounded,
+  AltRouteRounded,
   AutoFixHighRounded,
   CheckCircleOutlineRounded,
   ChevronRightRounded,
@@ -36,9 +37,9 @@ import {
   Stack,
   Typography,
 } from '@mui/material'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 
 import { ChainDiagnosticPanel } from '@/components/fixed-ip/chain-diagnostic-panel'
 import { CliGuardModal } from '@/components/fixed-ip/cli-guard-modal'
@@ -50,6 +51,7 @@ import {
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
 import {
   buildBrowserCheckUrl,
+  canAutoResumeLock,
   evaluateExitLock,
   extractExitRegion,
   lockModeShortLabel,
@@ -57,6 +59,7 @@ import {
 } from '@/components/fixed-ip/exit-lock'
 import { ReferenceControl } from '@/components/fixed-ip/exit-reference'
 import { protectionLabel } from '@/components/fixed-ip/line-evidence'
+import { recordLineHealthSample } from '@/components/fixed-ip/line-health-history'
 import {
   autoEntry,
   entryDialerTarget,
@@ -83,10 +86,18 @@ import {
 } from '@/components/fixed-ip/protection-scope'
 import { protectionStatus } from '@/components/fixed-ip/protection-status'
 import {
+  invalidateCachedPurity,
+  isPuritySnapshotValidForLine,
+  lineEndpointFingerprint,
+  PURITY_BASELINE_MAX_AGE_MS,
   saveCachedPurity,
   useAllCachedPurities,
   useCachedPurity,
 } from '@/components/fixed-ip/purity-cache'
+import {
+  evaluateResourceAssets,
+  useResourceAssets,
+} from '@/components/fixed-ip/resource-assets'
 import { useExitReference } from '@/components/fixed-ip/use-exit-reference'
 import {
   updateFixedIpLockPause,
@@ -133,6 +144,7 @@ import {
   classifyConnectionChains,
   isAuthorizedBackup,
 } from '@/utils/traffic-classifier'
+import { version as appVersion } from '@root/package.json'
 
 import { DispatchIcon } from './application-dispatch'
 import { LinePower } from './fixed-ip-status-card'
@@ -764,19 +776,19 @@ function FirstRun() {
         <div className="v2-telemetry-card">
           <Stack spacing={1}>
             <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-              <Chip size="small" color="primary" label="AnchorIP V2.0" />
+              <Chip size="small" color="primary" label={`AnchorIP V${appVersion}`} />
               <Chip
                 size="small"
                 color="success"
                 variant="outlined"
-                label="免 VPS · 1 分钟上手"
+                label="免 VPS · 精确锁定"
               />
             </Stack>
             <Typography variant="h6" sx={{ fontWeight: 750, lineHeight: 1.3 }}>
               开启你的第一条纯净固定住宅 IP 专线
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.6 }}>
-              无需购买跳板 VPS，直接用现有机场订阅连接静态住宅代理；内置五项纯净度体检、Claude Code 防封终端、小火箭扫码与多端口指纹浏览器矩阵。
+              无需购买跳板 VPS，直接用现有机场订阅连接静态住宅代理；内置精确 IP 锁定暂停、五项纯净度体检、规则模拟、7×24 可用率监控、Claude Code 防封套件与多端口指纹浏览器矩阵。
             </Typography>
           </Stack>
           <Stack spacing={1}>
@@ -938,6 +950,7 @@ function FixedRouteHero({
   ruleMode: boolean
 }) {
   const navigate = useNavigate()
+  const { mutate: globalMutate } = useSWRConfig()
   const { masked } = useRoutePrivacy()
   const {
     response: { data },
@@ -956,8 +969,23 @@ function FixedRouteHero({
     'getFixedIpConfig',
     null,
   )
-  const { data: cachedPurity } = useCachedPurity(line.id)
+  const { data: rawCachedPurity } = useCachedPurity(line.id)
   const { data: allPurities } = useAllCachedPurities()
+  const cachedPurity = isPuritySnapshotValidForLine(rawCachedPurity, line, {
+    requireConfirmed: false,
+  })
+    ? rawCachedPurity
+    : null
+  const lockBaselinePurity = isPuritySnapshotValidForLine(
+    rawCachedPurity,
+    line,
+    {
+      requireConfirmed: true,
+      maxAgeMs: PURITY_BASELINE_MAX_AGE_MS,
+    },
+  )
+    ? rawCachedPurity
+    : null
   const fresh = useConnectionFeedFresh()
   const reference = useExitReference(line)
   const count = useMemo(
@@ -965,6 +993,7 @@ function FixedRouteHero({
     [line, catalog, excluded],
   )
   const {
+    sampleKey,
     sample: measured,
     sampledTarget,
     steps,
@@ -1045,25 +1074,38 @@ function FixedRouteHero({
     !!view &&
     (ruleMode || !!line.localPort)
   const sample = usable ? measured : undefined
+  const lastObservedSampleRef = useRef<string>('')
   useEffect(() => {
     if (!sample?.confirmed) return
-    recordExitIpObservation(
-      line.id,
-      sample.exitIp,
-      sample.location ?? undefined,
-    )
+    const sampleStamp = `${line.id}:${sample.checkedAt ?? 0}:${sample.exitIp}`
+    if (lastObservedSampleRef.current !== sampleStamp) {
+      lastObservedSampleRef.current = sampleStamp
+      recordExitIpObservation(
+        line.id,
+        sample.exitIp,
+        sample.location ?? undefined,
+      )
+    }
     const lockEval = evaluateExitLock(line, sample, reference.ip)
-    if (lockEval.violated && lockPause?.observedIp !== lockEval.observedIp) {
-      void updateFixedIpLockPause({
-        profileId: line.id,
-        paused: true,
-        reason: lockEval.reason,
-        expectedIp: lockEval.expectedIp,
-        observedIp: lockEval.observedIp,
-        expectedRegion: lockEval.expectedRegion,
-        observedRegion: lockEval.observedRegion,
-      }).catch(() => {})
-    } else if (!lockEval.violated && lockPause) {
+    if (lockEval.violated) {
+      const samePaused =
+        lockPause?.observedIp === lockEval.observedIp &&
+        (lockPause?.observedRegion ?? undefined) === lockEval.observedRegion
+      if (!samePaused) {
+        void updateFixedIpLockPause({
+          profileId: line.id,
+          paused: true,
+          reason: lockEval.reason,
+          expectedIp: lockEval.expectedIp,
+          observedIp: lockEval.observedIp,
+          expectedRegion: lockEval.expectedRegion,
+          observedRegion: lockEval.observedRegion,
+        }).catch(() => {})
+      }
+    } else if (
+      lockPause &&
+      canAutoResumeLock(lockEval, sample, lockPause)
+    ) {
       void updateFixedIpLockPause({ profileId: line.id, paused: false }).catch(
         () => {},
       )
@@ -1072,7 +1114,11 @@ function FixedRouteHero({
   const expired = useSampleExpired(sample?.checkedAt)
   const verdict = useLineVerdict(line, outbound, view, ruleMode)
   const { policy, evidence } = verdict
-  const location = sample?.location || cachedPurity?.location || ''
+  const effectiveCachedPurity =
+    !sample?.exitIp || cachedPurity?.exitIp === sample.exitIp
+      ? cachedPurity
+      : null
+  const location = sample?.location || effectiveCachedPurity?.location || ''
   const health = protectionStatus({
     enabled: configured,
     blocked: unsafe,
@@ -1113,26 +1159,59 @@ function FixedRouteHero({
     }
     setPurityDialogOpen(true)
     setRunningPurity(true)
+    const startedAt = Date.now()
     try {
       const report = await diagnoseFixedIpChain(line.id, routes?.revision)
+      const stageLatency = report.stages.find(
+        (s) => typeof s.latencyMs === 'number',
+      )?.latencyMs
       setLiveReport(report)
       if (report.exitIntel) {
-        saveCachedPurity(line.id, report.exitIntel)
-        if (report.exitIntel.confirmed) {
-          const loc =
-            [report.exitIntel.country, report.exitIntel.city]
-              .filter(Boolean)
-              .join(' · ') || undefined
-          recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
-          const lockEval = evaluateExitLock(
-            line,
+        const checkedNow = Date.now()
+        const loc =
+          [report.exitIntel.country, report.exitIntel.city]
+            .filter(Boolean)
+            .join(' · ') || undefined
+        saveCachedPurity(
+          line.id,
+          report.exitIntel,
+          lineEndpointFingerprint(line),
+        )
+        if (sampleKey) {
+          await globalMutate(
+            sampleKey,
             {
               exitIp: report.exitIntel.exitIp,
-              confirmed: true,
-              location: loc,
+              expectedIp: report.exitIntel.expectedIp,
+              matched: report.exitIntel.ipMatched,
+              confirmed: report.exitIntel.confirmed,
+              sampledEntry: report.exitIntel.sampledEntry,
+              latencyMs: report.exitIntel.latencyMs,
+              endpoint: report.exitIntel.provider,
+              location: loc ?? '',
+              startedAt,
+              checkedAt: checkedNow,
             },
-            reference.ip,
+            { revalidate: false },
           )
+        }
+        if (report.exitIntel.confirmed) {
+          recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
+          const liveSample = {
+            exitIp: report.exitIntel.exitIp,
+            confirmed: true,
+            location: loc,
+            startedAt,
+            checkedAt: checkedNow,
+          }
+          const lockEval = evaluateExitLock(line, liveSample, reference.ip)
+          recordLineHealthSample(line.id, {
+            ok: !lockEval.violated,
+            kind: lockEval.violated ? 'lock_pause' : 'ok',
+            latencyMs: stageLatency ?? undefined,
+            exitIp: report.exitIntel.exitIp,
+            note: lockEval.violated ? lockEval.reason : undefined,
+          })
           if (lockEval.violated) {
             await updateFixedIpLockPause({
               profileId: line.id,
@@ -1143,13 +1222,35 @@ function FixedRouteHero({
               expectedRegion: lockEval.expectedRegion,
               observedRegion: lockEval.observedRegion,
             })
-          } else if (lockPause) {
+          } else if (
+            lockPause &&
+            canAutoResumeLock(lockEval, liveSample, lockPause)
+          ) {
             await updateFixedIpLockPause({ profileId: line.id, paused: false })
           }
+        } else {
+          recordLineHealthSample(line.id, {
+            ok: report.overallOk,
+            kind: report.overallOk ? 'ok' : 'fail',
+            latencyMs: stageLatency ?? undefined,
+            note: report.overallOk ? undefined : report.summary,
+          })
         }
+      } else {
+        recordLineHealthSample(line.id, {
+          ok: report.overallOk,
+          kind: report.overallOk ? 'ok' : 'fail',
+          latencyMs: stageLatency ?? undefined,
+          note: report.overallOk ? undefined : report.summary,
+        })
       }
       showNotice.info(`${line.name} · ${report.summary}`)
     } catch (err) {
+      recordLineHealthSample(line.id, {
+        ok: false,
+        kind: 'fail',
+        note: errorDetail(err),
+      })
       showNotice.error(`五项纯净度体检失败：${errorDetail(err)}`)
     } finally {
       setRunningPurity(false)
@@ -1197,22 +1298,29 @@ function FixedRouteHero({
       const isSelected = item.id === line.id
       const itemNode = isSelected ? (node ?? '') : ''
       const { from, to } = routePlaces(item, savedLabels, itemNode)
-      const cached = allPurities?.[item.id]
+      const rawCached = allPurities?.[item.id]
+      const cached = isPuritySnapshotValidForLine(rawCached, item, {
+        requireConfirmed: false,
+      })
+        ? rawCached
+        : undefined
       const locStr = isSelected ? location : (cached?.location ?? '')
       const resolvedTo = savedLabels.to
         ? to
         : ((locStr ? inferPlace(locStr) : undefined) ?? to)
       const itemStatus: MapArcItem['status'] = !enabled || !item.enabled
         ? 'idle'
-        : isSelected
-          ? health.tone === 'ok'
-            ? 'ok'
-            : health.tone === 'bad'
-              ? 'bad'
-              : 'warn'
-          : cached?.confirmed
-            ? 'ok'
-            : 'idle'
+        : lockPauses.has(item.id)
+          ? 'bad'
+          : isSelected
+            ? health.tone === 'ok'
+              ? 'ok'
+              : health.tone === 'bad'
+                ? 'bad'
+                : 'warn'
+            : cached?.confirmed
+              ? 'ok'
+              : 'idle'
       return {
         id: item.id,
         label: item.name,
@@ -1231,6 +1339,7 @@ function FixedRouteHero({
     health.tone,
     line.id,
     location,
+    lockPauses,
     node,
     placeRev,
   ])
@@ -1245,18 +1354,33 @@ function FixedRouteHero({
 
   const displayIp = isValidating
     ? '检测中…'
-    : masked && (sample?.exitIp || cachedPurity?.exitIp)
-      ? '•••.•••.•••.•••'
-      : (sample?.exitIp ??
-        cachedPurity?.exitIp ??
-        (unsafe
-          ? '入口不可用'
+    : !configured
+      ? '已暂停'
+      : unsafe
+        ? '入口不可用'
+        : sample?.exitIp
+          ? masked
+            ? '•••.•••.•••.•••'
+            : sample.exitIp
           : error
             ? '未取得地址'
-            : !configured
-              ? '已暂停'
-              : '尚未检测'))
+            : effectiveCachedPurity?.exitIp
+              ? masked
+                ? '•••.•••.•••.•••'
+                : effectiveCachedPurity.exitIp
+              : '尚未检测'
 
+  const manualAssets = useResourceAssets()
+  const { profiles: allProfiles } = useProfiles()
+  const assetExpirySummary = useMemo(
+    () =>
+      evaluateResourceAssets(
+        manualAssets,
+        allProfiles?.items ?? undefined,
+        configForExport,
+      ),
+    [manualAssets, allProfiles?.items, configForExport],
+  )
   const shieldStrict = line.failClosed && !line.backupProfileId
   const shieldQuic = configForExport?.blockQuic ?? true
   const shieldAnthropicV6 = configForExport?.blockAnthropicIpv6 ?? true
@@ -1291,7 +1415,12 @@ function FixedRouteHero({
               ),
             }
       const saved = await saveFixedIpConfig(next)
-      if (nextIp) reference.save(nextIp)
+      if (nextIp) {
+        reference.save(nextIp)
+        if (cachedPurity?.exitIp && cachedPurity.exitIp !== nextIp) {
+          invalidateCachedPurity(line.id)
+        }
+      }
       await Promise.all([
         mutateConfig(saved, false),
         mutateLockPauses(),
@@ -1382,6 +1511,59 @@ function FixedRouteHero({
           )}
         </div>
       )}
+
+      {/* Compact Fixed Summary Bar — always visible above the fold even at 940×700 */}
+      <div
+        className="v2-hero-summary-strip"
+        data-paused={lockPause ? 'true' : undefined}
+      >
+        <Stack
+          direction="row"
+          spacing={1}
+          useFlexGap
+          sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
+        >
+          <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
+            {line.name}
+          </Typography>
+          <span className="v2-hero-summary-ip">{displayIp}</span>
+          <span
+            className={
+              lockPause
+                ? 'v2-badge v2-badge-rose'
+                : line.exitLockMode !== 'alertOnly'
+                  ? 'v2-badge v2-badge-emerald'
+                  : 'v2-badge v2-badge-cobalt'
+            }
+          >
+            {lockPause
+              ? '已锁定暂停'
+              : lockModeShortLabel(line.exitLockMode)}
+          </span>
+          <Typography variant="caption" color="text.secondary">
+            {sample?.checkedAt
+              ? `实测于 ${new Date(sample.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+              : cachedPurity?.checkedAt
+                ? `体检于 ${new Date(cachedPurity.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                : '尚未实测'}
+          </Typography>
+        </Stack>
+        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+          <span className="line-health" data-tone={health.tone}>
+            {health.label}
+          </span>
+          <Button
+            size="small"
+            variant="outlined"
+            loading={isValidating}
+            disabled={!configured || !usable || !available}
+            onClick={() => void check().catch(() => {})}
+            sx={{ py: 0.25, minHeight: 26, fontSize: 12 }}
+          >
+            {sample ? '复测出口' : '实测出口'}
+          </Button>
+        </Stack>
+      </div>
 
       {/* HERO SECTION: Full-Width Live Global IP Route Map + Floating Telemetry Card */}
       <div className="v2-hero-radar">
@@ -1495,15 +1677,17 @@ function FixedRouteHero({
                 {sample
                   ? [
                       masked ? '' : location,
-                      cachedPurity?.isp && !masked ? cachedPurity.isp : '',
+                      effectiveCachedPurity?.isp && !masked
+                        ? effectiveCachedPurity.isp
+                        : '',
                       `${sample.latencyMs} ms`,
                     ]
                       .filter(Boolean)
                       .join(' · ')
-                  : cachedPurity
+                  : effectiveCachedPurity
                     ? [
-                        masked ? '' : cachedPurity.location,
-                        masked ? '' : cachedPurity.isp,
+                        masked ? '' : effectiveCachedPurity.location,
+                        masked ? '' : effectiveCachedPurity.isp,
                         '上次体检',
                       ]
                         .filter(Boolean)
@@ -1516,17 +1700,17 @@ function FixedRouteHero({
 
             <div className="v2-purity-row">
               <PurityScoreRing
-                score={cachedPurity?.purityScore}
-                letter={cachedPurity?.purityLetter}
+                score={effectiveCachedPurity?.purityScore}
+                letter={effectiveCachedPurity?.purityLetter}
               />
               <Stack spacing={0.5} sx={{ minWidth: 0, flex: 1 }}>
                 <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                  {cachedPurity
+                  {effectiveCachedPurity
                     ? 'IP 纯净度评分'
                     : '尚未做五项纯净度体检'}
                 </Typography>
                 <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                  {cachedPurity?.isDualIsp && (
+                  {effectiveCachedPurity?.isDualIsp && (
                     <Chip
                       size="small"
                       color="success"
@@ -1588,19 +1772,30 @@ function FixedRouteHero({
                     profileId={primary ? undefined : line.id}
                     compact
                   />
-                  <ReferenceControl
-                    line={line}
-                    reference={reference}
-                    sampleIp={
+                  {(() => {
+                    const useFreshSampleForRef = Boolean(
                       sample?.confirmed &&
-                      !expired &&
-                      (policy.state === 'primary' || !!lockPause) &&
-                      !isValidating
-                        ? sample.exitIp
-                        : undefined
-                    }
-                    sampleLocation={location}
-                  />
+                        !expired &&
+                        (policy.state === 'primary' || !!lockPause) &&
+                        !isValidating,
+                    )
+                    return (
+                      <ReferenceControl
+                        line={line}
+                        reference={reference}
+                        sampleIp={
+                          useFreshSampleForRef
+                            ? sample!.exitIp
+                            : lockBaselinePurity?.exitIp
+                        }
+                        sampleLocation={
+                          useFreshSampleForRef
+                            ? sample!.location || undefined
+                            : lockBaselinePurity?.location
+                        }
+                      />
+                    )
+                  })()}
                 </Stack>
                 <Button
                   size="small"
@@ -1620,15 +1815,16 @@ function FixedRouteHero({
                   }
                   sx={{
                     justifyContent: 'space-between',
-                    px: 1,
-                    py: 0.35,
+                    px: 1.15,
+                    py: 0.4,
                     fontSize: 12,
+                    whiteSpace: 'nowrap',
                     borderRadius: 1.5,
                     border: '1px dashed',
                     borderColor: 'divider',
                   }}
                 >
-                  在浏览器打开 anchor-ip.cc/check 验证真实出口
+                  浏览器验证出口（IP / WebRTC）
                 </Button>
               </Stack>
             )}
@@ -1636,8 +1832,8 @@ function FixedRouteHero({
         </div>
       </div>
 
-      {/* V2.0 FOUR QUICK-ACTION CARDS (Zero hidden menus!) */}
-      <div className="v2-quick-grid" aria-label="V2.0 快捷工具">
+      {/* V2.3 FOUR QUICK-ACTION CARDS */}
+      <div className="v2-quick-grid" aria-label="AnchorIP 快捷工具">
         <button
           type="button"
           className="v2-quick-card"
@@ -1741,9 +1937,41 @@ function FixedRouteHero({
             icon={shieldIpv6Off ? <CheckCircleOutlineRounded /> : <WarningAmberRounded />}
             label={shieldIpv6Off ? '内核 IPv6 已关' : 'IPv6 已开启'}
           />
+          <Chip
+            size="small"
+            variant={lockPause ? 'filled' : 'outlined'}
+            color={
+              lockPause
+                ? 'error'
+                : line.exitLockMode !== 'alertOnly'
+                  ? 'success'
+                  : 'default'
+            }
+            icon={<LockOutlined sx={{ fontSize: 13 }} />}
+            label={
+              lockPause
+                ? '锁定已触发暂停'
+                : lockModeShortLabel(line.exitLockMode)
+            }
+          />
+          {(assetExpirySummary.expiredCount > 0 ||
+            assetExpirySummary.expiringCount > 0) && (
+            <Chip
+              size="small"
+              color={assetExpirySummary.expiredCount > 0 ? 'error' : 'warning'}
+              icon={<WarningAmberRounded />}
+              label={
+                assetExpirySummary.expiredCount > 0
+                  ? `${assetExpirySummary.expiredCount} 项资源已过期`
+                  : `${assetExpirySummary.expiringCount} 项资源 7 天内到期`
+              }
+              onClick={() => void navigate('/resources?cat=assets')}
+              sx={{ cursor: 'pointer', fontWeight: 700 }}
+            />
+          )}
         </Stack>
 
-        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           {anyShieldWeak && (
             <Button
               size="small"
@@ -1756,6 +1984,13 @@ function FixedRouteHero({
               一键全开加固
             </Button>
           )}
+          <Button
+            size="small"
+            startIcon={<AltRouteRounded fontSize="small" />}
+            onClick={() => void navigate('/rules')}
+          >
+            查询怎么走
+          </Button>
           {configured && (
             <ProtectionCheck
               line={line}
@@ -1865,7 +2100,12 @@ function FixedRouteHero({
               </Typography>
             </Stack>
           ) : liveReport ? (
-            <ChainDiagnosticPanel report={liveReport} lineName={line.name} />
+            <ChainDiagnosticPanel
+              report={liveReport}
+              lineName={line.name}
+              diagnostics={diagnostics}
+              lockPause={lockPause ?? undefined}
+            />
           ) : cachedPurity?.intel ? (
             <ChainDiagnosticPanel
               report={{
@@ -1875,6 +2115,8 @@ function FixedRouteHero({
                 summary: '上次体检缓存结果',
               }}
               lineName={line.name}
+              diagnostics={diagnostics}
+              lockPause={lockPause ?? undefined}
             />
           ) : (
             <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
@@ -1943,7 +2185,7 @@ export function NetworkOverview({
   const { verge } = useVerge()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const { masked } = useRoutePrivacy()
-  const lines = configuredLines(config)
+  const lines = useMemo(() => configuredLines(config), [config])
   const configured = lines.filter(
     (l) =>
       l.vps.server ||
@@ -2042,19 +2284,33 @@ export function NetworkOverview({
                   {configured.length > 0 && choose}
                 </Box>
               </div>
-              <GlobalRouteMap
-                masked={masked}
-                routes={[
-                  {
-                    id: 'sub-current',
-                    label: title,
-                    from: inferPlace('香港'),
-                    to: inferPlace(chosen) ?? inferPlace('洛杉矶'),
-                    status: activeMode ? 'ok' : 'idle',
-                    selected: true,
-                  },
-                ]}
-              />
+              {(() => {
+                const subPlace = inferPlace(chosen)
+                return (
+                  <GlobalRouteMap
+                    masked={masked}
+                    routes={
+                      subPlace
+                        ? [
+                            {
+                              id: 'sub-current',
+                              label: title,
+                              to: subPlace,
+                              status: activeMode ? 'ok' : 'idle',
+                              selected: true,
+                              kind: 'subscription',
+                            },
+                          ]
+                        : []
+                    }
+                    emptyHint={
+                      !subPlace
+                        ? '当前订阅节点地区待检测 · 未配置固定专线'
+                        : undefined
+                    }
+                  />
+                )
+              })()}
               <div className="v2-map-footer-bar">
                 <span>
                   {currentMode === 'global'

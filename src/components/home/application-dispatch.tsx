@@ -2,6 +2,7 @@ import {
   AltRouteRounded,
   AutoAwesomeRounded,
   CodeRounded,
+  ContentCopyRounded,
   FiberManualRecordRounded,
   FlareRounded,
   GitHub,
@@ -13,7 +14,8 @@ import {
   TerminalRounded,
   YouTube,
 } from '@mui/icons-material'
-import { Button, Chip, InputAdornment, TextField } from '@mui/material'
+import { Button, InputAdornment, TextField } from '@mui/material'
+import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
@@ -34,6 +36,10 @@ import {
   businessLabel,
   businessMatcher,
 } from '@/components/fixed-ip/protection-scope'
+import {
+  isPuritySnapshotValidForLine,
+  useAllCachedPurities,
+} from '@/components/fixed-ip/purity-cache'
 import { RuleRecorderDialog } from '@/components/fixed-ip/rule-recorder-dialog'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import {
@@ -44,6 +50,7 @@ import {
   getFixedIpPresetCatalog,
   getProcessTreeSnapshot,
 } from '@/services/cmds'
+import { showNotice } from '@/services/notice-service'
 import {
   configuredLines,
   connectionOutbound,
@@ -415,6 +422,15 @@ function DispatchPanel({
         )
       : [],
   )
+  const { data: allPurities } = useAllCachedPurities()
+  const verifiedExitForLine = (line?: FixedIpRouteProfile): string | undefined => {
+    if (!line || masked) return undefined
+    const snap = allPurities?.[line.id]
+    if (!isPuritySnapshotValidForLine(snap, line, { requireConfirmed: false })) {
+      return undefined
+    }
+    return snap?.exitIp
+  }
   const lineOf = (r: IConnectionsItem) => residentialLine(r, byLeaf)
   const exitLabel = (r: IConnectionsItem) => {
     const outbound = connectionOutbound(r.chains) || '未知出站'
@@ -426,9 +442,9 @@ function DispatchPanel({
     }
     if (r.metadata.type === 'Inner') return '内部中转 · ' + outbound
     const line = lineOf(r)
-    return line
-      ? line.name + ' · 当前配置 ' + endpointAddress(line.residential)
-      : outbound
+    if (!line) return outbound
+    const measuredIp = verifiedExitForLine(line)
+    return measuredIp ? `${line.name} · 出口 ${measuredIp}` : `${line.name} · 公网待实测`
   }
   const matches = (row: IConnectionsItem) => {
     const line = lineOf(row)
@@ -486,6 +502,8 @@ function DispatchPanel({
     )
   }, [demo, app?.name, bound, processTree, data.activeConnections, byLeaf])
   const driftedChildren = childRoutes.filter((c) => c.status === 'drifted')
+  const ambiguousChildren = childRoutes.filter((c) => c.status === 'ambiguous')
+  const activeChildren = childRoutes.filter((c) => c.status === 'active')
   const {
     mixed,
     activeCount,
@@ -701,90 +719,162 @@ function DispatchPanel({
           {app ? (
             <>
               <div className="dispatch-row">
-                <h2 title={app.name}>{appLabel(app, key)}</h2>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
+                  <h2 title={app.name}>{appLabel(app, key)}</h2>
+                  {!demo && (() => {
+                    const activeLine = bound
+                      ? bound
+                      : !mixed && row
+                        ? lineOf(row)
+                        : undefined
+                    if (!activeLine) return null
+                    if (bound && blockedLines?.has(bound.id)) {
+                      return (
+                        <span className="v2-badge v2-badge-amber">
+                          {bound.name} · 中转已阻断
+                        </span>
+                      )
+                    }
+                    if (bound && mixed) {
+                      return (
+                        <span className="v2-badge v2-badge-amber">
+                          {bound.name} · 存在多出口
+                        </span>
+                      )
+                    }
+                    const liveIp = verifiedExitForLine(activeLine)
+                    return (
+                      <span
+                        className={
+                          liveIp
+                            ? 'v2-badge v2-badge-emerald'
+                            : 'v2-badge v2-badge-cobalt'
+                        }
+                        title={
+                          masked
+                            ? activeLine.name
+                            : `代理端点 ${endpointAddress(activeLine.residential)}（实际出口以实测为准）`
+                        }
+                      >
+                        {masked
+                          ? activeLine.name
+                          : liveIp
+                            ? `实测出口 ${liveIp}`
+                            : `${activeLine.name} · 公网待实测`}
+                      </span>
+                    )
+                  })()}
+                </div>
 
-                {app.name &&
-                  (!demo && needsEntry ? (
-                    <Button
-                      size="small"
-                      color="warning"
-                      variant="outlined"
-                      onClick={() =>
-                        void navigate?.(
-                          needsEntry.id === 'main'
-                            ? '/fixed-ip?step=airport'
-                            : '/fixed-ip?tab=multi',
-                        )
-                      }
-                    >
-                      重选中转入口
-                    </Button>
-                  ) : !demo && availableLines.length === 0 ? (
-                    <Button
-                      size="small"
-                      onClick={() => void navigate?.('/fixed-ip?step=airport')}
-                    >
-                      设置专线
-                    </Button>
-                  ) : !demo && availableLines.length === 1 ? (
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      onClick={() =>
-                        edit(bound ? undefined : availableLines[0].id)
-                      }
-                    >
-                      {bound ? '管理应用绑定' : '绑定整个应用'}
-                    </Button>
-                  ) : (
-                    <select
-                      aria-label={
-                        demo ? '切换演示线路' : '选择专线并确认绑定整个应用'
-                      }
-                      value={
-                        demo
-                          ? lines.findIndex(
-                              (line) =>
-                                line.id === (assigned?.id ?? simulated?.id),
-                            )
-                          : ''
-                      }
-                      onChange={(e) => edit(lines[Number(e.target.value)]?.id)}
-                    >
-                      <option value="" disabled>
-                        {demo
-                          ? '切换演示线路'
-                          : bound
-                            ? '更改应用绑定'
-                            : '绑定整个应用'}
-                      </option>
-                      {lines.map((line, index) => (
-                        <option
-                          key={line.id}
-                          value={index}
-                          disabled={
-                            (!demo &&
-                              (!availableLines.includes(line) ||
-                                line.id === bound?.id)) ||
-                            !line.enabled
-                          }
-                        >
-                          {line.name}
-                          {!demo && !masked && line.residential.server
-                            ? ' · ' + endpointAddress(line.residential)
-                            : ''}
-                          {!line.enabled
-                            ? '（已暂停）'
-                            : blockedLines?.has(line.id)
-                              ? '（中转已阻断）'
-                              : line.id === bound?.id
-                                ? '（已绑定）'
-                                : ''}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {app.name &&
+                    (!demo && needsEntry ? (
+                      <Button
+                        size="small"
+                        color="warning"
+                        variant="outlined"
+                        onClick={() =>
+                          void navigate?.(
+                            needsEntry.id === 'main'
+                              ? '/fixed-ip?step=airport'
+                              : '/fixed-ip?tab=multi',
+                          )
+                        }
+                      >
+                        重选中转入口
+                      </Button>
+                    ) : !demo && availableLines.length === 0 ? (
+                      <Button
+                        size="small"
+                        onClick={() => void navigate?.('/fixed-ip?step=airport')}
+                      >
+                        设置专线
+                      </Button>
+                    ) : !demo && availableLines.length === 1 ? (
+                      <Button
+                        size="small"
+                        variant="contained"
+                        onClick={() =>
+                          edit(bound ? undefined : availableLines[0].id)
+                        }
+                      >
+                        {bound ? '管理应用绑定' : '绑定整个应用'}
+                      </Button>
+                    ) : (
+                      <select
+                        aria-label={
+                          demo ? '切换演示线路' : '选择专线并确认绑定整个应用'
+                        }
+                        value={
+                          demo
+                            ? lines.findIndex(
+                                (line) =>
+                                  line.id === (assigned?.id ?? simulated?.id),
+                              )
+                            : ''
+                        }
+                        onChange={(e) => edit(lines[Number(e.target.value)]?.id)}
+                      >
+                        <option value="" disabled>
+                          {demo
+                            ? '切换演示线路'
+                            : bound
+                              ? '更改应用绑定'
+                              : '绑定整个应用'}
                         </option>
-                      ))}
-                      {!demo && <option value={-1}>管理应用绑定…</option>}
-                    </select>
-                  ))}
+                        {lines.map((line, index) => (
+                          <option
+                            key={line.id}
+                            value={index}
+                            disabled={
+                              (!demo &&
+                                (!availableLines.includes(line) ||
+                                  line.id === bound?.id)) ||
+                              !line.enabled
+                            }
+                          >
+                            {line.name}
+                            {!demo && !masked && verifiedExitForLine(line)
+                              ? ' · ' + verifiedExitForLine(line)
+                              : ''}
+                            {!line.enabled
+                              ? '（已暂停）'
+                              : blockedLines?.has(line.id)
+                                ? '（中转已阻断）'
+                                : line.id === bound?.id
+                                  ? '（已绑定）'
+                                  : ''}
+                          </option>
+                        ))}
+                        {!demo && <option value={-1}>管理应用绑定…</option>}
+                      </select>
+                    ))}
+                  {!demo && app.name && refreshProcessTree && childRoutes.length === 0 && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      startIcon={<RefreshRounded sx={{ fontSize: 14 }} />}
+                      onClick={refreshProcessTree}
+                      sx={{ whiteSpace: 'nowrap', px: 0.75 }}
+                    >
+                      刷新进程树
+                    </Button>
+                  )}
+                  {!demo && app.name && enabled && lines.length > 0 && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      startIcon={<FiberManualRecordRounded sx={{ fontSize: 13 }} />}
+                      onClick={() => {
+                        setSelected(key)
+                        setRecorderOpen(true)
+                      }}
+                      sx={{ whiteSpace: 'nowrap', px: 1 }}
+                    >
+                      学习域名
+                    </Button>
+                  )}
+                </div>
               </div>
               {demo ? (
                 <small>
@@ -797,17 +887,6 @@ function DispatchPanel({
                       ? '已绑定 ' + app.bindings.map(bindingName).join('、')
                       : '按规则分流，未绑定整个应用'}
                   </small>
-                  {!demo && app.name && enabled && lines.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="outlined"
-                      startIcon={<FiberManualRecordRounded fontSize="small" />}
-                      onClick={() => setRecorderOpen(true)}
-                      sx={{ whiteSpace: 'nowrap' }}
-                    >
-                      学习域名
-                    </Button>
-                  )}
                   {needsEntry && (
                     <Button
                       size="small"
@@ -851,27 +930,21 @@ function DispatchPanel({
               )}
               {!demo && childRoutes.length > 0 && (
                 <div
-                  className="dispatch-routing"
-                  data-mixed={driftedChildren.length > 0}
-                  style={{
-                    flexDirection: 'column',
-                    alignItems: 'stretch',
-                    gap: 6,
-                  }}
+                  className="dispatch-children"
+                  data-drifted={driftedChildren.length > 0}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
-                  >
+                  <div className="dispatch-children-head">
                     <strong>
-                      子进程分流巡检（发现 {childRoutes.length} 类子进程
+                      子进程树巡检（{childRoutes.length} 类派生进程
                       {driftedChildren.length > 0
-                        ? `，${driftedChildren.length} 类未命中父应用专线`
-                        : '，未见偏离'}
+                        ? ` · ${driftedChildren.length} 类走偏`
+                        : ambiguousChildren.length > 0
+                          ? ` · ${ambiguousChildren.length} 类同名待确认`
+                          : bound
+                            ? ' · 与父应用一致'
+                            : activeChildren.length > 0
+                              ? ` · ${activeChildren.length} 类活动连接`
+                              : ' · 当前无活动子连接'}
                       ）
                     </strong>
                     {refreshProcessTree && (
@@ -884,55 +957,65 @@ function DispatchPanel({
                       </Button>
                     )}
                   </div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                    }}
-                  >
+                  <div className="dispatch-children-tree">
                     {childRoutes.slice(0, 6).map((child) => (
-                      <div
-                        key={child.name}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          fontSize: 12,
-                          gap: 8,
-                        }}
-                      >
-                        <span>
-                          ↳ <strong>{child.name}</strong>（父级{' '}
-                          {child.parentName} · {child.pids.length} 实例）
+                      <div key={child.name} className="dispatch-child-row">
+                        <span className="dispatch-child-name">
+                          <span
+                            className="dispatch-child-dot"
+                            data-status={child.status}
+                          />
+                          <strong>{child.name}</strong>
+                          <small style={{ opacity: 0.72 }}>
+                            ← {child.parentName} ×{child.pids.length}
+                          </small>
                         </span>
-                        <Chip
-                          size="small"
-                          color={
+                        <span
+                          className={
                             child.status === 'drifted'
-                              ? 'warning'
-                              : child.status === 'matched'
-                                ? 'success'
-                                : 'default'
+                              ? 'v2-badge v2-badge-amber'
+                              : child.status === 'ambiguous'
+                                ? 'v2-badge v2-badge-cyan'
+                                : child.status === 'matched'
+                                  ? 'v2-badge v2-badge-emerald'
+                                  : 'v2-badge v2-badge-cobalt'
                           }
-                          label={
-                            child.status === 'drifted'
-                              ? `走偏：${child.actualOutbound}`
+                        >
+                          {child.status === 'drifted'
+                            ? `走偏：${child.actualOutbound}`
+                            : child.status === 'ambiguous'
+                              ? '同名进程，待确认'
                               : child.status === 'matched'
                                 ? `一致：${child.actualOutbound}`
-                                : '无活动连接'
-                          }
-                        />
+                                : child.status === 'active'
+                                  ? `活动：${child.actualOutbound}`
+                                  : '暂无活动连接'}
+                        </span>
                       </div>
                     ))}
                   </div>
                   {driftedChildren.length > 0 && (
-                    <small>
-                      提示：不建议全局绑定通用解释器（如 node /
-                      python），以免误伤其他软件。建议使用端口池的「独立代理终端」或{' '}
-                      <code>anchor run --line {bound?.id ?? 'main'}</code>{' '}
-                      启动该工作区。
-                    </small>
+                    <div className="dispatch-child-hint">
+                      <span>
+                        通用解释器（如 node / python）不建议全局绑定；推荐用独立端口终端或{' '}
+                        <code>anchor run --line {bound?.id ?? 'main'}</code> 启动。
+                      </span>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<ContentCopyRounded sx={{ fontSize: 13 }} />}
+                        onClick={() => {
+                          const cmd = `anchor run --line ${bound?.id ?? 'main'} --verify -- `
+                          void writeText(cmd)
+                            .catch(() => navigator.clipboard.writeText(cmd))
+                            .then(() =>
+                              showNotice.success('已复制隔离启动命令前缀'),
+                            )
+                        }}
+                      >
+                        复制启动命令
+                      </Button>
+                    </div>
                   )}
                 </div>
               )}
@@ -1179,6 +1262,7 @@ function DispatchPanel({
       )}
       {!demo && app?.name && recorderOpen && (
         <RuleRecorderDialog
+          key={app.name}
           open={recorderOpen}
           appName={app.name}
           activeConnections={data.activeConnections}

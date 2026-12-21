@@ -249,15 +249,18 @@ export const sampleExit = async (
   family?: 4 | 6,
   entry?: string,
 ) => {
+  const startedAt = Date.now()
   try {
     const result = await verifyFixedIpExit(port, outbound, runtime, family)
     if ((result.sampledEntry ?? undefined) !== entry)
       return {
         error: '当前入口与检测路径不同，请刷新后重新实测',
+        startedAt,
         checkedAt: Date.now(),
       }
     return {
       ...result,
+      startedAt,
       checkedAt: Date.now(),
     }
   } catch (error) {
@@ -271,6 +274,7 @@ export const sampleExit = async (
         : reason.includes('变更')
           ? '检测期间线路已变更，请重新实测'
           : '未取得有效公网 IP，请检查线路后重试',
+      startedAt,
       checkedAt: Date.now(),
     }
   }
@@ -416,6 +420,7 @@ export function useExitSample(line: Line) {
   )
   const failed = data && 'error' in data
   return {
+    sampleKey: key,
     outbound,
     routes,
     blocked,

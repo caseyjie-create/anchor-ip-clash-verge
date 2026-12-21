@@ -208,7 +208,14 @@ pub fn on_web_content_process_terminated(webview: &tauri::Webview) {
         } else {
             logging!(info, Type::Window, "已清理全部 Mihomo WebSocket 连接");
         }
-        if reload_now {
+        let force_reload_for_lock = is_main_window
+            && !reload_now
+            && crate::config::Config::fixed_ip().await.latest_arc().has_active_exit_lock();
+        if force_reload_for_lock {
+            WEBVIEW_NEEDS_RELOAD.store(false, std::sync::atomic::Ordering::SeqCst);
+            logging!(info, Type::Window, "固定 IP 锁定监控运行中，立即重载后台 WebView 以恢复巡检");
+        }
+        if reload_now || force_reload_for_lock {
             logging_error!(Type::Window, webview.reload());
         }
     });

@@ -34,6 +34,7 @@ import {
   type PresetCategory,
 } from '@/services/cmds'
 import { errorDetail, showNotice } from '@/services/notice-service'
+import { version as appVersion } from '@root/package.json'
 
 interface MultiDeviceExportModalProps {
   open: boolean
@@ -165,7 +166,7 @@ export const MultiDeviceExportModal = ({
   const shadowrocketModule = useMemo(() => {
     const lines = [
       `#!name=AnchorIP · ${line.name}`,
-      `#!desc=多设备同出口分流规则（由 AnchorIP V2.0 本地生成，无云端上传）`,
+      `#!desc=多设备同出口分流规则（由 AnchorIP V${appVersion} 本地生成，无云端上传）`,
       '',
       '[Rule]',
     ]
@@ -246,7 +247,7 @@ export const MultiDeviceExportModal = ({
     }
 
     return [
-      `# AnchorIP V2.0 -> Clash Party / Mihomo Party 覆写片段（${line.name}）`,
+      `# AnchorIP V${appVersion} -> Clash Party / Mihomo Party 覆写片段（${line.name}）`,
       '# 如首跳策略组名称不同，请将 dialer-proxy 改为你订阅中的节点或组名。',
       ...proxyLines,
       ...groupLines,
@@ -303,7 +304,7 @@ export const MultiDeviceExportModal = ({
       topRules.push(`DOMAIN-SUFFIX,${domain},${groupName}`)
     }
 
-    return `// AnchorIP V2.0 -> FlClash 覆写脚本（${line.name}）
+    return `// AnchorIP V${appVersion} -> FlClash 覆写脚本（${line.name}）
 function main(config) {
   const injectedProxies = ${JSON.stringify(proxies, null, 2)};
   const injectedGroup = {

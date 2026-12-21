@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest">📥 下载 Windows V2.3.0 安装包</a></strong>
+  <strong><a href="https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest">📥 下载 Windows V2.3.1 安装包</a></strong>
   &nbsp;·&nbsp;
   <a href="https://anchor-ip.cc/download/">官网直连（含 macOS V2.1.0）</a>
   &nbsp;·&nbsp;
@@ -38,7 +38,7 @@
   <a href="https://github.com/caseyjie-create/social-fixed-ip-guide">配套原理与手写教程</a>
 </p>
 
-> **English Summary**: Open-source desktop client built on [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) and [Mihomo](https://github.com/MetaCubeX/mihomo) for **verifiable fixed residential IP (static ISP) proxy chaining**, **fingerprint browser port pooling**, and **Claude Code / ChatGPT anti-ban protection**. **V2.3.0 (Windows x64)** builds on V2.2's **Exact IP Lock & Port-Pool Batch Audit** with a **Rule Simulator & Pre-Apply Protection Guard**, **cross-platform Child-Process Tree Drift Inspection**, **Smart Local Rule Recorder**, **7×24 Line Uptime & Fault Timeline**, **Fixed IP / VPS / Subscription Expiry & Monthly Cost Tracker**, **Plain-Language Diagnosis & Sanitized GitHub Issue Export**, plus a loopback-authenticated local bridge powering three zero-dependency companions: [`packages/anchor-ip-cli`](./packages/anchor-ip-cli) (`.anchor-ip.yaml` + `anchor run`), [`packages/anchor-ip-mcp`](./packages/anchor-ip-mcp) (read-only MCP server for Claude Code / Cursor / Codex), and [`packages/browser-extension`](./packages/browser-extension) (Chrome / Edge / Firefox MV3 assistant). macOS Apple Silicon & Intel builds remain available at [V2.1.0](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0).
+> **English Summary**: Open-source desktop client built on [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) and [Mihomo](https://github.com/MetaCubeX/mihomo) for **verifiable fixed residential IP (static ISP) proxy chaining**, **fingerprint browser port pooling**, and **Claude Code / ChatGPT anti-ban protection**. **V2.3.1 (Windows x64)** builds on V2.2's **Exact IP Lock & Port-Pool Batch Audit** with a **Rule Simulator & Pre-Apply Protection Guard**, **cross-platform Child-Process Tree Drift Inspection**, **Smart Local Rule Recorder**, **7×24 Line Uptime & Fault Timeline**, **Fixed IP / VPS / Subscription Expiry & Monthly Cost Tracker**, **Plain-Language Diagnosis & Sanitized GitHub Issue Export**, plus a loopback-authenticated local bridge powering three zero-dependency companions: [`packages/anchor-ip-cli`](./packages/anchor-ip-cli) (`.anchor-ip.yaml` + `anchor run`), [`packages/anchor-ip-mcp`](./packages/anchor-ip-mcp) (read-only MCP server for Claude Code / Cursor / Codex), and [`packages/browser-extension`](./packages/browser-extension) (Chrome / Edge / Firefox MV3 assistant). macOS Apple Silicon & Intel builds remain available at [V2.1.0](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0).
 
 > [!NOTE]
 > **Windows / macOS 已装原版 Clash Verge Rev？** AnchorIP 在 Windows 与 macOS 上均使用独立侧车内核、独立数据目录和默认端口 `17897`，安装与运行**不会覆盖原版配置，也不会导致原版 Clash 停摆**。

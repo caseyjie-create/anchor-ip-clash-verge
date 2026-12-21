@@ -1,8 +1,15 @@
 import useSWR, { mutate as swrMutate } from 'swr'
 
-import type { ExitIpIntelligence } from '@/services/cmds'
+import type {
+  ExitIpIntelligence,
+  FixedIpConfig,
+  FixedIpRouteProfile,
+  HopEndpoint,
+} from '@/services/cmds'
 
 const STORAGE_KEY = 'anchor_ip_purity_cache_v1'
+export const PURITY_POOL_MAX_AGE_MS = 24 * 60 * 60 * 1000
+export const PURITY_BASELINE_MAX_AGE_MS = 6 * 60 * 1000
 
 export interface CachedPuritySnapshot {
   exitIp: string
@@ -14,7 +21,85 @@ export interface CachedPuritySnapshot {
   latencyMs: number
   confirmed: boolean
   checkedAt: number
+  endpointKey?: string
   intel?: ExitIpIntelligence
+}
+
+export type EndpointLike = {
+  useThreeHop: boolean
+  skipVpsHop: boolean
+  vps: Pick<HopEndpoint, 'server' | 'port'> & { password?: string }
+  residential: Pick<HopEndpoint, 'proxyType' | 'server' | 'port' | 'username'> & {
+    password?: string
+  }
+}
+
+const hashSecret = (raw?: string): string => {
+  const s = (raw ?? '').trim()
+  if (!s) return ''
+  let h = 0x811c9dc5
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(16).padStart(8, '0')
+}
+
+export const lineEndpointFingerprint = (
+  line: EndpointLike | FixedIpConfig | FixedIpRouteProfile,
+): string =>
+  [
+    line.useThreeHop ? '3h' : '2h',
+    line.skipVpsHop
+      ? 'novps'
+      : `${line.vps.server.trim().toLowerCase()}:${line.vps.port}:${hashSecret(line.vps.password)}`,
+    line.residential.proxyType,
+    line.residential.server.trim().toLowerCase(),
+    line.residential.port,
+    (line.residential.username ?? '').trim(),
+    hashSecret(line.residential.password),
+  ].join('|')
+
+export const isPuritySnapshotValidForLine = (
+  snap: CachedPuritySnapshot | null | undefined,
+  line: EndpointLike | FixedIpConfig | FixedIpRouteProfile | undefined,
+  opts?: {
+    requireConfirmed?: boolean
+    maxAgeMs?: number
+    nowMs?: number
+  },
+): boolean => {
+  if (!snap || !snap.exitIp?.trim()) return false
+  const requireConfirmed = opts?.requireConfirmed ?? true
+  if (requireConfirmed && !snap.confirmed) return false
+  const nowMs = opts?.nowMs ?? Date.now()
+  if (
+    typeof opts?.maxAgeMs === 'number' &&
+    (!Number.isFinite(snap.checkedAt) || nowMs - snap.checkedAt > opts.maxAgeMs)
+  ) {
+    return false
+  }
+  if (line) {
+    const currentKey = lineEndpointFingerprint(line)
+    if (snap.endpointKey) {
+      if (snap.endpointKey !== currentKey) return false
+    } else {
+      const configuredServer = line.residential.server.trim().toLowerCase()
+      const intelServer = snap.intel?.expectedIp?.trim().toLowerCase()
+      if (configuredServer && intelServer && configuredServer !== intelServer) {
+        return false
+      }
+      if (
+        configuredServer &&
+        !intelServer &&
+        /^\d{1,3}(?:\.\d{1,3}){3}$/.test(configuredServer) &&
+        configuredServer !== snap.exitIp.trim()
+      ) {
+        return false
+      }
+    }
+  }
+  return true
 }
 
 type PurityStore = Record<string, CachedPuritySnapshot>
@@ -54,6 +139,7 @@ export const getAllCachedPurities = (): PurityStore => readAll()
 export const saveCachedPurity = (
   lineId: string | undefined,
   intel: ExitIpIntelligence,
+  endpointKey?: string,
 ) => {
   const id = lineId || 'main'
   const store = readAll()
@@ -67,11 +153,23 @@ export const saveCachedPurity = (
     latencyMs: intel.latencyMs,
     confirmed: intel.confirmed,
     checkedAt: Date.now(),
+    endpointKey,
     intel,
   }
   store[id] = snapshot
   writeAll(store)
   void swrMutate(purityCacheKey(id), snapshot, { revalidate: false })
+  void swrMutate('anchorPurityCacheAll', { ...store }, { revalidate: false })
+}
+
+export const invalidateCachedPurity = (lineId?: string) => {
+  const id = lineId || 'main'
+  const store = readAll()
+  if (id in store) {
+    delete store[id]
+    writeAll(store)
+  }
+  void swrMutate(purityCacheKey(id), null, { revalidate: false })
   void swrMutate('anchorPurityCacheAll', { ...store }, { revalidate: false })
 }
 

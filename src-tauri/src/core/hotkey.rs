@@ -164,8 +164,9 @@ impl Hotkey {
             }
             HotkeyFunction::EntryLightweightMode => {
                 AsyncHandler::spawn(async move || {
-                    entry_lightweight_mode().await;
-                    notify_event(NotificationEvent::LightweightModeEntered).await;
+                    if entry_lightweight_mode().await {
+                        notify_event(NotificationEvent::LightweightModeEntered).await;
+                    }
                 });
             }
             HotkeyFunction::ReactivateProfiles => {

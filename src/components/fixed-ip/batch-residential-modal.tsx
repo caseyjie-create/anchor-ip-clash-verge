@@ -46,6 +46,8 @@ interface BatchResidentialModalProps {
   initialTab?: 'import' | 'export'
   config: FixedIpConfig
   mixedPort: number
+  verifiedOnly?: boolean
+  allowedLineIds?: string[]
   onClose: () => void
   onAppendProfiles: (created: FixedIpRouteProfile[]) => void
 }
@@ -75,6 +77,8 @@ export const BatchResidentialModal = ({
   initialTab = 'import',
   config,
   mixedPort,
+  verifiedOnly = false,
+  allowedLineIds,
   onClose,
   onAppendProfiles,
 }: BatchResidentialModalProps) => {
@@ -151,13 +155,17 @@ export const BatchResidentialModal = ({
     return { rows, invalid }
   }, [rawText, startPortText, config.localPort, config.extraProfiles, mixedPort])
 
-  const exportLines = useMemo(
-    () =>
-      configuredLines(config).filter(
-        (line) => line.enabled && line.localPort && isLineConfigured(line),
-      ),
-    [config],
-  )
+  const exportLines = useMemo(() => {
+    const allowedSet =
+      verifiedOnly && allowedLineIds ? new Set(allowedLineIds) : null
+    return configuredLines(config).filter((line) => {
+      if (!line.enabled || !line.localPort || !isLineConfigured(line)) {
+        return false
+      }
+      if (allowedSet && !allowedSet.has(line.id)) return false
+      return true
+    })
+  }, [allowedLineIds, config, verifiedOnly])
 
   const exportOutput = useMemo(() => {
     if (!exportLines.length) return ''
@@ -456,9 +464,16 @@ export const BatchResidentialModal = ({
 
           {tab === 'export' && (
             <Stack spacing={1.5}>
+              {verifiedOnly && (
+                <Alert severity="info" sx={{ py: 0.25 }}>
+                  已启用「仅导出独立已验出口」筛选，重复、未检测及锁定暂停的端口已自动排除。
+                </Alert>
+              )}
               {!exportLines.length ? (
                 <Alert severity="warning">
-                  当前没有已启用且配置了「独立端口」的专线。请先为专线分配独立端口（或在左侧批量导入）。
+                  {verifiedOnly
+                    ? '当前没有已实测通过且无重复的独立出口可导出。请先点击「一键体检全部端口」，或关闭「仅独立已验」开关。'
+                    : '当前没有已启用且配置了「独立端口」的专线。请先为专线分配独立端口（或在左侧批量导入）。'}
                 </Alert>
               ) : (
                 <>

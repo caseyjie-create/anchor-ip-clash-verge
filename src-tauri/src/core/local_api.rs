@@ -75,6 +75,8 @@ struct BindDomainBody {
     domain: String,
     #[serde(default)]
     line_id: Option<String>,
+    #[serde(default)]
+    process: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -137,6 +139,21 @@ fn json_response<T: Serialize>(status: StatusCode, payload: &T, origin: Option<&
     builder.body(body).unwrap_or_default()
 }
 
+fn starting_response(origin: Option<&str>) -> warp::http::Response<String> {
+    json_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &ApiErrorBody {
+            error: "AnchorIP is still starting up, please retry shortly".to_owned(),
+            code: Some("STARTING".to_owned()),
+        },
+        origin,
+    )
+}
+
+fn has_port_auth(username: Option<&str>, password: Option<&str>) -> bool {
+    username.is_some_and(|u| !u.trim().is_empty()) && password.is_some_and(|p| !p.is_empty())
+}
+
 fn architecture_label(use_three_hop: bool, skip_vps_hop: bool) -> &'static str {
     if !use_three_hop && skip_vps_hop {
         "direct-residential"
@@ -167,10 +184,7 @@ pub(crate) async fn collect_lines_summary() -> Vec<LocalApiLineSummary> {
         architecture: architecture_label(cfg.use_three_hop, cfg.skip_vps_hop),
         local_port: cfg.local_port,
         allow_lan: cfg.local_port_allow_lan,
-        local_port_has_auth: cfg
-            .local_port_username
-            .as_deref()
-            .is_some_and(|u| !u.trim().is_empty()),
+        local_port_has_auth: has_port_auth(cfg.local_port_username.as_deref(), cfg.local_port_password.as_deref()),
         fail_closed: cfg.fail_closed,
         exit_lock_mode: cfg.exit_lock_mode,
         locked_exit_ip: cfg.locked_exit_ip.clone(),
@@ -196,10 +210,10 @@ pub(crate) async fn collect_lines_summary() -> Vec<LocalApiLineSummary> {
             architecture: architecture_label(extra.use_three_hop, extra.skip_vps_hop),
             local_port: extra.local_port,
             allow_lan: extra.local_port_allow_lan,
-            local_port_has_auth: extra
-                .local_port_username
-                .as_deref()
-                .is_some_and(|u| !u.trim().is_empty()),
+            local_port_has_auth: has_port_auth(
+                extra.local_port_username.as_deref(),
+                extra.local_port_password.as_deref(),
+            ),
             fail_closed: extra.fail_closed,
             exit_lock_mode: extra.exit_lock_mode,
             locked_exit_ip: extra.locked_exit_ip.clone(),
@@ -249,6 +263,9 @@ pub fn routes(
         .then(move |inst: Option<String>, auth: Option<String>, origin: Option<String>| {
             let expected = status_token.clone();
             async move {
+                if !crate::utils::server::commands_ready() {
+                    return starting_response(origin.as_deref());
+                }
                 if !is_authorized(&expected, inst.as_deref(), auth.as_deref()) {
                     return json_response(
                         StatusCode::UNAUTHORIZED,
@@ -289,6 +306,9 @@ pub fn routes(
         .then(move |inst: Option<String>, auth: Option<String>, origin: Option<String>| {
             let expected = lines_token.clone();
             async move {
+                if !crate::utils::server::commands_ready() {
+                    return starting_response(origin.as_deref());
+                }
                 if !is_authorized(&expected, inst.as_deref(), auth.as_deref()) {
                     return json_response(
                         StatusCode::UNAUTHORIZED,
@@ -313,6 +333,9 @@ pub fn routes(
             move |params: ExplainQueryParams, inst: Option<String>, auth: Option<String>, origin: Option<String>| {
                 let expected = explain_token.clone();
                 async move {
+                    if !crate::utils::server::commands_ready() {
+                        return starting_response(origin.as_deref());
+                    }
                     if !is_authorized(&expected, inst.as_deref(), auth.as_deref()) {
                         return json_response(
                             StatusCode::UNAUTHORIZED,
@@ -356,6 +379,9 @@ pub fn routes(
             move |body: CheckExitBody, inst: Option<String>, auth: Option<String>, origin: Option<String>| {
                 let expected = check_token.clone();
                 async move {
+                    if !crate::utils::server::commands_ready() {
+                        return starting_response(origin.as_deref());
+                    }
                     if !is_authorized(&expected, inst.as_deref(), auth.as_deref()) {
                         return json_response(
                             StatusCode::UNAUTHORIZED,
@@ -450,6 +476,9 @@ pub fn routes(
             move |body: BindDomainBody, inst: Option<String>, auth: Option<String>, origin: Option<String>| {
                 let expected = bind_token.clone();
                 async move {
+                    if !crate::utils::server::commands_ready() {
+                        return starting_response(origin.as_deref());
+                    }
                     if !is_authorized(&expected, inst.as_deref(), auth.as_deref()) {
                         return json_response(
                             StatusCode::UNAUTHORIZED,
@@ -466,7 +495,7 @@ pub fn routes(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .unwrap_or("main");
-                    match bind_domain_to_fixed_ip_line(&body.domain, line_id).await {
+                    match bind_domain_to_fixed_ip_line(&body.domain, line_id, body.process).await {
                         Ok(result) => json_response(StatusCode::OK, &result, origin.as_deref()),
                         Err(err) => json_response(
                             StatusCode::BAD_REQUEST,

@@ -39,7 +39,12 @@ export function discoverLocalInstance(options = {}) {
   }
   for (const candidate of defaultInstancePaths(options.platform, env, options.home)) {
     if (!existsSync(candidate)) continue
-    const data = JSON.parse(readFileSync(candidate, 'utf8'))
+    let data
+    try {
+      data = JSON.parse(readFileSync(candidate, 'utf8'))
+    } catch {
+      continue
+    }
     if (Number.isInteger(data?.port) && typeof data?.token === 'string' && data.token.length >= 8) {
       return { port: data.port, token: data.token, source: candidate }
     }
@@ -73,7 +78,19 @@ export class AnchorLocalClient {
       signal: AbortSignal.timeout(init.timeoutMs || 15000),
     })
     const text = await res.text()
-    const payload = text ? JSON.parse(text) : {}
+    let payload = {}
+    if (text) {
+      try {
+        payload = JSON.parse(text)
+      } catch {
+        if (!res.ok) {
+          const err = new Error(text.trim().slice(0, 200) || `HTTP ${res.status}`)
+          err.status = res.status
+          throw err
+        }
+        throw new Error(`Invalid JSON response from AnchorIP local API (HTTP ${res.status})`)
+      }
+    }
     if (!res.ok) {
       const msg = payload?.error || `HTTP ${res.status}`
       const err = new Error(msg)
@@ -111,10 +128,14 @@ export class AnchorLocalClient {
     })
   }
 
-  bindDomain(domain, lineId = 'main') {
+  bindDomain(domain, lineId = 'main', processName) {
     return this.request('/api/v1/bind-domain', {
       method: 'POST',
-      body: JSON.stringify({ domain, lineId }),
+      body: JSON.stringify({
+        domain,
+        lineId,
+        ...(processName ? { process: processName } : {}),
+      }),
       timeoutMs: 20000,
     })
   }

@@ -99,12 +99,15 @@ import { NodeQuality } from '@/components/fixed-ip/node-quality'
 import { PortPoolWorkspace } from '@/components/fixed-ip/port-pool-workspace'
 import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import {
+  isPuritySnapshotValidForLine,
+  lineEndpointFingerprint,
   saveCachedPurity,
   useCachedPurity,
 } from '@/components/fixed-ip/purity-cache'
 import { RouteChangeAuditDialog } from '@/components/fixed-ip/route-change-audit-dialog'
 import { RoutingScenes } from '@/components/fixed-ip/routing-scenes'
 import { RuleCatalog } from '@/components/fixed-ip/rule-catalog'
+import { useFixedIpLockPauses } from '@/components/fixed-ip/use-lock-pauses'
 import { VpsDeployModal } from '@/components/fixed-ip/vps-deploy-modal'
 import { VpsMaintainModal } from '@/components/fixed-ip/vps-maintain-modal'
 import { RouteLocationEditor } from '@/components/home/route-locations'
@@ -309,14 +312,20 @@ const FixedIpPage = () => {
   const [batchInitialTab, setBatchInitialTab] = useState<'import' | 'export'>(
     'import',
   )
+  const [batchExportFilter, setBatchExportFilter] = useState<{
+    verifiedOnly?: boolean
+    allowedLineIds?: string[]
+  }>({})
   const [quickSubUrl, setQuickSubUrl] = useState('')
   const [importingSub, setImportingSub] = useState(false)
   const autoDiagTriggeredRef = useRef(false)
   const [localBridgeOpen, setLocalBridgeOpen] = useState(false)
+  const [changeArchOpen, setChangeArchOpen] = useState(false)
   const [pendingAudit, setPendingAudit] = useState<{
     action: 'apply' | 'verify' | 'store'
     scene?: FixedIpConfig
     impacts: ProtectedRouteImpact[]
+    auditError?: string
   } | null>(null)
   const effectiveBackupOpen =
     backupModalOpen || searchParams.get('restore') === '1'
@@ -338,13 +347,11 @@ const FixedIpPage = () => {
     }
   }
 
-  const {
-    data: savedConfig,
-    mutate: mutateConfig,
-    error: configError,
-  } = useSWR<FixedIpConfig>('getFixedIpConfig', getFixedIpConfig, {
-    revalidateOnFocus: false,
-  })
+  const { data: savedConfig, mutate: mutateConfig, error: configError } =
+    useSWR<FixedIpConfig>('getFixedIpConfig', getFixedIpConfig, {
+      revalidateOnFocus: false,
+    })
+  const { byLineId: lockPauses } = useFixedIpLockPauses()
 
   const {
     data: presetCatalog,
@@ -407,6 +414,12 @@ const FixedIpPage = () => {
   )
 
   const requestedMode = searchParams.get('mode')
+  const modeDiffersFromSaved = Boolean(
+    (requestedMode === 'novps' || requestedMode === 'three') &&
+      savedConfig &&
+      (!savedConfig.useThreeHop ||
+        savedConfig.skipVpsHop !== (requestedMode === 'novps')),
+  )
   const baseline = useMemo(() => {
     const resolved = resolveProcessBindings(savedConfig ?? DEFAULT_CONFIG)
     const withEntry = entryDraft
@@ -443,7 +456,10 @@ const FixedIpPage = () => {
   const customDomainsText =
     localCustomDomainsText ?? draft.customDomains.join('\n')
   const dirty =
-    !!entryDraft || localDraft !== null || localCustomDomainsText !== null
+    !!entryDraft ||
+    localDraft !== null ||
+    localCustomDomainsText !== null ||
+    modeDiffersFromSaved
   const yamlPreview =
     preview?.draft === draft && preview.locationKey === locationKey
       ? preview.text
@@ -522,7 +538,7 @@ const FixedIpPage = () => {
           note: report.overallOk ? undefined : report.summary,
         })
         if (intel) {
-          saveCachedPurity(id, intel)
+          saveCachedPurity(id, intel, lineEndpointFingerprint(target))
           if (intel.confirmed) {
             recordExitIpObservation(
               id,
@@ -643,7 +659,12 @@ const FixedIpPage = () => {
     scopedLines[0] ??
     checkLines[0]
   const checkId = checkLine.id === 'main' ? undefined : checkLine.id
-  const { data: cachedPurity } = useCachedPurity(checkLine.id)
+  const { data: rawCachedPurity } = useCachedPurity(checkLine.id)
+  const cachedPurity = isPuritySnapshotValidForLine(rawCachedPurity, checkLine, {
+    requireConfirmed: false,
+  })
+    ? rawCachedPurity
+    : null
   const { data: checkLineDrift } = useExitDriftSummary(checkLine.id)
   const generation = useEntryGeneration(lineTarget(savedConfig, checkLine.id))
   const reportExpired = useSampleExpired(lastReport?.checkedAt)
@@ -772,8 +793,14 @@ const FixedIpPage = () => {
             setPendingAudit({ action, scene, impacts })
             return
           }
-        } catch {
-          // Do not block saving if pre-apply audit fails unexpectedly.
+        } catch (auditErr) {
+          setPendingAudit({
+            action,
+            scene,
+            impacts: [],
+            auditError: errorDetail(auditErr),
+          })
+          return
         }
       }
       const result = await mutate(
@@ -1403,75 +1430,147 @@ const FixedIpPage = () => {
             </Button>
           </div>
         )}
-        {subTab === 'nodes' && (step === 'airport' || step === 'all') && (
-          <div className="v2-mode-grid" role="group" aria-label="选择固定 IP 链路架构">
-            {(
-              [
-                {
-                  key: 'novps',
-                  tone: 'emerald',
-                  badgeClass: 'v2-badge v2-badge-emerald',
-                  useThreeHop: true,
-                  skipVpsHop: true,
-                  title: '免 VPS 极简两跳',
-                  badge: '小白推荐 · 零成本',
-                  flow: '本机 → 订阅节点 → 账密静态住宅 IP',
-                  desc: '无需购买和维护跳板 VPS，粘贴住宅代理 1 分钟可用',
-                },
-                {
-                  key: 'three',
-                  tone: 'cobalt',
-                  badgeClass: 'v2-badge v2-badge-cobalt',
-                  useThreeHop: true,
-                  skipVpsHop: false,
-                  title: '三跳白名单架构',
-                  badge: '高阶稳固',
-                  flow: '本机 → 订阅节点 → 跳板 VPS → 固定 IP',
-                  desc: '支持 IP 白名单免密住宅与一键 SSH 部署跳板',
-                },
-                {
-                  key: 'direct_vps',
-                  tone: 'violet',
-                  badgeClass: 'v2-badge v2-badge-violet',
-                  useThreeHop: false,
-                  skipVpsHop: false,
-                  title: '直连跳板两跳',
-                  badge: '海外直连',
-                  flow: '本机 → 跳板 VPS → 固定 IP',
-                  desc: '适合海外直连环境，跳过机场订阅节点',
-                },
-              ] as const
-            ).map((option) => {
-              const pressed =
-                draft.useThreeHop === option.useThreeHop &&
-                draft.skipVpsHop === option.skipVpsHop
-              return (
-                <button
-                  type="button"
-                  key={option.key}
-                  className="v2-mode-card"
-                  data-tone={option.tone}
-                  aria-pressed={pressed}
-                  onClick={() => {
-                    if (!pressed)
-                      updateDraft((prev) => ({
-                        ...prev,
-                        useThreeHop: option.useThreeHop,
-                        skipVpsHop: option.skipVpsHop,
-                      }))
-                  }}
+        {subTab === 'nodes' && (step === 'airport' || step === 'all') && (() => {
+          const alreadyConfigured = !!savedConfig && isLineConfigured(savedConfig)
+          const archOptions = [
+            {
+              key: 'novps',
+              tone: 'emerald',
+              badgeClass: 'v2-badge v2-badge-emerald',
+              useThreeHop: true,
+              skipVpsHop: true,
+              title: '免 VPS 极简两跳',
+              badge: '小白推荐 · 零成本',
+              flow: '本机 → 订阅节点 → 账密静态住宅 IP',
+              desc: '无需购买和维护跳板 VPS，粘贴住宅代理 1 分钟可用',
+            },
+            {
+              key: 'three',
+              tone: 'cobalt',
+              badgeClass: 'v2-badge v2-badge-cobalt',
+              useThreeHop: true,
+              skipVpsHop: false,
+              title: '三跳白名单架构',
+              badge: '高阶稳固',
+              flow: '本机 → 订阅节点 → 跳板 VPS → 固定 IP',
+              desc: '支持 IP 白名单免密住宅与一键 SSH 部署跳板',
+            },
+            {
+              key: 'direct_vps',
+              tone: 'violet',
+              badgeClass: 'v2-badge v2-badge-violet',
+              useThreeHop: false,
+              skipVpsHop: false,
+              title: '直连跳板两跳',
+              badge: '海外直连',
+              flow: '本机 → 跳板 VPS → 固定 IP',
+              desc: '适合海外直连环境，跳过机场订阅节点',
+            },
+          ] as const
+          const currentArch =
+            archOptions.find(
+              (o) =>
+                o.useThreeHop === draft.useThreeHop &&
+                o.skipVpsHop === draft.skipVpsHop,
+            ) ?? {
+              key: 'direct_res',
+              tone: 'emerald',
+              badgeClass: 'v2-badge v2-badge-emerald',
+              title: '直连静态住宅',
+              badge: '海外直连',
+              flow: '本机 → 静态住宅 IP',
+            }
+
+          if (alreadyConfigured && !changeArchOpen) {
+            return (
+              <Box
+                className="v2-surface-card"
+                sx={{
+                  px: 1.75,
+                  py: 1.1,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 1,
+                }}
+              >
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
                 >
-                  <div className="v2-mode-head">
-                    <b>{option.title}</b>
-                    <span className={option.badgeClass}>{option.badge}</span>
-                  </div>
-                  <span className="v2-mode-flow">{option.flow}</span>
-                  <small>{option.desc}</small>
-                </button>
-              )
-            })}
-          </div>
-        )}
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                    接入方式：{currentArch.title}
+                  </Typography>
+                  <span className={currentArch.badgeClass}>
+                    {currentArch.badge}
+                  </span>
+                  <Typography variant="caption" color="text.secondary">
+                    {currentArch.flow}
+                  </Typography>
+                </Stack>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => setChangeArchOpen(true)}
+                >
+                  更改接入方式
+                </Button>
+              </Box>
+            )
+          }
+
+          return (
+            <Stack spacing={1}>
+              {alreadyConfigured && (
+                <Stack
+                  direction="row"
+                  sx={{ alignItems: 'center', justifyContent: 'space-between' }}
+                >
+                  <Typography variant="caption" color="text.secondary">
+                    选择要切换的链路架构（修改后点击右上角「保存并应用」生效）：
+                  </Typography>
+                  <Button size="small" onClick={() => setChangeArchOpen(false)}>
+                    收起接入方式
+                  </Button>
+                </Stack>
+              )}
+              <div className="v2-mode-grid" role="group" aria-label="选择固定 IP 链路架构">
+                {archOptions.map((option) => {
+                  const pressed =
+                    draft.useThreeHop === option.useThreeHop &&
+                    draft.skipVpsHop === option.skipVpsHop
+                  return (
+                    <button
+                      type="button"
+                      key={option.key}
+                      className="v2-mode-card"
+                      data-tone={option.tone}
+                      aria-pressed={pressed}
+                      onClick={() => {
+                        if (!pressed)
+                          updateDraft((prev) => ({
+                            ...prev,
+                            useThreeHop: option.useThreeHop,
+                            skipVpsHop: option.skipVpsHop,
+                          }))
+                      }}
+                    >
+                      <div className="v2-mode-head">
+                        <b>{option.title}</b>
+                        <span className={option.badgeClass}>{option.badge}</span>
+                      </div>
+                      <span className="v2-mode-flow">{option.flow}</span>
+                      <small>{option.desc}</small>
+                    </button>
+                  )
+                })}
+              </div>
+            </Stack>
+          )
+        })()}
         {subTab === 'nodes' && step === 'scope' && (
           <section className="setup-brief">
             <h2>哪些流量使用固定 IP？</h2>
@@ -1925,6 +2024,7 @@ const FixedIpPage = () => {
                         report={chainReport}
                         lineName={checkLine.name}
                         diagnostics={diagnostics}
+                        lockPause={lockPauses.get(checkLine.id)}
                       />
                     </Box>
                   </>
@@ -1939,6 +2039,8 @@ const FixedIpPage = () => {
                         summary: '上次五项纯净度体检缓存结果',
                       }}
                       lineName={checkLine.name}
+                      diagnostics={diagnostics}
+                      lockPause={lockPauses.get(checkLine.id)}
                     />
                   </Box>
                 )}
@@ -3201,10 +3303,12 @@ const FixedIpPage = () => {
               else setMaintainModalOpen(true)
             }}
             onOpenBatchImport={() => {
+              setBatchExportFilter({})
               setBatchInitialTab('import')
               setBatchModalOpen(true)
             }}
-            onOpenBatchExport={() => {
+            onOpenBatchExport={(opts) => {
+              setBatchExportFilter(opts ?? {})
               setBatchInitialTab('export')
               setBatchModalOpen(true)
             }}
@@ -3216,6 +3320,7 @@ const FixedIpPage = () => {
               void handleRunDiagnostics(savedConfig, id)
             }}
             testingLineId={diagnosing ? selectedCheck : null}
+            dirty={dirty}
             canApply={!busy && (!draft.enabled || !incomplete)}
             onSaveAndApply={() => void handleSave('apply')}
           />
@@ -3307,6 +3412,11 @@ const FixedIpPage = () => {
                 setLocalDraft(null)
                 setLocalCustomDomainsText(null)
                 setLastReport(null)
+                if (searchParams.has('mode')) {
+                  const next = new URLSearchParams(searchParams)
+                  next.delete('mode')
+                  setSearchParams(next, { replace: true })
+                }
               }}
             >
               放弃修改
@@ -3413,6 +3523,7 @@ const FixedIpPage = () => {
         <RouteChangeAuditDialog
           open={!!pendingAudit}
           impacts={pendingAudit.impacts}
+          auditError={pendingAudit.auditError}
           saving={saving}
           onCancel={() => setPendingAudit(null)}
           onConfirm={() => {
@@ -3429,6 +3540,8 @@ const FixedIpPage = () => {
           initialTab={batchInitialTab}
           config={draft}
           mixedPort={diagnostics?.mixedPort ?? 17897}
+          verifiedOnly={batchExportFilter.verifiedOnly}
+          allowedLineIds={batchExportFilter.allowedLineIds}
           onClose={closeBatchModal}
           onAppendProfiles={(created) =>
             updateDraft((prev) => ({

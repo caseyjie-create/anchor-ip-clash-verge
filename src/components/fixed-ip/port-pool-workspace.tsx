@@ -10,6 +10,7 @@ import {
   ImageOutlined,
   LanRounded,
   LockOutlined,
+  MoreVertRounded,
   OpenInNewRounded,
   PlayArrowRounded,
   PlaylistAddRounded,
@@ -27,10 +28,15 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  Divider,
   FormControlLabel,
   Grid,
   IconButton,
   InputAdornment,
+  LinearProgress,
+  ListItemIcon,
+  ListItemText,
+  Menu,
   MenuItem,
   Stack,
   Switch,
@@ -61,6 +67,7 @@ import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import { RouteLocationEditor } from '@/components/home/route-locations'
 import {
   diagnoseFixedIpChain,
+  getFixedIpLockPauses,
   getLocalLanIps,
   type FixedIpConfig,
   type FixedIpRouteProfile,
@@ -76,15 +83,26 @@ import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import { processKey } from '@/utils/process-bindings'
 
 import { recordExitIpObservation } from './exit-drift-history'
-import { buildBrowserCheckUrl, evaluateExitLock } from './exit-lock'
+import {
+  buildBrowserCheckUrl,
+  canAutoResumeLock,
+  evaluateExitLock,
+} from './exit-lock'
 import { ListField } from './extra-profiles-panel'
+import { recordLineHealthSample } from './line-health-history'
 import { useExitRoutes } from './line-status'
 import {
   analyzePortPool,
   exportPortPoolAcceptancePng,
   type PoolLineAuditState,
 } from './port-pool-report'
-import { saveCachedPurity, useAllCachedPurities } from './purity-cache'
+import {
+  isPuritySnapshotValidForLine,
+  lineEndpointFingerprint,
+  PURITY_POOL_MAX_AGE_MS,
+  saveCachedPurity,
+  useAllCachedPurities,
+} from './purity-cache'
 import {
   updateFixedIpLockPause,
   useFixedIpLockPauses,
@@ -100,12 +118,16 @@ interface PortPoolWorkspaceProps {
   onUpdateConfig: (updater: (prev: FixedIpConfig) => FixedIpConfig) => void
   onOpenVps: (id: string, activity: 'deploy' | 'maintain') => void
   onOpenBatchImport: () => void
-  onOpenBatchExport: () => void
+  onOpenBatchExport: (opts?: {
+    verifiedOnly?: boolean
+    allowedLineIds?: string[]
+  }) => void
   onOpenCliGuard: (line: FixedIpRouteProfile) => void
   onOpenMultiDevice: (line: FixedIpRouteProfile) => void
   onEditMainLine: () => void
   onTestLine?: (lineId: string) => void
   testingLineId?: string | null
+  dirty?: boolean
   canApply?: boolean
   onSaveAndApply?: () => void
 }
@@ -203,6 +225,7 @@ export const PortPoolWorkspace = ({
   onEditMainLine,
   onTestLine,
   testingLineId,
+  dirty,
   canApply,
   onSaveAndApply,
 }: PortPoolWorkspaceProps) => {
@@ -222,6 +245,10 @@ export const PortPoolWorkspace = ({
   } | null>(null)
   const [failedErrors, setFailedErrors] = useState<Record<string, string>>({})
   const [exportingReport, setExportingReport] = useState(false)
+  const [rowMenuState, setRowMenuState] = useState<{
+    anchorEl: HTMLElement
+    lineId: string
+  } | null>(null)
 
   const { data: lanIps } = useSWR('getLocalLanIps', getLocalLanIps, {
     revalidateOnFocus: false,
@@ -240,11 +267,17 @@ export const PortPoolWorkspace = ({
     [allLines, failedErrors, pausedIds, purities],
   )
 
+  const effectiveStatusFilter =
+    statusFilter === 'lock_paused' && auditSummary.lockPausedCount === 0
+      ? 'all'
+      : statusFilter
+
   const filteredLines = useMemo(() => {
     const q = search.trim().toLowerCase()
     return allLines.filter((line) => {
       const row = auditSummary.byLineId[line.id]
-      if (statusFilter !== 'all' && row?.state !== statusFilter) return false
+      if (effectiveStatusFilter !== 'all' && row?.state !== effectiveStatusFilter)
+        return false
       if (!q) return true
       const purity = purities?.[line.id]
       return [
@@ -258,7 +291,11 @@ export const PortPoolWorkspace = ({
         .toLowerCase()
         .includes(q)
     })
-  }, [allLines, auditSummary.byLineId, purities, search, statusFilter])
+  }, [allLines, auditSummary.byLineId, effectiveStatusFilter, purities, search])
+
+  const rowMenuLine = rowMenuState
+    ? allLines.find((l) => l.id === rowMenuState.lineId)
+    : undefined
 
   const selectedLine =
     allLines.find((l) => l.id === selectedId) ?? allLines[0]
@@ -304,6 +341,10 @@ export const PortPoolWorkspace = ({
   )
 
   const handleBatchAuditPool = async () => {
+    if (dirty) {
+      showNotice.warning('请先点击右上角「保存并应用」后再批量体检端口池')
+      return
+    }
     if (!config.enabled) {
       showNotice.warning('请先开启并保存固定专线总控，再批量体检端口池')
       return
@@ -319,43 +360,83 @@ export const PortPoolWorkspace = ({
     let completed = 0
     let failedCount = 0
     const nextErrors: Record<string, string> = {}
+    const pendingLockChecks: Array<{
+      line: FixedIpRouteProfile
+      liveSample: {
+        exitIp: string
+        confirmed: true
+        location?: string
+        startedAt: number
+        checkedAt: number
+      }
+      lockEval: ReturnType<typeof evaluateExitLock>
+    }> = []
 
     const worker = async () => {
       for (let line = queue.shift(); line; line = queue.shift()) {
+        const startedAt = Date.now()
         try {
           const report = await diagnoseFixedIpChain(line.id, routes?.revision)
+          const stageLatency = report.stages.find(
+            (s) => typeof s.latencyMs === 'number',
+          )?.latencyMs
           if (report.exitIntel) {
-            saveCachedPurity(line.id, report.exitIntel)
+            const checkedNow = Date.now()
+            saveCachedPurity(
+              line.id,
+              report.exitIntel,
+              lineEndpointFingerprint(line),
+            )
             if (report.exitIntel.confirmed) {
               const loc =
                 [report.exitIntel.country, report.exitIntel.city]
                   .filter(Boolean)
                   .join(' · ') || undefined
               recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
-              const lockEval = evaluateExitLock(line, {
+              const liveSample = {
                 exitIp: report.exitIntel.exitIp,
-                confirmed: true,
+                confirmed: true as const,
                 location: loc,
-              })
-              if (lockEval.violated) {
-                await updateFixedIpLockPause({
-                  profileId: line.id,
-                  paused: true,
-                  reason: lockEval.reason,
-                  expectedIp: lockEval.expectedIp,
-                  observedIp: lockEval.observedIp,
-                  expectedRegion: lockEval.expectedRegion,
-                  observedRegion: lockEval.observedRegion,
-                })
+                startedAt,
+                checkedAt: checkedNow,
               }
+              const lockEval = evaluateExitLock(line, liveSample)
+              recordLineHealthSample(line.id, {
+                ok: !lockEval.violated,
+                kind: lockEval.violated ? 'lock_pause' : 'ok',
+                latencyMs: stageLatency ?? undefined,
+                exitIp: report.exitIntel.exitIp,
+                note: lockEval.violated ? lockEval.reason : undefined,
+              })
+              pendingLockChecks.push({ line, liveSample, lockEval })
+            } else {
+              recordLineHealthSample(line.id, {
+                ok: report.overallOk,
+                kind: report.overallOk ? 'ok' : 'fail',
+                latencyMs: stageLatency ?? undefined,
+                note: report.overallOk ? undefined : report.summary,
+              })
             }
           } else {
             failedCount++
-            nextErrors[line.id] = report.summary || '未能获取出口 IP'
+            const reason = report.summary || '未能获取出口 IP'
+            nextErrors[line.id] = reason
+            recordLineHealthSample(line.id, {
+              ok: false,
+              kind: 'fail',
+              latencyMs: stageLatency ?? undefined,
+              note: reason,
+            })
           }
         } catch (err) {
           failedCount++
-          nextErrors[line.id] = errorDetail(err)
+          const detail = errorDetail(err)
+          nextErrors[line.id] = detail
+          recordLineHealthSample(line.id, {
+            ok: false,
+            kind: 'fail',
+            note: detail,
+          })
         } finally {
           completed++
           setBatchProgress({ done: completed, total: targets.length })
@@ -364,6 +445,40 @@ export const PortPoolWorkspace = ({
     }
 
     await Promise.all([worker(), worker(), worker()])
+
+    if (pendingLockChecks.length > 0) {
+      const freshPauseList = await getFixedIpLockPauses().catch(() => [])
+      const freshPauseByLine = new Map(
+        freshPauseList.map((item) => [item.profileId, item]),
+      )
+      for (const { line, liveSample, lockEval } of pendingLockChecks) {
+        const existingPause = freshPauseByLine.get(line.id)
+        try {
+          if (lockEval.violated) {
+            await updateFixedIpLockPause({
+              profileId: line.id,
+              paused: true,
+              reason: lockEval.reason,
+              expectedIp: lockEval.expectedIp,
+              observedIp: lockEval.observedIp,
+              expectedRegion: lockEval.expectedRegion,
+              observedRegion: lockEval.observedRegion,
+            })
+          } else if (
+            existingPause &&
+            canAutoResumeLock(lockEval, liveSample, existingPause)
+          ) {
+            await updateFixedIpLockPause({
+              profileId: line.id,
+              paused: false,
+            })
+          }
+        } catch {
+          // Individual lock enforcement failures are surfaced via ExitMonitor.
+        }
+      }
+    }
+
     setFailedErrors(nextErrors)
     setBatchProgress(null)
     if (failedCount > 0) {
@@ -712,7 +827,14 @@ export const PortPoolWorkspace = ({
             size="small"
             variant="outlined"
             startIcon={<DownloadRounded fontSize="small" />}
-            onClick={onOpenBatchExport}
+            onClick={() =>
+              onOpenBatchExport({
+                verifiedOnly: exportVerifiedOnly,
+                allowedLineIds: exportVerifiedOnly
+                  ? exportableLines.map((l) => l.id)
+                  : undefined,
+              })
+            }
           >
             导出清单
           </Button>
@@ -722,10 +844,20 @@ export const PortPoolWorkspace = ({
             startIcon={<AddRounded />}
             onClick={handleAddSingle}
           >
-            + 单条
+            单条
           </Button>
         </Stack>
       </Stack>
+
+      {batchProgress && (
+        <Box sx={{ width: '100%' }}>
+          <LinearProgress
+            variant="determinate"
+            value={Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}
+            sx={{ height: 5, borderRadius: 3 }}
+          />
+        </Box>
+      )}
 
       {/* Main Split Workspace: Left 70% Matrix Table + Right 30% Quick QR & Export Panel */}
       <Grid container spacing={1.75} sx={{ alignItems: 'flex-start' }}>
@@ -768,6 +900,14 @@ export const PortPoolWorkspace = ({
                         `独立可用 (${auditSummary.available - auditSummary.duplicateLineCount})`,
                       ],
                       ['duplicate', `重复出口 (${auditSummary.duplicateLineCount})`],
+                      ...(auditSummary.lockPausedCount > 0
+                        ? ([
+                            [
+                              'lock_paused',
+                              `锁定暂停 (${auditSummary.lockPausedCount})`,
+                            ],
+                          ] as const)
+                        : []),
                       ['failed', `不可用 (${auditSummary.failedCount})`],
                       ['untested', `未检测 (${auditSummary.untestedCount})`],
                     ] as const
@@ -777,15 +917,17 @@ export const PortPoolWorkspace = ({
                       size="small"
                       label={label}
                       color={
-                        statusFilter === key
-                          ? key === 'duplicate' || key === 'failed'
+                        effectiveStatusFilter === key
+                          ? key === 'duplicate' ||
+                            key === 'failed' ||
+                            key === 'lock_paused'
                             ? 'error'
                             : key === 'independent'
                               ? 'success'
                               : 'primary'
                           : 'default'
                       }
-                      variant={statusFilter === key ? 'filled' : 'outlined'}
+                      variant={effectiveStatusFilter === key ? 'filled' : 'outlined'}
                       onClick={() => setStatusFilter(key)}
                       sx={{ height: 22, fontSize: 11 }}
                     />
@@ -811,16 +953,37 @@ export const PortPoolWorkspace = ({
             </Stack>
 
             <TableContainer sx={{ maxHeight: 540 }}>
-              <Table size="small" stickyHeader>
+              <Table
+                size="small"
+                stickyHeader
+                className="port-pool-table"
+                sx={{ tableLayout: 'auto' }}
+              >
                 <TableHead>
                   <TableRow>
-                    <TableCell sx={{ fontWeight: 700, width: 64 }}>启用</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>专线名称 & 架构</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>本地 / 局域网端口</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>实测出口 IP & 纯净度</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }}>30天漂移</TableCell>
-                    <TableCell align="right" sx={{ fontWeight: 700 }}>
-                      快捷操作
+                    <TableCell sx={{ fontWeight: 700, px: 1, width: 58, whiteSpace: 'nowrap' }}>
+                      启用
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}>
+                      专线
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}>
+                      端口
+                    </TableCell>
+                    <TableCell sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}>
+                      实测出口
+                    </TableCell>
+                    <TableCell
+                      className="port-pool-col-hide-narrow"
+                      sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}
+                    >
+                      稳定度
+                    </TableCell>
+                    <TableCell
+                      align="right"
+                      sx={{ fontWeight: 700, px: 1, width: 96, whiteSpace: 'nowrap' }}
+                    >
+                      操作
                     </TableCell>
                   </TableRow>
                 </TableHead>
@@ -828,7 +991,13 @@ export const PortPoolWorkspace = ({
                   {filteredLines.map((line) => {
                     const isMain = line.id === 'main'
                     const isSelected = selectedLine?.id === line.id
-                    const purity = purities?.[line.id]
+                    const rawPurity = purities?.[line.id]
+                    const purity = isPuritySnapshotValidForLine(rawPurity, line, {
+                      requireConfirmed: false,
+                      maxAgeMs: PURITY_POOL_MAX_AGE_MS,
+                    })
+                      ? rawPurity
+                      : undefined
                     const auditRow = auditSummary.byLineId[line.id]
                     const stability = auditRow?.stability
                     const hasAuth =
@@ -849,7 +1018,7 @@ export const PortPoolWorkspace = ({
                       >
                         <TableCell
                           onClick={(e) => e.stopPropagation()}
-                          sx={{ py: 1 }}
+                          sx={{ py: 0.9, px: 1 }}
                         >
                           {isMain ? (
                             <Tooltip title="主专线跟随顶栏总开关；点击右侧编辑可修改主专线">
@@ -886,11 +1055,14 @@ export const PortPoolWorkspace = ({
                           )}
                         </TableCell>
 
-                        <TableCell sx={{ py: 1 }}>
-                          <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                        <TableCell sx={{ py: 0.9, px: 1, minWidth: 112 }}>
+                          <Typography
+                            variant="body2"
+                            sx={{ fontWeight: 700, lineHeight: 1.3 }}
+                          >
                             {line.name}
                           </Typography>
-                          <Stack direction="row" spacing={0.5} sx={{ mt: 0.4 }}>
+                          <Stack direction="row" spacing={0.4} useFlexGap sx={{ mt: 0.35, flexWrap: 'wrap' }}>
                             <span
                               className={
                                 line.skipVpsHop
@@ -914,7 +1086,7 @@ export const PortPoolWorkspace = ({
                           </Stack>
                         </TableCell>
 
-                        <TableCell sx={{ py: 1 }}>
+                        <TableCell sx={{ py: 0.9, px: 1, whiteSpace: 'nowrap' }}>
                           {line.localPort ? (
                             <Stack spacing={0.25}>
                               <Typography
@@ -926,7 +1098,7 @@ export const PortPoolWorkspace = ({
                               >
                                 :{line.localPort}
                               </Typography>
-                              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                              <Stack direction="row" spacing={0.4} sx={{ alignItems: 'center' }}>
                                 <Chip
                                   size="small"
                                   color={line.localPortAllowLan ? 'primary' : 'default'}
@@ -945,12 +1117,12 @@ export const PortPoolWorkspace = ({
                             </Stack>
                           ) : (
                             <Typography variant="caption" color="text.secondary">
-                              仅规则分流
+                              仅规则
                             </Typography>
                           )}
                         </TableCell>
 
-                        <TableCell sx={{ py: 1 }}>
+                        <TableCell sx={{ py: 0.9, px: 1, minWidth: 140 }}>
                           {auditRow?.state === 'failed' ? (
                             <Stack spacing={0.25}>
                               <Tooltip title={auditRow.error || '连接检测失败'}>
@@ -961,7 +1133,7 @@ export const PortPoolWorkspace = ({
                                   sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
                                 />
                               </Tooltip>
-                              <Typography variant="caption" color="error.main" noWrap sx={{ maxWidth: 180 }}>
+                              <Typography variant="caption" color="error.main" noWrap sx={{ maxWidth: 165 }}>
                                 {auditRow.error}
                               </Typography>
                             </Stack>
@@ -969,15 +1141,25 @@ export const PortPoolWorkspace = ({
                             <Stack spacing={0.25}>
                               <Typography
                                 variant="caption"
+                                noWrap
                                 sx={{
                                   fontFamily: 'Consolas, monospace',
                                   fontWeight: 700,
                                 }}
                               >
                                 {purity.exitIp}
-                                {purity.location ? ` · ${purity.location}` : ''}
                               </Typography>
-                              <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                              {purity.location && (
+                                <Typography
+                                  variant="caption"
+                                  color="text.secondary"
+                                  noWrap
+                                  sx={{ fontSize: 11, maxWidth: 165 }}
+                                >
+                                  {purity.location}
+                                </Typography>
+                              )}
+                              <Stack direction="row" spacing={0.4} useFlexGap sx={{ flexWrap: 'wrap' }}>
                                 <Chip
                                   size="small"
                                   color={
@@ -991,7 +1173,14 @@ export const PortPoolWorkspace = ({
                                   label={`${purity.purityLetter} ${purity.purityScore}`}
                                   sx={{ height: 18, fontSize: 10 }}
                                 />
-                                {auditRow?.state === 'duplicate' ? (
+                                {auditRow?.state === 'lock_paused' ? (
+                                  <Chip
+                                    size="small"
+                                    color="error"
+                                    label="锁定暂停"
+                                    sx={{ height: 18, fontSize: 10 }}
+                                  />
+                                ) : auditRow?.state === 'duplicate' ? (
                                   <Tooltip
                                     title={`与 ${auditRow.duplicatePeerNames.join('、')} 共用同一公网出口`}
                                   >
@@ -1010,6 +1199,14 @@ export const PortPoolWorkspace = ({
                                     label="独立"
                                     sx={{ height: 18, fontSize: 10 }}
                                   />
+                                ) : !purity.confirmed ? (
+                                  <Chip
+                                    size="small"
+                                    variant="outlined"
+                                    color="warning"
+                                    label="单源待验"
+                                    sx={{ height: 18, fontSize: 10 }}
+                                  />
                                 ) : null}
                               </Stack>
                             </Stack>
@@ -1017,7 +1214,8 @@ export const PortPoolWorkspace = ({
                             <Stack spacing={0.25}>
                               <Typography
                                 variant="caption"
-                                sx={{ fontFamily: 'Consolas, monospace' }}
+                                noWrap
+                                sx={{ fontFamily: 'Consolas, monospace', maxWidth: 165 }}
                               >
                                 {line.residential.server}:{line.residential.port}
                               </Typography>
@@ -1035,7 +1233,10 @@ export const PortPoolWorkspace = ({
                           )}
                         </TableCell>
 
-                        <TableCell sx={{ py: 1, whiteSpace: 'nowrap' }}>
+                        <TableCell
+                          className="port-pool-col-hide-narrow"
+                          sx={{ py: 0.9, px: 1, whiteSpace: 'nowrap' }}
+                        >
                           <Tooltip title={stability?.label ?? '尚未检测'}>
                             <Chip
                               size="small"
@@ -1054,7 +1255,7 @@ export const PortPoolWorkspace = ({
                         <TableCell
                           align="right"
                           onClick={(e) => e.stopPropagation()}
-                          sx={{ py: 1, whiteSpace: 'nowrap' }}
+                          sx={{ py: 0.9, px: 0.75, whiteSpace: 'nowrap' }}
                         >
                           {onTestLine && (
                             <Tooltip
@@ -1085,45 +1286,6 @@ export const PortPoolWorkspace = ({
                               </span>
                             </Tooltip>
                           )}
-                          <Tooltip title="复制代理地址">
-                            <IconButton
-                              size="small"
-                              onClick={() => copyLineEndpoint(line)}
-                            >
-                              <ContentCopyRounded fontSize="inherit" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="在浏览器打开 anchor-ip.cc/check 验证出口">
-                            <IconButton
-                              size="small"
-                              onClick={() =>
-                                void openExternalUrl(
-                                  buildBrowserCheckUrl(
-                                    purity?.exitIp ?? line.lockedExitIp,
-                                    line.name,
-                                  ),
-                                )
-                              }
-                            >
-                              <OpenInNewRounded fontSize="inherit" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="终端 / Claude 防封套件">
-                            <IconButton
-                              size="small"
-                              onClick={() => onOpenCliGuard(line)}
-                            >
-                              <TerminalRounded fontSize="inherit" />
-                            </IconButton>
-                          </Tooltip>
-                          <Tooltip title="多设备扫码与覆写导出">
-                            <IconButton
-                              size="small"
-                              onClick={() => onOpenMultiDevice(line)}
-                            >
-                              <QrCode2Rounded fontSize="inherit" />
-                            </IconButton>
-                          </Tooltip>
                           <Tooltip title="编辑专线详情">
                             <IconButton
                               size="small"
@@ -1139,17 +1301,20 @@ export const PortPoolWorkspace = ({
                               <EditRounded fontSize="inherit" />
                             </IconButton>
                           </Tooltip>
-                          {!isMain && (
-                            <Tooltip title="删除此附加专线">
-                              <IconButton
-                                size="small"
-                                color="error"
-                                onClick={() => handleDeleteExtra(line.id)}
-                              >
-                                <DeleteOutlineRounded fontSize="inherit" />
-                              </IconButton>
-                            </Tooltip>
-                          )}
+                          <Tooltip title="更多操作">
+                            <IconButton
+                              size="small"
+                              aria-label="更多操作"
+                              onClick={(e) =>
+                                setRowMenuState({
+                                  anchorEl: e.currentTarget,
+                                  lineId: line.id,
+                                })
+                              }
+                            >
+                              <MoreVertRounded fontSize="inherit" />
+                            </IconButton>
+                          </Tooltip>
                         </TableCell>
                       </TableRow>
                     )
@@ -1157,6 +1322,98 @@ export const PortPoolWorkspace = ({
                 </TableBody>
               </Table>
             </TableContainer>
+            <Menu
+              anchorEl={rowMenuState?.anchorEl ?? null}
+              open={Boolean(rowMenuState && rowMenuLine)}
+              onClose={() => setRowMenuState(null)}
+            >
+              {rowMenuLine && (
+                [
+                  <MenuItem
+                    key="copy"
+                    onClick={() => {
+                      copyLineEndpoint(rowMenuLine)
+                      setRowMenuState(null)
+                    }}
+                  >
+                    <ListItemIcon>
+                      <ContentCopyRounded fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>复制代理地址</ListItemText>
+                  </MenuItem>,
+                  <MenuItem
+                    key="browser"
+                    onClick={() => {
+                      const rowPurity = purities?.[rowMenuLine.id]
+                      const validRowPurity = isPuritySnapshotValidForLine(
+                        rowPurity,
+                        rowMenuLine,
+                        {
+                          requireConfirmed: false,
+                          maxAgeMs: PURITY_POOL_MAX_AGE_MS,
+                        },
+                      )
+                        ? rowPurity
+                        : undefined
+                      void openExternalUrl(
+                        buildBrowserCheckUrl(
+                          validRowPurity?.exitIp ?? rowMenuLine.lockedExitIp,
+                          rowMenuLine.name,
+                        ),
+                      )
+                      setRowMenuState(null)
+                    }}
+                  >
+                    <ListItemIcon>
+                      <OpenInNewRounded fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>浏览器验证真实出口</ListItemText>
+                  </MenuItem>,
+                  <MenuItem
+                    key="cli"
+                    onClick={() => {
+                      onOpenCliGuard(rowMenuLine)
+                      setRowMenuState(null)
+                    }}
+                  >
+                    <ListItemIcon>
+                      <TerminalRounded fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>终端 / Claude 防封套件</ListItemText>
+                  </MenuItem>,
+                  <MenuItem
+                    key="qr"
+                    onClick={() => {
+                      onOpenMultiDevice(rowMenuLine)
+                      setRowMenuState(null)
+                    }}
+                  >
+                    <ListItemIcon>
+                      <QrCode2Rounded fontSize="small" />
+                    </ListItemIcon>
+                    <ListItemText>多设备扫码与覆写导出</ListItemText>
+                  </MenuItem>,
+                  ...(rowMenuLine.id !== 'main'
+                    ? [
+                        <Divider key="div" />,
+                        <MenuItem
+                          key="delete"
+                          sx={{ color: 'error.main' }}
+                          onClick={() => {
+                            handleDeleteExtra(rowMenuLine.id)
+                            setRowMenuState(null)
+                          }}
+                        >
+                          <ListItemIcon sx={{ color: 'error.main' }}>
+                            <DeleteOutlineRounded fontSize="small" />
+                          </ListItemIcon>
+                          <ListItemText>删除此附加专线</ListItemText>
+                        </MenuItem>,
+                      ]
+                    : []),
+                ]
+              )}
+            </Menu>
           </Box>
         </Grid>
 

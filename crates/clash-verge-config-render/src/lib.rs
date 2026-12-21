@@ -10,7 +10,7 @@ pub use fixed_ip::{
     PresetItem, ProtectedRouteImpact, RESIDENTIAL_PROXY_NAME, RouteConflict, RouteQuery, RouteSimulationResult,
     VPS_PROXY_NAME, apply_fixed_ip_chain, apply_fixed_ip_chain_with_options, apply_fixed_ip_chain_with_presets,
     audit_protected_routes, preset_categories, render_preview_yaml, render_preview_yaml_with_presets, sanitize_domain,
-    sanitize_process_name, simulate_route,
+    sanitize_process_name, simulate_route, strip_anchor_generated_rules, strip_anchor_generated_rules_for,
 };
 pub use seq::SeqMap;
 

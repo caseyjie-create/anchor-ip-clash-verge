@@ -6,16 +6,7 @@ import {
   InfoOutlined,
   WarningAmberRounded,
 } from '@mui/icons-material'
-import {
-  Alert,
-  Box,
-  Button,
-  Chip,
-  Grid,
-  Stack,
-  Typography,
-  alpha,
-} from '@mui/material'
+import { Box, Button, Chip, Grid, Stack, Typography, alpha } from '@mui/material'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 
 import {
@@ -30,6 +21,7 @@ import type {
 } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import getSystem from '@/utils/get-system'
+import { version as appVersion } from '@root/package.json'
 
 import { PurityScorecard } from './purity-scorecard'
 
@@ -79,6 +71,7 @@ export const ChainDiagnosticPanel = ({
 
   const handleCopySanitizedReport = async () => {
     const md = buildSanitizedDiagnosticMarkdown({
+      appVersion,
       osLabel: getSystem(),
       lineName,
       report,
@@ -88,46 +81,79 @@ export const ChainDiagnosticPanel = ({
     try {
       await writeText(md)
     } catch {
-      await navigator.clipboard.writeText(md)
+      try {
+        await navigator.clipboard.writeText(md)
+      } catch {
+        showNotice.error('复制脱敏诊断报告失败，请重试')
+        return
+      }
     }
     showNotice.success(
-      '已复制脱敏诊断报告（已自动剔除订阅地址、代理账密与完整 IP），可直接粘贴到 GitHub Issue',
+      '已复制脱敏诊断报告（已自动剔除订阅链接、代理账密与完整 IP），可直接粘贴到 GitHub Issue',
     )
   }
 
   return (
     <Stack spacing={1.5} sx={{ mt: 1.5 }}>
-      <Alert
-        severity={diagnosis.severity}
-        sx={{ py: 0.75, borderRadius: 1.5 }}
-        action={
-          <Button
-            color="inherit"
-            size="small"
-            startIcon={<ContentCopyRounded fontSize="small" />}
-            onClick={() => void handleCopySanitizedReport()}
-            sx={{ whiteSpace: 'nowrap' }}
-          >
-            复制脱敏 Issue 报告
-          </Button>
-        }
-      >
-        <Typography variant="body2" sx={{ fontWeight: 700 }}>
-          {diagnosis.headline}
-        </Typography>
-        <Typography variant="caption" sx={{ display: 'block', mt: 0.25 }}>
-          {diagnosis.conclusion}
-        </Typography>
-        {diagnosis.suggestions.length > 0 && (
-          <Stack spacing={0.25} sx={{ mt: 0.5 }}>
-            {diagnosis.suggestions.map((tip) => (
-              <Typography key={tip} variant="caption">
-                • {tip}
-              </Typography>
-            ))}
+      <div className="v2-diag-banner" data-tone={diagnosis.severity}>
+        <Stack
+          direction="row"
+          spacing={1.25}
+          sx={{ flex: '1 1 300px', minWidth: 0, alignItems: 'flex-start' }}
+        >
+          <Box sx={{ mt: 0.2 }}>
+            {diagnosis.severity === 'success' ? (
+              <CheckCircleOutlineRounded color="success" />
+            ) : diagnosis.severity === 'error' ? (
+              <ErrorOutlineRounded color="error" />
+            ) : (
+              <WarningAmberRounded color="warning" />
+            )}
+          </Box>
+          <Stack spacing={0.4} sx={{ minWidth: 0 }}>
+            <Typography variant="body2" sx={{ fontWeight: 750 }}>
+              {diagnosis.headline}
+            </Typography>
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ overflowWrap: 'anywhere' }}
+            >
+              {diagnosis.conclusion}
+            </Typography>
+            {diagnosis.suggestions.length > 0 && (
+              <Stack spacing={0.25} sx={{ pt: 0.4 }}>
+                {diagnosis.suggestions.map((tip) => (
+                  <Typography
+                    key={tip}
+                    variant="caption"
+                    color="text.primary"
+                    sx={{ lineHeight: 1.5 }}
+                  >
+                    • {tip}
+                  </Typography>
+                ))}
+              </Stack>
+            )}
           </Stack>
-        )}
-      </Alert>
+        </Stack>
+        <Button
+          size="small"
+          variant="outlined"
+          color="inherit"
+          startIcon={
+            diagnosis.severity === 'error' ? (
+              <BugReportRounded fontSize="small" />
+            ) : (
+              <ContentCopyRounded fontSize="small" />
+            )
+          }
+          onClick={() => void handleCopySanitizedReport()}
+          sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+        >
+          复制脱敏 Issue 报告
+        </Button>
+      </div>
 
       {report.stages.length > 0 && (
         <Grid container spacing={1.25}>
@@ -177,7 +203,11 @@ export const ChainDiagnosticPanel = ({
                         color={stageColor(stage.status)}
                         variant="outlined"
                         label={`${stage.latencyMs}ms`}
-                        sx={{ height: 20, fontSize: 11 }}
+                        sx={{
+                          height: 20,
+                          fontSize: 11,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
                       />
                     )}
                   </Stack>
@@ -200,19 +230,6 @@ export const ChainDiagnosticPanel = ({
             </Grid>
           ))}
         </Grid>
-      )}
-
-      {report.stages.length === 0 && (
-        <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<BugReportRounded fontSize="small" />}
-            onClick={() => void handleCopySanitizedReport()}
-          >
-            导出脱敏诊断报告
-          </Button>
-        </Stack>
       )}
 
       {intel && <PurityScorecard intel={intel} lineName={lineName} />}

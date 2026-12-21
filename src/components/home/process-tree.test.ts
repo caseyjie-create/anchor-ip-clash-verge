@@ -90,4 +90,66 @@ describe('inspectChildProcessRoutes', () => {
       ['git.exe', 'idle', '当前无活动连接'],
     ])
   })
+
+  it('marks same-name child processes as ambiguous when another unrelated instance exists outside the parent tree', () => {
+    const usLine = makeLine('main', '美国开发专线')
+    const linesByLeaf = new Map<string, FixedIpRouteProfile>([
+      ['Residential_ISP', usLine],
+    ])
+    const tree: ProcessTreeEntry[] = [
+      { pid: 100, parentPid: 1, name: 'Cursor.exe' },
+      { pid: 101, parentPid: 100, name: 'node.exe' },
+      // Unrelated parent also running node.exe
+      { pid: 200, parentPid: 1, name: 'OtherApp.exe' },
+      { pid: 201, parentPid: 200, name: 'node.exe' },
+    ]
+    const connections = [makeConn('node.exe', ['DIRECT'])]
+
+    const rows = inspectChildProcessRoutes(
+      'Cursor.exe',
+      usLine,
+      tree,
+      connections,
+      linesByLeaf,
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0].status).toBe('ambiguous')
+    expect(rows[0].actualOutbound).toBe('同名进程，待确认')
+  })
+
+  it('marks active unbound children as active (not idle) and tracks depth-5 descendants inside the same parent tree', () => {
+    const usLine = makeLine('main', '美国开发专线')
+    const linesByLeaf = new Map<string, FixedIpRouteProfile>([
+      ['Residential_ISP', usLine],
+    ])
+    const deepTree: ProcessTreeEntry[] = [
+      { pid: 100, parentPid: 1, name: 'Cursor.exe' },
+      { pid: 101, parentPid: 100, name: 'cmd.exe' },
+      { pid: 102, parentPid: 101, name: 'powershell.exe' },
+      { pid: 103, parentPid: 102, name: 'node.exe' },
+      { pid: 104, parentPid: 103, name: 'claude.exe' },
+      { pid: 105, parentPid: 104, name: 'node.exe' },
+    ]
+    const connWithPathOnly: IConnectionsItem = {
+      ...makeConn('', ['DIRECT']),
+      metadata: {
+        ...makeConn('', ['DIRECT']).metadata,
+        process: '',
+        processPath: 'C:\\Program Files\\nodejs\\node.exe',
+      },
+    }
+
+    // Unbound parent -> active non-residential child gets 'active', depth-5 node.exe is NOT ambiguous
+    const unboundRows = inspectChildProcessRoutes(
+      'Cursor.exe',
+      undefined,
+      deepTree,
+      [connWithPathOnly],
+      linesByLeaf,
+    )
+    const nodeRow = unboundRows.find((r) => r.name === 'node.exe')
+    expect(nodeRow?.status).toBe('active')
+    expect(nodeRow?.actualOutbound).toBe('DIRECT')
+    expect(nodeRow?.pids).toEqual([103, 105])
+  })
 })

@@ -23,7 +23,12 @@ import { useNavigate, useSearchParams } from 'react-router'
 import useSWR from 'swr'
 
 import { BasePage } from '@/components/base'
+import {
+  evaluateResourceAssets,
+  useResourceAssets,
+} from '@/components/fixed-ip/resource-assets'
 import { ResourceAssetsPanel } from '@/components/fixed-ip/resource-assets-panel'
+import { useProfiles } from '@/hooks/use-profiles'
 import {
   inSetupOrder,
   useResourceCatalog,
@@ -91,6 +96,18 @@ const ResourcesPage = ({
     getFixedIpConfig,
     { revalidateOnFocus: false },
   )
+  const manualAssets = useResourceAssets()
+  const { profiles: allProfiles } = useProfiles()
+  const assetSummary = useMemo(
+    () =>
+      evaluateResourceAssets(
+        manualAssets,
+        allProfiles?.items ?? undefined,
+        fixedIpConfig,
+      ),
+    [manualAssets, allProfiles?.items, fixedIpConfig],
+  )
+  const urgentAssetCount = assetSummary.expiredCount + assetSummary.expiringCount
   const [refreshing, setRefreshing] = useState(false)
   const [preference, setPreference] = useState('')
 
@@ -209,7 +226,28 @@ const ResourcesPage = ({
     <BasePage
       title="服务商推荐"
       header={
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Button
+            size="small"
+            variant={activeFilter === 'assets' ? 'contained' : 'outlined'}
+            color={
+              activeFilter === 'assets'
+                ? 'primary'
+                : urgentAssetCount > 0
+                  ? 'warning'
+                  : 'primary'
+            }
+            onClick={() =>
+              handleFilterChange(activeFilter === 'assets' ? 'all' : 'assets')
+            }
+          >
+            已购资源与到期
+            {urgentAssetCount > 0
+              ? ` (${urgentAssetCount} 项临期)`
+              : assetSummary.items.length > 0
+                ? ` (${assetSummary.items.length})`
+                : ''}
+          </Button>
           <Button
             size="small"
             variant="outlined"
@@ -238,7 +276,7 @@ const ResourcesPage = ({
                       ? '/profile?import=url'
                       : activeFilter === 'fingerprint'
                         ? '/fixed-ip?tab=multi'
-                        : activeFilter === 'all'
+                        : activeFilter === 'all' || activeFilter === 'assets'
                           ? '/fixed-ip'
                           : '/fixed-ip?step=' + activeFilter,
                   )
@@ -259,6 +297,31 @@ const ResourcesPage = ({
       }
     >
       <Stack className="provider-directory" spacing={2} sx={{ pb: 3 }}>
+        {urgentAssetCount > 0 && activeFilter !== 'assets' && (
+          <Alert
+            severity={assetSummary.expiredCount > 0 ? 'error' : 'warning'}
+            sx={{ borderRadius: 2 }}
+            action={
+              <Button
+                size="small"
+                color="inherit"
+                variant="outlined"
+                onClick={() => handleFilterChange('assets')}
+                sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              >
+                查看到期资源
+              </Button>
+            }
+          >
+            {assetSummary.expiredCount > 0
+              ? `你有 ${assetSummary.expiredCount} 项已购资源已过期`
+              : `你有 ${assetSummary.expiringCount} 项已购资源将在 7 天内到期`}
+            {assetSummary.expiredCount > 0 && assetSummary.expiringCount > 0
+              ? `，另有 ${assetSummary.expiringCount} 项即将到期`
+              : ''}
+            ，点击右侧直接管理与续费。
+          </Alert>
+        )}
         <div className="provider-guide v2-surface-card">
           <div className="provider-guide-top">
             <div className="v2-segmented" role="group" aria-label="按服务类型筛选">
@@ -323,7 +386,7 @@ const ResourcesPage = ({
             {
               {
                 residential:
-                  'V2.0 支持「免 VPS 极简两跳」：直接购买账密型静态住宅 IP，粘贴进固定专线 1 分钟即用；白名单型可配合跳板 VPS。',
+                  '支持「免 VPS 极简两跳」：直接购买账密型静态住宅 IP，粘贴进固定专线 1 分钟即用；白名单型可配合跳板 VPS。',
                 fingerprint:
                   '多账号跨境店铺与海外社媒矩阵推荐配合独立指纹浏览器；在「端口池 · 指纹浏览器」批量生成 :18101+ 端口后一键导入。',
                 airport:

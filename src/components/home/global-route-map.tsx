@@ -13,6 +13,7 @@ export interface MapArcItem {
   status: 'ok' | 'warn' | 'bad' | 'idle'
   selected?: boolean
   purityLetter?: string
+  kind?: 'fixed' | 'subscription'
 }
 
 interface GlobalRouteMapProps {
@@ -20,6 +21,7 @@ interface GlobalRouteMapProps {
   onSelect?: (id: string) => void
   masked?: boolean
   compact?: boolean
+  emptyHint?: string
 }
 
 const VIEW_W = 880
@@ -79,6 +81,7 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
   onSelect,
   masked = false,
   compact = false,
+  emptyHint,
 }: GlobalRouteMapProps) {
   const rawId = useId()
   const mapId = rawId.replaceAll(':', '')
@@ -281,11 +284,13 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
                     fill="var(--ink)"
                   >
                     {shortCity(item.to)}
-                    {!masked && item.port
-                      ? ` :${item.port}`
-                      : active
-                        ? ' · 住宅出口'
-                        : ''}
+                    {item.kind === 'subscription'
+                      ? ' · 当前节点'
+                      : !masked && item.port
+                        ? ` :${item.port}`
+                        : active
+                          ? ' · 住宅出口'
+                          : ''}
                   </text>
                 </g>
               </g>
@@ -293,6 +298,30 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
           </g>
         )
       })}
+      {ordered.length === 0 && emptyHint && (
+        <g transform={`translate(${VIEW_W / 2} ${VIEW_H / 2})`}>
+          <rect
+            x="-170"
+            y="-18"
+            width="340"
+            height="36"
+            rx="18"
+            fill="var(--panel)"
+            stroke="var(--divider-color)"
+            strokeWidth="1"
+            opacity="0.94"
+          />
+          <text
+            y="4"
+            textAnchor="middle"
+            fontSize="12"
+            fontWeight="600"
+            fill="var(--subtle)"
+          >
+            {emptyHint}
+          </text>
+        </g>
+      )}
     </svg>
   )
 })

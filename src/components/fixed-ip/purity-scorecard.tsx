@@ -23,6 +23,7 @@ import { useState } from 'react'
 
 import type { ExitIpIntelligence, PurityGrade } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
+import { version as appVersion } from '@root/package.json'
 
 interface PurityScorecardProps {
   intel: ExitIpIntelligence
@@ -272,7 +273,7 @@ const renderScorecardBlob = async (
   ctx.fillStyle = '#94a3b8'
   ctx.font = '12px "Segoe UI", "Microsoft YaHei", sans-serif'
   ctx.fillText(
-    `Checked by AnchorIP V2.0 (anchor-ip.cc)  ·  ${intel.provider}  ·  ${intel.latencyMs}ms  ·  ${new Date().toLocaleString()}`,
+    `Checked by AnchorIP V${appVersion} (anchor-ip.cc)  ·  ${intel.provider}  ·  ${intel.latencyMs}ms  ·  ${new Date().toLocaleString()}`,
     40,
     height - 32,
   )

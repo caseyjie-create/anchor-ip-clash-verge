@@ -8,7 +8,11 @@ import {
   getExitDriftSummary,
   type LineStabilityStatus,
 } from './exit-drift-history'
-import type { CachedPuritySnapshot } from './purity-cache'
+import {
+  isPuritySnapshotValidForLine,
+  PURITY_POOL_MAX_AGE_MS,
+  type CachedPuritySnapshot,
+} from './purity-cache'
 
 export type PoolLineAuditState =
   | 'independent'
@@ -47,12 +51,26 @@ export function analyzePortPool(
   purities: Record<string, CachedPuritySnapshot> | undefined,
   failedErrors: Record<string, string>,
   pausedLineIds: ReadonlySet<string>,
+  nowMs = Date.now(),
 ): PortPoolAuditSummary {
+  const validPurities = new Map<string, CachedPuritySnapshot>()
   const ipOwners = new Map<string, { id: string; name: string }[]>()
   for (const line of lines) {
     if (failedErrors[line.id]) continue
-    const ip = purities?.[line.id]?.exitIp?.trim()
-    if (!ip) continue
+    const snap = purities?.[line.id]
+    if (
+      !isPuritySnapshotValidForLine(snap, line, {
+        requireConfirmed: true,
+        maxAgeMs: PURITY_POOL_MAX_AGE_MS,
+        nowMs,
+      })
+    ) {
+      continue
+    }
+    const validSnap = snap!
+    validPurities.set(line.id, validSnap)
+    if (!line.enabled || pausedLineIds.has(line.id)) continue
+    const ip = validSnap.exitIp.trim()
     const list = ipOwners.get(ip) ?? []
     list.push({ id: line.id, name: line.name })
     ipOwners.set(ip, list)
@@ -72,7 +90,7 @@ export function analyzePortPool(
   for (const line of lines) {
     const isPaused = pausedLineIds.has(line.id)
     const err = failedErrors[line.id]
-    const snap = purities?.[line.id]
+    const snap = validPurities.get(line.id)
     const exitIp = snap?.exitIp?.trim() || undefined
     const drift = getExitDriftSummary(line.id)
     const stability = evaluateLineStability(drift, { lockPaused: isPaused })
@@ -88,6 +106,9 @@ export function analyzePortPool(
       state = 'lock_paused'
       lockPausedCount++
       if (exitIp) tested++
+    } else if (!line.enabled) {
+      state = 'untested'
+      untestedCount++
     } else if (err) {
       state = 'failed'
       failedCount++
@@ -259,7 +280,16 @@ export async function exportPortPoolAcceptancePng(
   for (let i = 0; i < maxRows; i++) {
     const line = lines[i]
     const row = summary.byLineId[line.id]
-    const snap = purities?.[line.id]
+    const rawSnap = purities?.[line.id]
+    const snap =
+      row?.state !== 'failed' &&
+      row?.state !== 'untested' &&
+      isPuritySnapshotValidForLine(rawSnap, line, {
+        requireConfirmed: true,
+        maxAgeMs: PURITY_POOL_MAX_AGE_MS,
+      })
+        ? rawSnap
+        : undefined
     const y = tableTop + 34 + i * rowH
     if (i % 2 === 1) {
       ctx.fillStyle = 'rgba(255,255,255,0.03)'

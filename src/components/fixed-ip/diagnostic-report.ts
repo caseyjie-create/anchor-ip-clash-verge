@@ -19,23 +19,38 @@ export interface PlainLanguageDiagnosis {
   suggestions: string[]
 }
 
-const IPV4_GLOBAL_RE = /\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g
-const IPV6_RE =
-  /(?:\b[0-9a-f]{1,4}:(?:[0-9a-f]{0,4}:){2,6}[0-9a-f]{0,4}\b|\b[0-9a-f]{1,4}::[0-9a-f:]{0,30}\b)/gi
-const URL_WITH_QUERY_RE = /https?:\/\/[^\s"'<>]+/gi
+const PEM_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g
+const PAIRING_CODE_RE = /\banchor-v1:\d{1,5}:[A-Za-z0-9_-]{8,}\b/gi
+const SCHEME_URL_RE =
+  /\b(?:https?|socks5h?|socks4a?|socks|ssh|ssr?|trojan|vless|vmess|hysteria2?|tuic|wireguard|ftp):\/\/[^\s"'<>]+/gi
+const AUTH_HEADER_RE =
+  /\b((?:proxy-)?authorization)\s*:\s*(?:bearer|basic)\s+[^\s,;'"`]+/gi
+const BEARER_OR_BASIC_RE = /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}\b/gi
 const CREDENTIAL_KV_RE =
-  /(password|pass|token|secret|key|auth|username|user)\s*[:=]\s*[^\s,;]+/gi
+  /(["']?(?:password|passwd|pass|token|secret|api[_-]?key|private[_-]?key|access[_-]?key|key|auth|username|user)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)/gi
+const WIN_USER_DIR_RE = /\b[A-Za-z]:\\Users\\[^\\\s"'<>]+/gi
+const UNIX_USER_DIR_RE = /(?:\/Users\/|\/home\/)[^/\s"'<>]+/g
+const IPV6_RE =
+  /(?<![0-9a-fA-F:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|:(?::[0-9a-f]{1,4}){1,7}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|[0-9a-f]{1,4}:(?:(?::[0-9a-f]{1,4}){1,6})|::(?:ffff(?::0{1,4})?:)?(?:\d{1,3}\.){3}\d{1,3}|::[0-9a-f]{1,4})(?![0-9a-fA-F:])/gi
+const IPV4_GLOBAL_RE = /\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b/g
 
 /**
- * Strips full IP addresses, URLs/subscription links, credentials, and tokens
- * before generating a GitHub Issue diagnostic report.
+ * Strips full IP addresses, URLs/subscription links, credentials, PEM keys,
+ * pairing tokens, and local OS user directories before generating a GitHub Issue report.
  */
 export function sanitizeDiagnosticText(input: string): string {
   return input
-    .replace(URL_WITH_QUERY_RE, '<redacted-url>')
-    .replace(CREDENTIAL_KV_RE, '$1=<redacted>')
-    .replace(IPV4_GLOBAL_RE, (_m, a, b) => `${a}.${b}.x.x`)
+    .replace(PEM_BLOCK_RE, '<redacted-key-block>')
+    .replace(PAIRING_CODE_RE, '<redacted-pairing>')
+    .replace(SCHEME_URL_RE, '<redacted-url>')
+    .replace(AUTH_HEADER_RE, '$1: <redacted>')
+    .replace(BEARER_OR_BASIC_RE, '$1 <redacted>')
+    .replace(CREDENTIAL_KV_RE, '$1<redacted>')
+    .replace(WIN_USER_DIR_RE, '<redacted-user-dir>')
+    .replace(UNIX_USER_DIR_RE, '<redacted-user-dir>')
     .replace(IPV6_RE, '<redacted-ipv6>')
+    .replace(IPV4_GLOBAL_RE, (_m, a, b) => `${a}.${b}.x.x`)
 }
 
 export function buildPlainLanguageDiagnosis(
@@ -189,7 +204,7 @@ export function buildSanitizedDiagnosticMarkdown(params: {
     '',
     '> 本报告已自动剔除订阅链接、代理账号密码、SSH 密钥、完整公网 IP 及私人访问记录，可直接用于提交 GitHub Issue。',
     '',
-    `- **版本**：AnchorIP ${params.appVersion || '2.3.0'}`,
+    `- **版本**：AnchorIP ${params.appVersion || 'unknown'}`,
     `- **系统**：${params.osLabel}`,
     `- **检查时间**：${new Date().toISOString()}`,
     `- **专线名称**：${sanitizeDiagnosticText(params.lineName || '主专线')}`,
