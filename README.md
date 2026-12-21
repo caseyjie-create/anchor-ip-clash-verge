@@ -33,7 +33,7 @@
   &nbsp;·&nbsp;
   <a href="https://anchor-ip.cc/check/">免费浏览器 IP / WebRTC 检测</a>
   &nbsp;·&nbsp;
-  <a href="https://anchor-ip.cc/services/">专业配置与商务合作</a>
+  <a href="https://anchor-ip.cc/no-vps-residential-ip/">免 VPS 1 分钟上手</a>
   &nbsp;·&nbsp;
   <a href="https://github.com/caseyjie-create/social-fixed-ip-guide">配套原理与手写教程</a>
 </p>
