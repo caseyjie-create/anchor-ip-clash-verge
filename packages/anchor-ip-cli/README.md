@@ -14,6 +14,7 @@ Zero-dependency project-level fixed residential IP runner & diagnostic CLI for *
 line: us-dev
 verify_exit: true
 strict_mode: true
+exact_ip: true
 ```
 
 ## Usage
@@ -22,9 +23,10 @@ strict_mode: true
 anchor status
 anchor lines
 anchor explain chatgpt.com --process chrome.exe
-anchor check us-dev
+anchor check us-dev --exact-ip
 anchor run -- claude
-anchor run --line jp-work --verify -- npm install
+anchor run --line jp-work --verify --exact-ip -- npm install
+anchor run --line us-dev --no-strict -- npm run dev
 ```
 
 ## Security
