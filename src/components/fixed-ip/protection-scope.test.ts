@@ -24,6 +24,7 @@ const main: FixedIpRouteProfile = {
   skipVpsHop: false,
   firstHopTarget: '',
   failClosed: true,
+  exitLockMode: 'alertOnly' as const,
   vps: endpoint,
   residential: endpoint,
   localPort: 18101,

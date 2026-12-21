@@ -127,6 +127,7 @@ async fn get_config_values(profile_uid: &str) -> ConfigValues {
             enable_external_controller,
             fixed_ip,
             fixed_ip_presets,
+            fixed_ip_paused_lines: crate::config::fixed_ip::paused_line_ids(),
             #[cfg(not(target_os = "windows"))]
             redir_enabled,
             #[cfg(target_os = "linux")]

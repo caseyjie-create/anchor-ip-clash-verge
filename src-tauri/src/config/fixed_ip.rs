@@ -3,19 +3,111 @@ use crate::{
     utils::{dirs, help},
 };
 use anyhow::{Context as _, Result, bail, ensure};
-use clash_verge_config_render::FixedIpConfig;
+use clash_verge_config_render::{ExitLockMode, FixedIpConfig, RESIDENTIAL_PROXY_NAME};
 use clash_verge_logging::{Type, logging};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FixedIpLockPause {
+    pub profile_id: String,
+    pub paused_at: i64,
+    pub reason: String,
+    pub expected_ip: Option<String>,
+    pub observed_ip: Option<String>,
+    pub expected_region: Option<String>,
+    pub observed_region: Option<String>,
+}
 
 static READ_FAILED: AtomicBool = AtomicBool::new(false);
 static BLOCK_TRAFFIC: AtomicBool = AtomicBool::new(false);
+static LOCK_PAUSES: LazyLock<Mutex<BTreeMap<String, FixedIpLockPause>>> = LazyLock::new(|| Mutex::new(BTreeMap::new()));
 tokio::task_local! {
     pub(crate) static APPLYING_RECOVERY: ();
+}
+
+pub(crate) fn paused_line_ids() -> HashSet<String> {
+    LOCK_PAUSES.lock().keys().cloned().collect()
+}
+
+pub(crate) fn list_lock_pauses() -> Vec<FixedIpLockPause> {
+    LOCK_PAUSES.lock().values().cloned().collect()
+}
+
+pub(crate) fn is_line_paused(profile_id: &str) -> bool {
+    LOCK_PAUSES.lock().contains_key(profile_id)
+}
+
+pub(crate) fn is_outbound_paused(config: &FixedIpConfig, outbound: &str) -> bool {
+    let pauses = LOCK_PAUSES.lock();
+    if pauses.is_empty() {
+        return false;
+    }
+    if outbound == RESIDENTIAL_PROXY_NAME {
+        return pauses.contains_key("main");
+    }
+    config.extra_profiles.iter().any(|profile| {
+        if !pauses.contains_key(&profile.id) {
+            return false;
+        }
+        let base = profile.residential_proxy_name();
+        outbound == base || outbound.starts_with(&format!("{base} #"))
+    })
+}
+
+pub(crate) fn set_line_lock_pause(pause: FixedIpLockPause) -> Vec<FixedIpLockPause> {
+    let mut pauses = LOCK_PAUSES.lock();
+    pauses.insert(pause.profile_id.clone(), pause);
+    pauses.values().cloned().collect()
+}
+
+pub(crate) fn clear_line_lock_pause(profile_id: &str) -> Vec<FixedIpLockPause> {
+    let mut pauses = LOCK_PAUSES.lock();
+    pauses.remove(profile_id);
+    pauses.values().cloned().collect()
+}
+
+pub(crate) fn reconcile_lock_pauses_on_save(previous: &FixedIpConfig, next: &FixedIpConfig) {
+    let mut pauses = LOCK_PAUSES.lock();
+    if pauses.is_empty() {
+        return;
+    }
+    if !next.enabled
+        || next.exit_lock_mode == ExitLockMode::AlertOnly
+        || previous.exit_lock_mode != next.exit_lock_mode
+        || previous.locked_exit_ip != next.locked_exit_ip
+        || previous.locked_exit_region != next.locked_exit_region
+        || previous.residential != next.residential
+    {
+        pauses.remove("main");
+    }
+    let active_ids: HashSet<&str> = next.extra_profiles.iter().map(|p| p.id.as_str()).collect();
+    pauses.retain(|id, _| id == "main" || active_ids.contains(id.as_str()));
+    for line in &next.extra_profiles {
+        let prev = previous.extra_profiles.iter().find(|p| p.id == line.id);
+        let changed = !next.enabled
+            || !line.enabled
+            || line.exit_lock_mode == ExitLockMode::AlertOnly
+            || prev.is_none_or(|old| {
+                old.exit_lock_mode != line.exit_lock_mode
+                    || old.locked_exit_ip != line.locked_exit_ip
+                    || old.locked_exit_region != line.locked_exit_region
+                    || old.residential != line.residential
+            });
+        if changed {
+            pauses.remove(&line.id);
+        }
+    }
 }
 
 pub(crate) fn needs_recovery() -> bool {

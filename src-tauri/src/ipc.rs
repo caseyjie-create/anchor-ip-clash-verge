@@ -107,6 +107,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::fix_fixed_ip_leak_settings,
             cmd::get_exit_routes,
             cmd::verify_fixed_ip_exit,
+            cmd::get_fixed_ip_lock_pauses,
+            cmd::set_fixed_ip_lock_pause,
             cmd::deploy_vps_gost,
             cmd::maintain_vps_gost,
             cmd::get_traffic_ledger,

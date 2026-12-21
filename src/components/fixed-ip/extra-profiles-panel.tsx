@@ -97,6 +97,7 @@ const createEmptyProfile = (
       udp: true,
     },
     failClosed: true,
+    exitLockMode: 'alertOnly',
     presetIds: [],
     customDomains: [],
     processNames: [],

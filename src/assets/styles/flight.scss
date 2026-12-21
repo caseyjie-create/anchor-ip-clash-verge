@@ -643,7 +643,7 @@
   .v2-hero-radar {
     position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 326px;
+    grid-template-columns: minmax(0, 1fr) 344px;
     gap: 0;
     border-radius: 14px;
     border: 1px solid var(--divider-color);
@@ -741,6 +741,14 @@
       0 6px 20px rgba(15, 23, 42, 0.06),
       0 6px 24px rgba(0, 0, 0, 0.35)
     );
+
+    &[data-paused='true'] {
+      border-color: light-dark(#dc2626, #f87171);
+      box-shadow: light-dark(
+        0 6px 20px rgba(220, 38, 38, 0.14),
+        0 6px 24px rgba(248, 113, 113, 0.22)
+      );
+    }
   }
 
   .v2-exit-ip {

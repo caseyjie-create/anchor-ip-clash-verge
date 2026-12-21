@@ -19,6 +19,7 @@ type ProtectionInput = {
   ready: boolean
   waiting: number
   strict: boolean
+  lockPause?: { reason: string } | null
 }
 export function protectionStatus(input: ProtectionInput) {
   const { business: b, policy, sample, pinned } = input
@@ -28,6 +29,8 @@ export function protectionStatus(input: ProtectionInput) {
     reason = '',
   ) => ({ tone, label, reason })
   if (!input.enabled) return status('neutral', '专线未启用')
+  if (input.lockPause)
+    return status('bad', '出口锁定已暂停', input.lockPause.reason)
   if (
     policy === 'blocked' ||
     (input.blocked && policy !== 'backup' && policy !== 'ordinary')

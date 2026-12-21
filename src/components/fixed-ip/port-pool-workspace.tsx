@@ -6,8 +6,11 @@ import {
   DeleteOutlineRounded,
   DownloadRounded,
   EditRounded,
+  FactCheckRounded,
+  ImageOutlined,
   LanRounded,
   LockOutlined,
+  OpenInNewRounded,
   PlayArrowRounded,
   PlaylistAddRounded,
   QrCode2Rounded,
@@ -24,6 +27,7 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   Grid,
   IconButton,
   InputAdornment,
@@ -48,6 +52,7 @@ import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { writeTextFile } from '@tauri-apps/plugin-fs'
 import { QRCodeSVG } from 'qrcode.react'
 import { useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
 import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
@@ -55,6 +60,7 @@ import { LocalPortField } from '@/components/fixed-ip/local-ports'
 import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import { RouteLocationEditor } from '@/components/home/route-locations'
 import {
+  diagnoseFixedIpChain,
   getLocalLanIps,
   type FixedIpConfig,
   type FixedIpRouteProfile,
@@ -65,12 +71,24 @@ import { errorDetail, showNotice } from '@/services/notice-service'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import { configuredLines, isLineConfigured } from '@/utils/connection-route'
 import getSystem from '@/utils/get-system'
+import { openExternalUrl } from '@/utils/open-external-url'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import { processKey } from '@/utils/process-bindings'
 
-import { getExitDriftSummary } from './exit-drift-history'
+import { recordExitIpObservation } from './exit-drift-history'
+import { buildBrowserCheckUrl, evaluateExitLock } from './exit-lock'
 import { ListField } from './extra-profiles-panel'
-import { useAllCachedPurities } from './purity-cache'
+import { useExitRoutes } from './line-status'
+import {
+  analyzePortPool,
+  exportPortPoolAcceptancePng,
+  type PoolLineAuditState,
+} from './port-pool-report'
+import { saveCachedPurity, useAllCachedPurities } from './purity-cache'
+import {
+  updateFixedIpLockPause,
+  useFixedIpLockPauses,
+} from './use-lock-pauses'
 
 interface PortPoolWorkspaceProps {
   config: FixedIpConfig
@@ -154,6 +172,7 @@ const createProfile = (
       udp: true,
     },
     failClosed: true,
+    exitLockMode: 'alertOnly',
     presetIds: [],
     customDomains: [],
     processNames: [],
@@ -187,22 +206,46 @@ export const PortPoolWorkspace = ({
   canApply,
   onSaveAndApply,
 }: PortPoolWorkspaceProps) => {
+  const navigate = useNavigate()
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | PoolLineAuditState>(
+    'all',
+  )
+  const [exportVerifiedOnly, setExportVerifiedOnly] = useState(false)
   const [selectedId, setSelectedId] = useState<string>('main')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editTab, setEditTab] = useState<'chain' | 'port' | 'binding'>('chain')
   const [qrMode, setQrMode] = useState<'lan' | 'residential'>('lan')
+  const [batchProgress, setBatchProgress] = useState<{
+    done: number
+    total: number
+  } | null>(null)
+  const [failedErrors, setFailedErrors] = useState<Record<string, string>>({})
+  const [exportingReport, setExportingReport] = useState(false)
 
   const { data: lanIps } = useSWR('getLocalLanIps', getLocalLanIps, {
     revalidateOnFocus: false,
   })
   const { data: purities } = useAllCachedPurities()
+  const { data: routes } = useExitRoutes()
+  const { byLineId: lockPauses } = useFixedIpLockPauses()
 
   const allLines = useMemo(() => configuredLines(config), [config])
+  const pausedIds = useMemo(
+    () => new Set(lockPauses.keys()),
+    [lockPauses],
+  )
+  const auditSummary = useMemo(
+    () => analyzePortPool(allLines, purities, failedErrors, pausedIds),
+    [allLines, failedErrors, pausedIds, purities],
+  )
+
   const filteredLines = useMemo(() => {
     const q = search.trim().toLowerCase()
-    if (!q) return allLines
     return allLines.filter((line) => {
+      const row = auditSummary.byLineId[line.id]
+      if (statusFilter !== 'all' && row?.state !== statusFilter) return false
+      if (!q) return true
       const purity = purities?.[line.id]
       return [
         line.name,
@@ -215,7 +258,7 @@ export const PortPoolWorkspace = ({
         .toLowerCase()
         .includes(q)
     })
-  }, [allLines, purities, search])
+  }, [allLines, auditSummary.byLineId, purities, search, statusFilter])
 
   const selectedLine =
     allLines.find((l) => l.id === selectedId) ?? allLines[0]
@@ -247,19 +290,108 @@ export const PortPoolWorkspace = ({
           isLineConfigured(l),
       ).length
     : 0
-  const stableLinesCount = allLines.filter((l) => {
-    const d = getExitDriftSummary(l.id)
-    return d.uniqueIps <= 1
-  }).length
   const primaryLanIp = lanIps?.[0]
 
   const exportableLines = useMemo(
     () =>
-      allLines.filter(
-        (line) => line.enabled && line.localPort && isLineConfigured(line),
-      ),
-    [allLines],
+      allLines.filter((line) => {
+        if (!line.enabled || !line.localPort || !isLineConfigured(line))
+          return false
+        if (!exportVerifiedOnly) return true
+        return auditSummary.byLineId[line.id]?.state === 'independent'
+      }),
+    [allLines, auditSummary.byLineId, exportVerifiedOnly],
   )
+
+  const handleBatchAuditPool = async () => {
+    if (!config.enabled) {
+      showNotice.warning('请先开启并保存固定专线总控，再批量体检端口池')
+      return
+    }
+    const targets = allLines.filter((l) => l.enabled && isLineConfigured(l))
+    if (!targets.length) {
+      showNotice.warning('暂无已启用且配置完整的专线可检测')
+      return
+    }
+    setBatchProgress({ done: 0, total: targets.length })
+    setFailedErrors({})
+    const queue = [...targets]
+    let completed = 0
+    let failedCount = 0
+    const nextErrors: Record<string, string> = {}
+
+    const worker = async () => {
+      for (let line = queue.shift(); line; line = queue.shift()) {
+        try {
+          const report = await diagnoseFixedIpChain(line.id, routes?.revision)
+          if (report.exitIntel) {
+            saveCachedPurity(line.id, report.exitIntel)
+            if (report.exitIntel.confirmed) {
+              const loc =
+                [report.exitIntel.country, report.exitIntel.city]
+                  .filter(Boolean)
+                  .join(' · ') || undefined
+              recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
+              const lockEval = evaluateExitLock(line, {
+                exitIp: report.exitIntel.exitIp,
+                confirmed: true,
+                location: loc,
+              })
+              if (lockEval.violated) {
+                await updateFixedIpLockPause({
+                  profileId: line.id,
+                  paused: true,
+                  reason: lockEval.reason,
+                  expectedIp: lockEval.expectedIp,
+                  observedIp: lockEval.observedIp,
+                  expectedRegion: lockEval.expectedRegion,
+                  observedRegion: lockEval.observedRegion,
+                })
+              }
+            }
+          } else {
+            failedCount++
+            nextErrors[line.id] = report.summary || '未能获取出口 IP'
+          }
+        } catch (err) {
+          failedCount++
+          nextErrors[line.id] = errorDetail(err)
+        } finally {
+          completed++
+          setBatchProgress({ done: completed, total: targets.length })
+        }
+      }
+    }
+
+    await Promise.all([worker(), worker(), worker()])
+    setFailedErrors(nextErrors)
+    setBatchProgress(null)
+    if (failedCount > 0) {
+      showNotice.warning(
+        `批量体检完成：${targets.length - failedCount} 条可用，${failedCount} 条异常，请查看重复与故障标记`,
+      )
+    } else {
+      showNotice.success(`已完成全部 ${targets.length} 条端口的出口纯净度与重复检测`)
+    }
+  }
+
+  const handleExportAcceptancePng = async () => {
+    setExportingReport(true)
+    try {
+      const saved = await exportPortPoolAcceptancePng(
+        allLines,
+        purities,
+        auditSummary,
+      )
+      if (saved) {
+        showNotice.success('已保存脱敏端口池购买验收单 PNG')
+      }
+    } catch (err) {
+      showNotice.error(`导出验收单失败：${errorDetail(err)}`)
+    } finally {
+      setExportingReport(false)
+    }
+  }
 
   const quickFingerprintPreview = useMemo(() => {
     return exportableLines
@@ -495,19 +627,39 @@ export const PortPoolWorkspace = ({
 
         <div className="v2-kpi-card">
           <div className="v2-kpi-label">
-            <span>30 天零漂移稳定度</span>
+            <span>独立出口与稳定度</span>
             <span
               className={
-                stableLinesCount === allLines.length
-                  ? 'v2-badge v2-badge-emerald'
-                  : 'v2-badge v2-badge-amber'
+                auditSummary.duplicateGroupCount > 0 ||
+                auditSummary.failedCount > 0 ||
+                auditSummary.lockPausedCount > 0 ||
+                auditSummary.driftedCount > 0
+                  ? 'v2-badge v2-badge-amber'
+                  : auditSummary.tested === 0
+                    ? 'v2-badge v2-badge-cobalt'
+                    : auditSummary.stableCount > 0 &&
+                        auditSummary.stableCount === auditSummary.tested
+                      ? 'v2-badge v2-badge-emerald'
+                      : 'v2-badge v2-badge-cyan'
               }
             >
-              {stableLinesCount === allLines.length ? '全部稳定' : '有漂移记录'}
+              {auditSummary.duplicateGroupCount > 0
+                ? `${auditSummary.duplicateGroupCount} 组重复出口`
+                : auditSummary.lockPausedCount > 0
+                  ? `${auditSummary.lockPausedCount} 条锁定暂停`
+                  : auditSummary.failedCount > 0
+                    ? `${auditSummary.failedCount} 条不可用`
+                    : auditSummary.driftedCount > 0
+                      ? `${auditSummary.driftedCount} 条有变化`
+                      : auditSummary.tested === 0
+                        ? '尚未检测'
+                        : auditSummary.stableCount === auditSummary.tested
+                          ? '观察期内稳定'
+                          : `${auditSummary.observingCount} 条观察中`}
             </span>
           </div>
-          <div className="v2-kpi-value">
-            {stableLinesCount} / {allLines.length}
+          <div className="v2-kpi-value" style={{ fontSize: 18 }}>
+            {auditSummary.uniqueExitCount} 独立出口 · {auditSummary.stableCount} 稳定 / {auditSummary.total}
           </div>
         </div>
       </div>
@@ -524,9 +676,9 @@ export const PortPoolWorkspace = ({
         }}
       >
         <Typography variant="body2" color="text.secondary">
-          为 AdsPower / 比特浏览器 / 手机局域网分配一账号一端口，每行可独立实测纯净度与导出配置。
+          为 AdsPower / 比特浏览器 / 手机局域网分配一账号一端口，支持一键批量验重、五项纯净度与脱敏验收单导出。
         </Typography>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button
             size="small"
             variant="contained"
@@ -538,10 +690,31 @@ export const PortPoolWorkspace = ({
           <Button
             size="small"
             variant="outlined"
+            color="success"
+            loading={batchProgress !== null}
+            startIcon={<FactCheckRounded />}
+            onClick={() => void handleBatchAuditPool()}
+          >
+            {batchProgress
+              ? `批量体检 ${batchProgress.done}/${batchProgress.total}`
+              : '一键体检全部端口'}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            loading={exportingReport}
+            startIcon={<ImageOutlined fontSize="small" />}
+            onClick={() => void handleExportAcceptancePng()}
+          >
+            验收单 PNG
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
             startIcon={<DownloadRounded fontSize="small" />}
             onClick={onOpenBatchExport}
           >
-            导出 AdsPower / 比特浏览器清单
+            导出清单
           </Button>
           <Button
             size="small"
@@ -549,7 +722,7 @@ export const PortPoolWorkspace = ({
             startIcon={<AddRounded />}
             onClick={handleAddSingle}
           >
-            + 添加单条
+            + 单条
           </Button>
         </Stack>
       </Stack>
@@ -566,7 +739,59 @@ export const PortPoolWorkspace = ({
               overflow: 'hidden',
             }}
           >
-            <Box sx={{ p: 1.25, borderBottom: '1px solid', borderColor: 'divider' }}>
+            <Stack
+              spacing={1}
+              sx={{ p: 1.25, borderBottom: '1px solid', borderColor: 'divider' }}
+            >
+              <Stack
+                direction="row"
+                spacing={1}
+                useFlexGap
+                sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+              >
+                <Typography variant="caption" sx={{ fontWeight: 700 }} color="text.secondary">
+                  {auditSummary.total} 条专线 · {auditSummary.available} 条可用 ·{' '}
+                  {auditSummary.uniqueExitCount} 个独立出口
+                  {auditSummary.duplicateGroupCount > 0
+                    ? ` · ${auditSummary.duplicateGroupCount} 组重复`
+                    : ''}
+                  {auditSummary.failedCount + auditSummary.lockPausedCount > 0
+                    ? ` · ${auditSummary.failedCount + auditSummary.lockPausedCount} 条异常`
+                    : ''}
+                </Typography>
+                <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      ['all', `全部 (${auditSummary.total})`],
+                      [
+                        'independent',
+                        `独立可用 (${auditSummary.available - auditSummary.duplicateLineCount})`,
+                      ],
+                      ['duplicate', `重复出口 (${auditSummary.duplicateLineCount})`],
+                      ['failed', `不可用 (${auditSummary.failedCount})`],
+                      ['untested', `未检测 (${auditSummary.untestedCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Chip
+                      key={key}
+                      size="small"
+                      label={label}
+                      color={
+                        statusFilter === key
+                          ? key === 'duplicate' || key === 'failed'
+                            ? 'error'
+                            : key === 'independent'
+                              ? 'success'
+                              : 'primary'
+                          : 'default'
+                      }
+                      variant={statusFilter === key ? 'filled' : 'outlined'}
+                      onClick={() => setStatusFilter(key)}
+                      sx={{ height: 22, fontSize: 11 }}
+                    />
+                  ))}
+                </Stack>
+              </Stack>
               <TextField
                 size="small"
                 fullWidth
@@ -583,7 +808,7 @@ export const PortPoolWorkspace = ({
                   },
                 }}
               />
-            </Box>
+            </Stack>
 
             <TableContainer sx={{ maxHeight: 540 }}>
               <Table size="small" stickyHeader>
@@ -604,7 +829,8 @@ export const PortPoolWorkspace = ({
                     const isMain = line.id === 'main'
                     const isSelected = selectedLine?.id === line.id
                     const purity = purities?.[line.id]
-                    const drift = getExitDriftSummary(line.id)
+                    const auditRow = auditSummary.byLineId[line.id]
+                    const stability = auditRow?.stability
                     const hasAuth =
                       !!line.localPortUsername?.trim() && !!line.localPortPassword
                     return (
@@ -725,7 +951,21 @@ export const PortPoolWorkspace = ({
                         </TableCell>
 
                         <TableCell sx={{ py: 1 }}>
-                          {purity ? (
+                          {auditRow?.state === 'failed' ? (
+                            <Stack spacing={0.25}>
+                              <Tooltip title={auditRow.error || '连接检测失败'}>
+                                <Chip
+                                  size="small"
+                                  color="error"
+                                  label="不可用"
+                                  sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
+                                />
+                              </Tooltip>
+                              <Typography variant="caption" color="error.main" noWrap sx={{ maxWidth: 180 }}>
+                                {auditRow.error}
+                              </Typography>
+                            </Stack>
+                          ) : purity ? (
                             <Stack spacing={0.25}>
                               <Typography
                                 variant="caption"
@@ -737,19 +977,41 @@ export const PortPoolWorkspace = ({
                                 {purity.exitIp}
                                 {purity.location ? ` · ${purity.location}` : ''}
                               </Typography>
-                              <Chip
-                                size="small"
-                                color={
-                                  purity.purityLetter === 'A+' ||
-                                  purity.purityLetter === 'A'
-                                    ? 'success'
-                                    : purity.purityLetter === 'B'
-                                      ? 'info'
-                                      : 'warning'
-                                }
-                                label={`${purity.purityLetter} ${purity.purityScore}`}
-                                sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
-                              />
+                              <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                                <Chip
+                                  size="small"
+                                  color={
+                                    purity.purityLetter === 'A+' ||
+                                    purity.purityLetter === 'A'
+                                      ? 'success'
+                                      : purity.purityLetter === 'B'
+                                        ? 'info'
+                                        : 'warning'
+                                  }
+                                  label={`${purity.purityLetter} ${purity.purityScore}`}
+                                  sx={{ height: 18, fontSize: 10 }}
+                                />
+                                {auditRow?.state === 'duplicate' ? (
+                                  <Tooltip
+                                    title={`与 ${auditRow.duplicatePeerNames.join('、')} 共用同一公网出口`}
+                                  >
+                                    <Chip
+                                      size="small"
+                                      color="error"
+                                      label={`与 ${auditRow.duplicatePeerNames[0]} 重复`}
+                                      sx={{ height: 18, fontSize: 10 }}
+                                    />
+                                  </Tooltip>
+                                ) : auditRow?.state === 'independent' ? (
+                                  <Chip
+                                    size="small"
+                                    variant="outlined"
+                                    color="success"
+                                    label="独立"
+                                    sx={{ height: 18, fontSize: 10 }}
+                                  />
+                                ) : null}
+                              </Stack>
                             </Stack>
                           ) : line.residential.server.trim() ? (
                             <Stack spacing={0.25}>
@@ -773,24 +1035,20 @@ export const PortPoolWorkspace = ({
                           )}
                         </TableCell>
 
-                        <TableCell sx={{ py: 1 }}>
-                          <Typography
-                            variant="caption"
-                            color={
-                              drift.level === 'ok'
-                                ? 'success.main'
-                                : drift.level === 'notice'
-                                  ? 'info.main'
-                                  : drift.level === 'warn'
-                                    ? 'warning.main'
-                                    : 'error.main'
-                            }
-                            sx={{ fontWeight: 600 }}
-                          >
-                            {drift.uniqueIps === 0
-                              ? '暂无记录'
-                              : `${drift.uniqueIps} IP · ${drift.level === 'ok' ? '稳定' : drift.level === 'notice' ? '注意' : drift.level === 'warn' ? '警告' : '高危'}`}
-                          </Typography>
+                        <TableCell sx={{ py: 1, whiteSpace: 'nowrap' }}>
+                          <Tooltip title={stability?.label ?? '尚未检测'}>
+                            <Chip
+                              size="small"
+                              variant={
+                                stability?.state === 'lock_violated'
+                                  ? 'filled'
+                                  : 'outlined'
+                              }
+                              color={stability?.color ?? 'default'}
+                              label={stability?.shortLabel ?? '尚未检测'}
+                              sx={{ height: 20, fontSize: 10.5, fontWeight: 650 }}
+                            />
+                          </Tooltip>
                         </TableCell>
 
                         <TableCell
@@ -833,6 +1091,21 @@ export const PortPoolWorkspace = ({
                               onClick={() => copyLineEndpoint(line)}
                             >
                               <ContentCopyRounded fontSize="inherit" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip title="在浏览器打开 anchor-ip.cc/check 验证出口">
+                            <IconButton
+                              size="small"
+                              onClick={() =>
+                                void openExternalUrl(
+                                  buildBrowserCheckUrl(
+                                    purity?.exitIp ?? line.lockedExitIp,
+                                    line.name,
+                                  ),
+                                )
+                              }
+                            >
+                              <OpenInNewRounded fontSize="inherit" />
                             </IconButton>
                           </Tooltip>
                           <Tooltip title="终端 / Claude 防封套件">
@@ -1013,12 +1286,29 @@ export const PortPoolWorkspace = ({
                 </Stack>
 
                 <Box>
-                  <Typography
-                    variant="caption"
-                    sx={{ fontWeight: 700, display: 'block', mb: 0.5 }}
+                  <Stack
+                    direction="row"
+                    sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.5 }}
                   >
-                    指纹浏览器批量导出预览（AdsPower / 比特）
-                  </Typography>
+                    <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                      指纹浏览器批量导出（AdsPower / 比特）
+                    </Typography>
+                    <FormControlLabel
+                      sx={{ m: 0 }}
+                      control={
+                        <Switch
+                          size="small"
+                          checked={exportVerifiedOnly}
+                          onChange={(e) => setExportVerifiedOnly(e.target.checked)}
+                        />
+                      }
+                      label={
+                        <Typography variant="caption" color="text.secondary">
+                          仅独立已验
+                        </Typography>
+                      }
+                    />
+                  </Stack>
                   <Box
                     component="pre"
                     sx={(theme) => ({
@@ -1038,7 +1328,9 @@ export const PortPoolWorkspace = ({
                     })}
                   >
                     {quickFingerprintPreview ||
-                      '暂无已配置独立端口的专线，请先在上方点击「+ 批量粘贴住宅 IP」。'}
+                      (exportVerifiedOnly
+                        ? '暂无已实测通过且无重复的独立出口，请先点击「一键体检全部端口」。'
+                        : '暂无已配置独立端口的专线，请先在上方点击「+ 批量粘贴住宅 IP」。')}
                   </Box>
                 </Box>
 
@@ -1051,12 +1343,12 @@ export const PortPoolWorkspace = ({
                     onClick={() =>
                       void writeText(quickFingerprintPreview).then(() =>
                         showNotice.success(
-                          `已一键复制全部 ${exportableLines.length} 条指纹浏览器代理`,
+                          `已一键复制 ${exportableLines.length} 条指纹浏览器代理`,
                         ),
                       )
                     }
                   >
-                    一键复制全部 {exportableLines.length} 条
+                    复制 {exportableLines.length} 条
                   </Button>
                   <Button
                     size="small"
@@ -1067,6 +1359,15 @@ export const PortPoolWorkspace = ({
                     导出 .CSV
                   </Button>
                 </Stack>
+                <Button
+                  size="small"
+                  variant="text"
+                  endIcon={<OpenInNewRounded fontSize="inherit" />}
+                  onClick={() => void navigate('/resources?cat=fingerprint')}
+                  sx={{ justifyContent: 'space-between', px: 0.75, fontSize: 12 }}
+                >
+                  需要指纹浏览器？查看 AdsPower 推荐
+                </Button>
               </Stack>
             ) : null}
           </Box>

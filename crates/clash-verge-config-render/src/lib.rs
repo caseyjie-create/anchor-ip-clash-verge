@@ -6,9 +6,10 @@ mod seq;
 mod tun;
 
 pub use fixed_ip::{
-    FIXED_IP_GROUP_NAME, FixedIpConfig, FixedIpRouteProfile, HopEndpoint, HopProxyType, PresetCategory, PresetItem,
-    RESIDENTIAL_PROXY_NAME, VPS_PROXY_NAME, apply_fixed_ip_chain, apply_fixed_ip_chain_with_presets, preset_categories,
-    render_preview_yaml, render_preview_yaml_with_presets, sanitize_domain, sanitize_process_name,
+    ExitLockMode, FIXED_IP_GROUP_NAME, FixedIpConfig, FixedIpRouteProfile, HopEndpoint, HopProxyType, PresetCategory,
+    PresetItem, RESIDENTIAL_PROXY_NAME, VPS_PROXY_NAME, apply_fixed_ip_chain, apply_fixed_ip_chain_with_options,
+    apply_fixed_ip_chain_with_presets, preset_categories, render_preview_yaml, render_preview_yaml_with_presets,
+    sanitize_domain, sanitize_process_name,
 };
 pub use seq::SeqMap;
 
@@ -61,6 +62,7 @@ pub struct RenderSettings {
     pub enable_external_controller: bool,
     pub fixed_ip: Option<FixedIpConfig>,
     pub fixed_ip_presets: Option<Vec<PresetCategory>>,
+    pub fixed_ip_paused_lines: HashSet<std::string::String>,
     #[cfg(not(target_os = "windows"))]
     pub redir_enabled: bool,
     #[cfg(target_os = "linux")]
@@ -662,6 +664,7 @@ pub async fn render<Fut: Future<Output = ScriptOutcome> + Send>(
         enable_external_controller,
         fixed_ip,
         fixed_ip_presets,
+        fixed_ip_paused_lines,
         #[cfg(not(target_os = "windows"))]
         redir_enabled,
         #[cfg(target_os = "linux")]
@@ -720,9 +723,12 @@ pub async fn render<Fut: Future<Output = ScriptOutcome> + Send>(
     let config = ensure_lan_bind_address(config);
 
     let config = match fixed_ip.as_ref() {
-        Some(fixed_ip) if fixed_ip.has_any_ready_chain() => {
-            apply_fixed_ip_chain_with_presets(config, fixed_ip, fixed_ip_presets.as_deref())
-        }
+        Some(fixed_ip) if fixed_ip.has_any_ready_chain() => apply_fixed_ip_chain_with_options(
+            config,
+            fixed_ip,
+            fixed_ip_presets.as_deref(),
+            &fixed_ip_paused_lines,
+        ),
         _ => cleanup_proxy_groups(config),
     };
 

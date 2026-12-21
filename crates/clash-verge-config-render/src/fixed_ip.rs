@@ -12,6 +12,16 @@ pub const FIXED_IP_GROUP_NAME: &str = "固定住宅IP";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum ExitLockMode {
+    #[default]
+    AlertOnly,
+    RegionLock,
+    ExactIpLock,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum HopProxyType {
     #[default]
@@ -112,6 +122,12 @@ pub struct FixedIpRouteProfile {
     pub residential: HopEndpoint,
     #[serde(default = "default_true")]
     pub fail_closed: bool,
+    #[serde(default)]
+    pub exit_lock_mode: ExitLockMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_exit_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_exit_region: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_profile_id: Option<String>,
     #[serde(default)]
@@ -199,6 +215,12 @@ pub struct FixedIpConfig {
     pub residential: HopEndpoint,
     #[serde(default = "default_true")]
     pub fail_closed: bool,
+    #[serde(default)]
+    pub exit_lock_mode: ExitLockMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_exit_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_exit_region: Option<String>,
     /// Rejects HTTP/3 QUIC (UDP/443) so browsers cleanly fall back to TCP/HTTPS through the proxy rules.
     #[serde(default)]
     pub block_quic: bool,
@@ -238,6 +260,9 @@ impl Default for FixedIpConfig {
             vps: default_vps_endpoint(),
             residential: default_residential_endpoint(),
             fail_closed: true,
+            exit_lock_mode: ExitLockMode::AlertOnly,
+            locked_exit_ip: None,
+            locked_exit_region: None,
             block_quic: false,
             block_anthropic_ipv6: false,
             backup_profile_id: None,
@@ -809,6 +834,7 @@ struct ChainSpec<'a> {
     vps: &'a HopEndpoint,
     residential: &'a HopEndpoint,
     fail_closed: bool,
+    paused: bool,
     preset_ids: &'a [String],
     domains: Vec<String>,
     processes: Vec<String>,
@@ -823,9 +849,22 @@ pub fn apply_fixed_ip_chain(config: Mapping, fixed_ip: &FixedIpConfig) -> Mappin
 /// Injects primary and enabled extra fixed IP chains, optionally using a cloud-refreshed preset catalog.
 #[must_use]
 pub fn apply_fixed_ip_chain_with_presets(
+    config: Mapping,
+    fixed_ip: &FixedIpConfig,
+    custom_presets: Option<&[PresetCategory]>,
+) -> Mapping {
+    apply_fixed_ip_chain_with_options(config, fixed_ip, custom_presets, &HashSet::new())
+}
+
+/// Injects primary and enabled extra fixed IP chains while enforcing runtime exit-lock pauses.
+/// Paused lines route their policy groups and dedicated listeners to `REJECT` while keeping the
+/// underlying residential proxy in `proxies` so private exit probes can still verify recovery.
+#[must_use]
+pub fn apply_fixed_ip_chain_with_options(
     mut config: Mapping,
     fixed_ip: &FixedIpConfig,
     custom_presets: Option<&[PresetCategory]>,
+    paused_line_ids: &HashSet<String>,
 ) -> Mapping {
     if !fixed_ip.has_any_ready_chain() {
         return config;
@@ -897,6 +936,7 @@ pub fn apply_fixed_ip_chain_with_presets(
                 vps: &extra.vps,
                 residential: &extra.residential,
                 fail_closed: extra.fail_closed,
+                paused: paused_line_ids.contains(extra.id.as_str()),
                 preset_ids: &extra.preset_ids,
                 domains: collect_domains_from(&extra.preset_ids, &extra.custom_domains, &[], catalog),
                 processes: collect_processes(&extra.process_names),
@@ -923,6 +963,7 @@ pub fn apply_fixed_ip_chain_with_presets(
             vps: &fixed_ip.vps,
             residential: &fixed_ip.residential,
             fail_closed: fixed_ip.fail_closed,
+            paused: paused_line_ids.contains("main"),
             preset_ids: &fixed_ip.preset_ids,
             domains: fixed_ip.collect_domains_with_presets(catalog),
             processes: collect_processes(&fixed_ip.process_names),
@@ -979,6 +1020,10 @@ pub fn apply_fixed_ip_chain_with_presets(
 
     let mut injected_groups = Sequence::with_capacity(chains.len());
     for (chain, first_hop) in chains.iter().zip(first_hops.iter()).rev() {
+        if chain.paused {
+            injected_groups.push(paused_protection_group(&chain.group_name));
+            continue;
+        }
         let fallback = match chain.backup_profile_id {
             Some(id) => chains
                 .iter()
@@ -1111,12 +1156,22 @@ fn inject_dedicated_listeners(config: &mut Mapping, chains: &[ChainSpec<'_>], ge
             account.insert("password".into(), pass.into());
             listener.insert("users".into(), Value::Sequence(vec![Value::Mapping(account)]));
         }
-        // Pin the inbound to the residential proxy even when the user changes the selector.
-        listener.insert("proxy".into(), chain.res_name.clone().into());
+        // Pin the inbound to the residential proxy even when the user changes the selector,
+        // or reject traffic when the line is paused by exit-lock protection.
+        let target_proxy = if chain.paused { "REJECT" } else { chain.res_name.as_str() };
+        listener.insert("proxy".into(), target_proxy.into());
         listeners.push(Value::Mapping(listener));
-        generated_rules.push(format!("IN-NAME,{name},{}", chain.res_name));
+        generated_rules.push(format!("IN-NAME,{name},{target_proxy}"));
     }
     config.insert("listeners".into(), Value::Sequence(listeners));
+}
+
+fn paused_protection_group(name: &str) -> Value {
+    let mut group = Mapping::new();
+    group.insert("name".into(), name.into());
+    group.insert("type".into(), "select".into());
+    group.insert("proxies".into(), Value::Sequence(vec!["REJECT".into()]));
+    Value::Mapping(group)
 }
 
 fn protection_group(name: &str, residential: &str, fallback: Option<&str>) -> Value {
@@ -1555,6 +1610,9 @@ rules:
                 udp: true,
             },
             fail_closed: true,
+            exit_lock_mode: ExitLockMode::AlertOnly,
+            locked_exit_ip: None,
+            locked_exit_region: None,
             block_quic: false,
             block_anthropic_ipv6: false,
             backup_profile_id: None,
@@ -1777,6 +1835,9 @@ rules: [MATCH]",
                 udp: true,
             },
             fail_closed: true,
+            exit_lock_mode: ExitLockMode::AlertOnly,
+            locked_exit_ip: None,
+            locked_exit_region: None,
             backup_profile_id: None,
             preset_ids: vec!["tiktok".to_owned()],
             custom_domains: vec!["shop.uk.example.com".to_owned()],
@@ -1941,6 +2002,9 @@ rules: [MATCH]",
             vps: fixed_ip.vps.clone(),
             residential: fixed_ip.residential.clone(),
             fail_closed: true,
+            exit_lock_mode: ExitLockMode::AlertOnly,
+            locked_exit_ip: None,
+            locked_exit_region: None,
             backup_profile_id: None,
             preset_ids: vec!["tiktok".to_owned()],
             custom_domains: Vec::new(),
@@ -2054,5 +2118,44 @@ rules: [MATCH]",
         let gemini_pos = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,gemini.google.com,固定住宅IP").unwrap();
         let google_excl_pos = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,google.com,PROXY").unwrap();
         assert!(gemini_pos < google_excl_pos, "protected subdomain must precede excluded parent domain");
+    }
+
+    #[test]
+    fn paused_line_blocks_policy_group_and_dedicated_listener_while_keeping_proxy_for_recheck() {
+        let mut fixed = sample_fixed_ip();
+        fixed.local_port = Some(18109);
+        fixed.fail_closed = false;
+        fixed.exit_lock_mode = ExitLockMode::ExactIpLock;
+        fixed.locked_exit_ip = Some("104.222.58.14".to_owned());
+
+        let paused = HashSet::from(["main".to_owned()]);
+        let rendered = apply_fixed_ip_chain_with_options(sample_profile(), &fixed, None, &paused);
+
+        let proxies = rendered["proxies"].as_sequence().unwrap();
+        assert!(
+            proxies.iter().any(|p| p["name"] == RESIDENTIAL_PROXY_NAME),
+            "residential proxy must stay defined so private exit probes can verify recovery"
+        );
+
+        let group = rendered["proxy-groups"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .find(|g| g["name"] == FIXED_IP_GROUP_NAME)
+            .unwrap();
+        assert_eq!(group["type"], "select");
+        assert_eq!(group["proxies"], Value::Sequence(vec!["REJECT".into()]));
+
+        let listener = &rendered["listeners"][0];
+        assert_eq!(listener["port"], 18109);
+        assert_eq!(listener["proxy"], "REJECT");
+
+        let rules: Vec<&str> = rendered["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rules.contains(&"IN-NAME,AnchorIP_In_18109,REJECT"));
     }
 }

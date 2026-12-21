@@ -12,6 +12,8 @@ import {
   LanOutlined,
   LanguageRounded,
   LinkRounded,
+  LockOutlined,
+  OpenInNewRounded,
   PlaylistAddRounded,
   ShieldOutlined,
   TerminalRounded,
@@ -19,6 +21,7 @@ import {
   WarningAmberRounded,
 } from '@mui/icons-material'
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -40,10 +43,18 @@ import useSWR from 'swr'
 import { ChainDiagnosticPanel } from '@/components/fixed-ip/chain-diagnostic-panel'
 import { CliGuardModal } from '@/components/fixed-ip/cli-guard-modal'
 import {
+  evaluateLineStability,
   recordExitIpObservation,
   useExitDriftSummary,
 } from '@/components/fixed-ip/exit-drift-history'
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import {
+  buildBrowserCheckUrl,
+  evaluateExitLock,
+  extractExitRegion,
+  lockModeShortLabel,
+  regionDisplayName,
+} from '@/components/fixed-ip/exit-lock'
 import { ReferenceControl } from '@/components/fixed-ip/exit-reference'
 import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import {
@@ -77,6 +88,10 @@ import {
   useCachedPurity,
 } from '@/components/fixed-ip/purity-cache'
 import { useExitReference } from '@/components/fixed-ip/use-exit-reference'
+import {
+  updateFixedIpLockPause,
+  useFixedIpLockPauses,
+} from '@/components/fixed-ip/use-lock-pauses'
 import { useClashModeController } from '@/hooks/use-clash-mode-controller'
 import {
   useConnectionData,
@@ -93,6 +108,7 @@ import {
   getFixedIpConfig,
   getFixedIpDiagnostics,
   getFixedIpPresetCatalog,
+  saveFixedIpConfig,
   type FixedIpChainReport,
   type FixedIpConfig,
   type PresetCatalogResponse,
@@ -110,6 +126,7 @@ import {
   residentialLine,
   recordedEntry,
 } from '@/utils/connection-route'
+import { openExternalUrl } from '@/utils/open-external-url'
 import parseTraffic from '@/utils/parse-traffic'
 import { processKey } from '@/utils/process-bindings'
 import {
@@ -988,7 +1005,14 @@ function FixedRouteHero({
   const [runningPurity, setRunningPurity] = useState(false)
   const [liveReport, setLiveReport] = useState<FixedIpChainReport | null>(null)
   const [fixingLeak, setFixingLeak] = useState(false)
+  const [confirmingSwap, setConfirmingSwap] = useState(false)
   const { data: drift } = useExitDriftSummary(line.id)
+  const { byLineId: lockPauses, mutate: mutateLockPauses } =
+    useFixedIpLockPauses()
+  const lockPause = lockPauses.get(line.id) ?? null
+  const stability = drift
+    ? evaluateLineStability(drift, { lockPaused: !!lockPause })
+    : null
   const configured = enabled && line.enabled && isLineConfigured(line)
   const primary = line.id === 'main'
   const configure = (step: string) =>
@@ -1022,14 +1046,29 @@ function FixedRouteHero({
     (ruleMode || !!line.localPort)
   const sample = usable ? measured : undefined
   useEffect(() => {
-    if (sample?.confirmed) {
-      recordExitIpObservation(
-        line.id,
-        sample.exitIp,
-        sample.location ?? undefined,
+    if (!sample?.confirmed) return
+    recordExitIpObservation(
+      line.id,
+      sample.exitIp,
+      sample.location ?? undefined,
+    )
+    const lockEval = evaluateExitLock(line, sample, reference.ip)
+    if (lockEval.violated && lockPause?.observedIp !== lockEval.observedIp) {
+      void updateFixedIpLockPause({
+        profileId: line.id,
+        paused: true,
+        reason: lockEval.reason,
+        expectedIp: lockEval.expectedIp,
+        observedIp: lockEval.observedIp,
+        expectedRegion: lockEval.expectedRegion,
+        observedRegion: lockEval.observedRegion,
+      }).catch(() => {})
+    } else if (!lockEval.violated && lockPause) {
+      void updateFixedIpLockPause({ profileId: line.id, paused: false }).catch(
+        () => {},
       )
     }
-  }, [line.id, sample])
+  }, [line, lockPause, reference.ip, sample])
   const expired = useSampleExpired(sample?.checkedAt)
   const verdict = useLineVerdict(line, outbound, view, ruleMode)
   const { policy, evidence } = verdict
@@ -1040,13 +1079,14 @@ function FixedRouteHero({
     policy: policy.state,
     business: apps.business,
     sample,
-    pinned: reference.ip,
+    pinned: line.lockedExitIp || reference.ip,
     fresh: !expired,
     checking: isValidating,
     failed: !!error,
     ready: usable && available && reference.ready && count !== undefined,
     waiting: evidence.waiting,
     strict: line.failClosed && !line.backupProfileId,
+    lockPause,
   })
   const reason = !configured
     ? '专线设置已保留，确认后启用。'
@@ -1079,13 +1119,33 @@ function FixedRouteHero({
       if (report.exitIntel) {
         saveCachedPurity(line.id, report.exitIntel)
         if (report.exitIntel.confirmed) {
-          recordExitIpObservation(
-            line.id,
-            report.exitIntel.exitIp,
+          const loc =
             [report.exitIntel.country, report.exitIntel.city]
               .filter(Boolean)
-              .join(' · ') || undefined,
+              .join(' · ') || undefined
+          recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
+          const lockEval = evaluateExitLock(
+            line,
+            {
+              exitIp: report.exitIntel.exitIp,
+              confirmed: true,
+              location: loc,
+            },
+            reference.ip,
           )
+          if (lockEval.violated) {
+            await updateFixedIpLockPause({
+              profileId: line.id,
+              paused: true,
+              reason: lockEval.reason,
+              expectedIp: lockEval.expectedIp,
+              observedIp: lockEval.observedIp,
+              expectedRegion: lockEval.expectedRegion,
+              observedRegion: lockEval.observedRegion,
+            })
+          } else if (lockPause) {
+            await updateFixedIpLockPause({ profileId: line.id, paused: false })
+          }
         }
       }
       showNotice.info(`${line.name} · ${report.summary}`)
@@ -1204,9 +1264,97 @@ function FixedRouteHero({
   const anyShieldWeak =
     !shieldStrict || !shieldQuic || !shieldAnthropicV6 || (diagnostics && !shieldIpv6Off)
 
+  const handleConfirmSwapAndResume = async () => {
+    if (!configForExport || !lockPause) return
+    const nextIp = lockPause.observedIp || sample?.exitIp || cachedPurity?.exitIp
+    const nextRegion =
+      lockPause.observedRegion || extractExitRegion(location) || line.lockedExitRegion
+    setConfirmingSwap(true)
+    try {
+      const next: FixedIpConfig =
+        line.id === 'main'
+          ? {
+              ...configForExport,
+              lockedExitIp: nextIp ?? configForExport.lockedExitIp,
+              lockedExitRegion: nextRegion ?? configForExport.lockedExitRegion,
+            }
+          : {
+              ...configForExport,
+              extraProfiles: configForExport.extraProfiles.map((p) =>
+                p.id === line.id
+                  ? {
+                      ...p,
+                      lockedExitIp: nextIp ?? p.lockedExitIp,
+                      lockedExitRegion: nextRegion ?? p.lockedExitRegion,
+                    }
+                  : p,
+              ),
+            }
+      const saved = await saveFixedIpConfig(next)
+      if (nextIp) reference.save(nextIp)
+      await Promise.all([
+        mutateConfig(saved, false),
+        mutateLockPauses(),
+      ])
+      showNotice.success(`已确认新出口并恢复「${line.name}」`)
+    } catch (err) {
+      showNotice.error(`恢复专线失败：${errorDetail(err)}`)
+    } finally {
+      setConfirmingSwap(false)
+    }
+  }
+
   return (
     <section aria-label="固定专线驾驶舱">
-      {reason && (
+      {lockPause && (
+        <Alert
+          severity="error"
+          icon={<LockOutlined />}
+          sx={{ mb: 1.5, borderRadius: 2 }}
+          action={
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <Button
+                size="small"
+                color="inherit"
+                loading={isValidating}
+                onClick={() => void check().catch(() => {})}
+              >
+                重新检测
+              </Button>
+              <Button
+                size="small"
+                color="inherit"
+                variant="outlined"
+                loading={confirmingSwap}
+                onClick={() => void handleConfirmSwapAndResume()}
+              >
+                确认更换出口
+              </Button>
+              <Button
+                size="small"
+                color="inherit"
+                onClick={() => void navigate('/resources?cat=residential')}
+              >
+                检查服务商
+              </Button>
+            </Stack>
+          }
+        >
+          <Typography variant="body2" sx={{ fontWeight: 700 }}>
+            已暂停「{line.name}」· 出口与{lockModeShortLabel(line.exitLockMode)}基准不一致，受保护应用与独立端口已暂停联网
+          </Typography>
+          <Typography variant="caption" sx={{ display: 'block', mt: 0.25 }}>
+            {masked
+              ? '已隐藏公网地址；请重新检测或确认更换基准后恢复。'
+              : lockPause.expectedIp && lockPause.observedIp
+                ? `原锁定出口：${lockPause.expectedIp} → 实测新出口：${lockPause.observedIp}`
+                : lockPause.expectedRegion && lockPause.observedRegion
+                  ? `原锁定地区：${regionDisplayName(lockPause.expectedRegion)} → 实测地区：${regionDisplayName(lockPause.observedRegion)}`
+                  : lockPause.reason}
+          </Typography>
+        </Alert>
+      )}
+      {!lockPause && reason && (
         <div className="line-note" role="status" style={{ marginTop: 0, marginBottom: 10 }}>
           <span>
             {masked && verdict.fallback
@@ -1296,20 +1444,36 @@ function FixedRouteHero({
         </div>
 
         {/* Right Floating Exit Telemetry & Purity Card */}
-        <div className="v2-telemetry-card">
+        <div
+          className="v2-telemetry-card"
+          data-paused={lockPause ? 'true' : undefined}
+        >
           <Stack spacing={1.25}>
             <Stack
               direction="row"
-              spacing={0.75}
+              spacing={0.5}
+              useFlexGap
               sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
             >
-              <Chip
-                size="small"
-                color="primary"
-                variant="outlined"
-                label={modeBadgeLabel}
-                sx={{ fontWeight: 700, fontSize: 11 }}
-              />
+              <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                <Chip
+                  size="small"
+                  color="primary"
+                  variant="outlined"
+                  label={modeBadgeLabel}
+                  sx={{ fontWeight: 700, fontSize: 11 }}
+                />
+                {line.exitLockMode !== 'alertOnly' && (
+                  <Chip
+                    size="small"
+                    icon={<LockOutlined sx={{ fontSize: 13 }} />}
+                    color={lockPause ? 'error' : 'success'}
+                    variant={lockPause ? 'filled' : 'outlined'}
+                    label={lockModeShortLabel(line.exitLockMode)}
+                    sx={{ fontWeight: 700, fontSize: 11 }}
+                  />
+                )}
+              </Stack>
               <span
                 className="line-health"
                 data-tone={health.tone}
@@ -1373,17 +1537,13 @@ function FixedRouteHero({
                   )}
                   <Chip
                     size="small"
-                    variant="outlined"
-                    color={
-                      !drift || drift.level === 'ok'
-                        ? 'success'
-                        : drift.level === 'notice'
-                          ? 'info'
-                          : drift.level === 'warn'
-                            ? 'warning'
-                            : 'error'
+                    variant={
+                      stability?.state === 'lock_violated'
+                        ? 'filled'
+                        : 'outlined'
                     }
-                    label={drift?.label ?? '30天无漂移记录'}
+                    color={stability?.color ?? 'default'}
+                    label={stability?.label ?? '尚未检测'}
                     onClick={() => setCliGuardOpen(true)}
                     sx={{ height: 20, fontSize: 10.5, cursor: 'pointer' }}
                   />
@@ -1417,27 +1577,59 @@ function FixedRouteHero({
             </Stack>
 
             {configured && (
-              <Stack
-                direction="row"
-                spacing={0.5}
-                sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
-              >
-                <MonitorToggle
-                  port={line.localPort}
-                  profileId={primary ? undefined : line.id}
-                  compact
-                />
-                <ReferenceControl
-                  reference={reference}
-                  sampleIp={
-                    sample?.confirmed &&
-                    !expired &&
-                    policy.state === 'primary' &&
-                    !isValidating
-                      ? sample.exitIp
-                      : undefined
+              <Stack spacing={0.5}>
+                <Stack
+                  direction="row"
+                  spacing={0.5}
+                  sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+                >
+                  <MonitorToggle
+                    port={line.localPort}
+                    profileId={primary ? undefined : line.id}
+                    compact
+                  />
+                  <ReferenceControl
+                    line={line}
+                    reference={reference}
+                    sampleIp={
+                      sample?.confirmed &&
+                      !expired &&
+                      (policy.state === 'primary' || !!lockPause) &&
+                      !isValidating
+                        ? sample.exitIp
+                        : undefined
+                    }
+                    sampleLocation={location}
+                  />
+                </Stack>
+                <Button
+                  size="small"
+                  variant="text"
+                  fullWidth
+                  endIcon={<OpenInNewRounded sx={{ fontSize: 13 }} />}
+                  onClick={() =>
+                    void openExternalUrl(
+                      buildBrowserCheckUrl(
+                        sample?.exitIp ??
+                          cachedPurity?.exitIp ??
+                          line.lockedExitIp ??
+                          reference.ip,
+                        line.name,
+                      ),
+                    )
                   }
-                />
+                  sx={{
+                    justifyContent: 'space-between',
+                    px: 1,
+                    py: 0.35,
+                    fontSize: 12,
+                    borderRadius: 1.5,
+                    border: '1px dashed',
+                    borderColor: 'divider',
+                  }}
+                >
+                  在浏览器打开 anchor-ip.cc/check 验证真实出口
+                </Button>
               </Stack>
             )}
           </Stack>

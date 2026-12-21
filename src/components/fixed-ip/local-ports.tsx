@@ -17,19 +17,28 @@ import {
   Typography,
 } from '@mui/material'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
-import { useEffect, useState } from 'react'
-import useSWR from 'swr'
+import { useEffect, useRef, useState } from 'react'
+import useSWR, { useSWRConfig } from 'swr'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import {
   getFixedIpConfig,
   getLocalLanIps,
+  saveFixedIpConfig,
+  type ExitLockMode,
+  type FixedIpConfig,
   type HopEndpoint,
 } from '@/services/cmds'
-import { showNotice } from '@/services/notice-service'
+import { errorDetail, showNotice } from '@/services/notice-service'
 import { isLineConfigured } from '@/utils/connection-route'
 
 import { recordExitIpObservation } from './exit-drift-history'
+import {
+  evaluateExitLock,
+  extractExitRegion,
+  lockModeShortLabel,
+  regionDisplayName,
+} from './exit-lock'
 import {
   sampleExit,
   useExitRoutes,
@@ -37,6 +46,11 @@ import {
   useSampleExpired,
   useExitTarget,
 } from './line-status'
+import {
+  LOCK_PAUSES_SWR_KEY,
+  updateFixedIpLockPause,
+  useFixedIpLockPauses,
+} from './use-lock-pauses'
 
 type Line = { port?: number; profileId?: string }
 
@@ -76,14 +90,23 @@ const ExitMonitor = ({
   profileId,
   name,
   residential,
+  exitLockMode,
+  lockedExitIp,
+  lockedExitRegion,
+  recheckEpoch,
 }: Line & {
   name: string
   residential: Pick<HopEndpoint, 'server' | 'port' | 'username'>
+  exitLockMode?: ExitLockMode
+  lockedExitIp?: string
+  lockedExitRegion?: string
+  recheckEpoch: number
 }) => {
   const { data: enabled } = useMonitor(profileId, port)
   const { key: sampleKey } = useExitTarget({ port, profileId })
   const savedKey = baselineKey(profileId, port, residential)
-  return enabled ? (
+  const lockActive = (exitLockMode ?? 'alertOnly') !== 'alertOnly'
+  return enabled || lockActive ? (
     <ActiveMonitor
       key={savedKey}
       savedKey={savedKey}
@@ -91,6 +114,10 @@ const ExitMonitor = ({
       port={port}
       sampleKey={sampleKey}
       name={name}
+      exitLockMode={exitLockMode}
+      lockedExitIp={lockedExitIp}
+      lockedExitRegion={lockedExitRegion}
+      recheckEpoch={recheckEpoch}
     />
   ) : null
 }
@@ -101,12 +128,24 @@ const ActiveMonitor = ({
   port,
   sampleKey,
   name,
+  exitLockMode,
+  lockedExitIp,
+  lockedExitRegion,
+  recheckEpoch,
 }: Line & {
   savedKey: string
   name: string
   sampleKey: ReturnType<typeof useExitTarget>['key']
+  exitLockMode?: ExitLockMode
+  lockedExitIp?: string
+  lockedExitRegion?: string
+  recheckEpoch: number
 }) => {
+  const lineId = profileId ?? 'main'
   const { masked } = useRoutePrivacy()
+  const { mutate: globalMutate } = useSWRConfig()
+  const { byLineId: pausesByLine } = useFixedIpLockPauses()
+  const activePause = pausesByLine.get(lineId)
   const [baseline, setBaseline] = useState<string | null>(() => {
     try {
       return localStorage.getItem(savedKey)
@@ -119,7 +158,15 @@ const ActiveMonitor = ({
     error: unknown
     checkedAt?: number
   }>()
-  const { data: result } = useSWR(
+  const [confirmingNewExit, setConfirmingNewExit] = useState(false)
+  const lastEnforcedRef = useRef<string>('')
+  const prevEpochRef = useRef(recheckEpoch)
+
+  const {
+    data: result,
+    isValidating,
+    mutate: recheck,
+  } = useSWR(
     sampleKey,
     sampleKey
       ? () =>
@@ -134,19 +181,28 @@ const ActiveMonitor = ({
       revalidateOnFocus: false,
     },
   )
+
+  useEffect(() => {
+    if (recheckEpoch === prevEpochRef.current) return
+    prevEpochRef.current = recheckEpoch
+    if (sampleKey) {
+      void recheck()
+    }
+  }, [recheck, recheckEpoch, sampleKey])
+
   const error = result && 'error' in result ? result.error : undefined
   const data = result && 'exitIp' in result ? result : undefined
-  const activeBaseline = baseline ?? (data?.confirmed ? data.exitIp : null)
+  const effectiveBaseline = lockedExitIp || baseline || (data?.confirmed ? data.exitIp : null)
   const change =
-    data?.confirmed && activeBaseline && activeBaseline !== data.exitIp
-      ? { from: activeBaseline, to: data.exitIp }
+    data?.confirmed && effectiveBaseline && effectiveBaseline !== data.exitIp
+      ? { from: effectiveBaseline, to: data.exitIp }
       : undefined
   const changeId = change ? `${change.from}->${change.to}` : undefined
 
   useEffect(() => {
     if (error || !data?.confirmed) return
     recordExitIpObservation(
-      profileId ?? 'main',
+      lineId,
       data.exitIp,
       data.location ?? undefined,
     )
@@ -159,17 +215,146 @@ const ActiveMonitor = ({
         // Ignore storage write errors.
       }
     }
-  }, [baseline, data, error, profileId, savedKey])
 
-  const acceptNewBaseline = () => {
-    if (!change) return
+    const evaluation = evaluateExitLock(
+      { exitLockMode, lockedExitIp, lockedExitRegion },
+      data,
+      baseline,
+    )
+    if (evaluation.violated) {
+      const sig = `pause:${lineId}:${evaluation.observedIp}:${evaluation.observedRegion ?? ''}`
+      if (
+        lastEnforcedRef.current !== sig &&
+        activePause?.observedIp !== evaluation.observedIp
+      ) {
+        lastEnforcedRef.current = sig
+        void updateFixedIpLockPause({
+          profileId: lineId,
+          paused: true,
+          reason: evaluation.reason,
+          expectedIp: evaluation.expectedIp,
+          observedIp: evaluation.observedIp,
+          expectedRegion: evaluation.expectedRegion,
+          observedRegion: evaluation.observedRegion,
+        })
+          .then(() => {
+            showNotice.error(
+              `「${name}」触发${lockModeShortLabel(exitLockMode)}保护，已自动暂停该专线联网`,
+            )
+          })
+          .catch((err) => {
+            showNotice.error(`暂停专线失败：${errorDetail(err)}`)
+          })
+      }
+    } else if (activePause) {
+      const sig = `resume:${lineId}:${data.exitIp}`
+      if (lastEnforcedRef.current !== sig) {
+        lastEnforcedRef.current = sig
+        void updateFixedIpLockPause({ profileId: lineId, paused: false })
+          .then(() => {
+            showNotice.success(`「${name}」实测出口已恢复一致，专线已自动解除暂停`)
+          })
+          .catch(() => {})
+      }
+    }
+  }, [
+    activePause,
+    baseline,
+    data,
+    error,
+    exitLockMode,
+    lineId,
+    lockedExitIp,
+    lockedExitRegion,
+    name,
+    savedKey,
+  ])
+
+  const acceptNewBaseline = async () => {
+    const newIp = data?.exitIp || activePause?.observedIp || change?.to
+    if (!newIp) return
     try {
-      localStorage.setItem(savedKey, change.to)
+      localStorage.setItem(savedKey, newIp)
     } catch {
       // Ignore storage write errors.
     }
-    setBaseline(change.to)
+    setBaseline(newIp)
     setDismissedChange(undefined)
+
+    if ((exitLockMode ?? 'alertOnly') !== 'alertOnly' || activePause) {
+      setConfirmingNewExit(true)
+      try {
+        const cfg: FixedIpConfig = await getFixedIpConfig()
+        const newRegion =
+          extractExitRegion(data?.location) || activePause?.observedRegion || lockedExitRegion
+        const next: FixedIpConfig =
+          lineId === 'main'
+            ? {
+                ...cfg,
+                lockedExitIp: newIp,
+                lockedExitRegion: newRegion ?? undefined,
+              }
+            : {
+                ...cfg,
+                extraProfiles: cfg.extraProfiles.map((p) =>
+                  p.id === lineId
+                    ? {
+                        ...p,
+                        lockedExitIp: newIp,
+                        lockedExitRegion: newRegion ?? undefined,
+                      }
+                    : p,
+                ),
+              }
+        const saved = await saveFixedIpConfig(next)
+        await globalMutate('getFixedIpConfig', saved, { revalidate: false })
+        await globalMutate(LOCK_PAUSES_SWR_KEY)
+        showNotice.success(`已确认新出口基准并恢复「${name}」`)
+      } catch (err) {
+        showNotice.error(`更新基准并恢复失败：${errorDetail(err)}`)
+      } finally {
+        setConfirmingNewExit(false)
+      }
+    }
+  }
+
+  if (activePause) {
+    return (
+      <Alert
+        severity="error"
+        sx={{ py: 0.25 }}
+        action={
+          <Stack direction="row" spacing={0.5}>
+            <Button
+              size="small"
+              color="inherit"
+              disabled={isValidating}
+              onClick={() => void recheck()}
+            >
+              重新检测
+            </Button>
+            <Button
+              size="small"
+              color="inherit"
+              variant="outlined"
+              disabled={confirmingNewExit}
+              onClick={() => void acceptNewBaseline()}
+            >
+              确认更换并恢复
+            </Button>
+          </Stack>
+        }
+      >
+        已暂停「{name}」·{' '}
+        {masked
+          ? '出口与锁定基准不一致，已暂停该专线联网'
+          : activePause.expectedIp && activePause.observedIp
+            ? `出口 IP 变化（${activePause.expectedIp} → ${activePause.observedIp}），相关应用与端口已暂停联网`
+            : activePause.expectedRegion && activePause.observedRegion
+              ? `出口地区漂移（${regionDisplayName(activePause.expectedRegion)} → ${regionDisplayName(activePause.observedRegion)}），已暂停联网`
+              : activePause.reason}
+      </Alert>
+    )
   }
 
   const errorDismissed =
@@ -184,7 +369,7 @@ const ActiveMonitor = ({
       sx={{ py: 0 }}
       action={
         change ? (
-          <Button size="small" color="inherit" onClick={acceptNewBaseline}>
+          <Button size="small" color="inherit" onClick={() => void acceptNewBaseline()}>
             设为新基准
           </Button>
         ) : undefined
@@ -212,6 +397,75 @@ const ExitRoutesPoller = () => {
 
 export const ExitMonitors = () => {
   const { data } = useSWR('getFixedIpConfig', getFixedIpConfig)
+  const [recheckEpoch, setRecheckEpoch] = useState(0)
+  const lastTickRef = useRef(0)
+  const lastLanSigRef = useRef<string | null>(null)
+  const debounceTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!data?.enabled) return
+    const scheduleRecheck = (triggerLabel: string) => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current)
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null
+        setRecheckEpoch((n) => n + 1)
+        const activeCount =
+          (isLineConfigured(data) ? 1 : 0) +
+          data.extraProfiles.filter((p) => p.enabled && isLineConfigured(p))
+            .length
+        if (activeCount > 0) {
+          showNotice.info(
+            `${triggerLabel}，正在自动复检 ${activeCount} 条固定专线出口`,
+          )
+        }
+      }, 2500)
+    }
+
+    const onOnline = () => scheduleRecheck('网络已重新连接')
+    window.addEventListener('online', onOnline)
+
+    // Detect OS sleep/hibernation wake-up via monotonic wall-clock jump (>45s across 15s tick).
+    lastTickRef.current = Date.now()
+    const wakeTimer = window.setInterval(() => {
+      const now = Date.now()
+      const gap = now - lastTickRef.current
+      lastTickRef.current = now
+      if (gap > 45_000) {
+        scheduleRecheck('检测到系统唤醒')
+      }
+    }, 15_000)
+
+    // Detect Wi-Fi / hotspot / interface switching via local LAN IP changes.
+    let disposed = false
+    const checkLan = async () => {
+      try {
+        const ips = await getLocalLanIps()
+        if (disposed) return
+        const sig = [...ips].sort().join(',')
+        if (lastLanSigRef.current !== null && lastLanSigRef.current !== sig) {
+          scheduleRecheck('检测到网络接口变化')
+        }
+        lastLanSigRef.current = sig
+      } catch {
+        // Ignore transient interface lookup errors.
+      }
+    }
+    void checkLan()
+    const lanTimer = window.setInterval(() => void checkLan(), 30_000)
+
+    return () => {
+      disposed = true
+      window.removeEventListener('online', onOnline)
+      window.clearInterval(wakeTimer)
+      window.clearInterval(lanTimer)
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current)
+      }
+    }
+  }, [data])
+
   if (!data?.enabled) return null
   return (
     <>
@@ -221,6 +475,10 @@ export const ExitMonitors = () => {
           port={data.localPort}
           name="主专线"
           residential={data.residential}
+          exitLockMode={data.exitLockMode}
+          lockedExitIp={data.lockedExitIp}
+          lockedExitRegion={data.lockedExitRegion}
+          recheckEpoch={recheckEpoch}
           key={monitorKey(undefined, data.localPort)}
         />
       )}
@@ -234,6 +492,10 @@ export const ExitMonitors = () => {
               port={p.localPort}
               name={p.name}
               residential={p.residential}
+              exitLockMode={p.exitLockMode}
+              lockedExitIp={p.lockedExitIp}
+              lockedExitRegion={p.lockedExitRegion}
+              recheckEpoch={recheckEpoch}
             />
           ),
       )}

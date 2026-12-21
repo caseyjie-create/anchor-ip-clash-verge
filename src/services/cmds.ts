@@ -26,11 +26,13 @@ export type {
   AiSocialProbeResult,
   BucketBytes,
   ExitIpIntelligence,
+  ExitLockMode,
   ExitRoutes,
   FixedIpChainReport,
   FixedIpConfig_Serialize as FixedIpConfig,
   FixedIpDiagnostics,
   FixedIpExitCheckResult,
+  FixedIpLockPause,
   FixedIpRouteProfile_Serialize as FixedIpRouteProfile,
   HopDiagnosticStage,
   HopEndpoint_Serialize as HopEndpoint,
@@ -617,6 +619,30 @@ export async function verifyFixedIpExit(
     outbound ?? null,
     revision ?? null,
     family ?? null,
+  )
+}
+
+export async function getFixedIpLockPauses() {
+  return commands.getFixedIpLockPauses()
+}
+
+export async function setFixedIpLockPause(params: {
+  profileId: string
+  paused: boolean
+  reason?: string | null
+  expectedIp?: string | null
+  observedIp?: string | null
+  expectedRegion?: string | null
+  observedRegion?: string | null
+}) {
+  return commands.setFixedIpLockPause(
+    params.profileId,
+    params.paused,
+    params.reason ?? null,
+    params.expectedIp ?? null,
+    params.observedIp ?? null,
+    params.expectedRegion ?? null,
+    params.observedRegion ?? null,
   )
 }
 

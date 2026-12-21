@@ -32,7 +32,12 @@ import { openExternalUrl } from '@/utils/open-external-url'
 
 import './resources.scss'
 
-type CategoryFilter = 'all' | 'residential' | 'vps' | 'airport'
+type CategoryFilter =
+  | 'all'
+  | 'residential'
+  | 'vps'
+  | 'airport'
+  | 'fingerprint'
 
 const recommendationTags = ['稳定', '便宜', '国内友好'] as const
 
@@ -41,6 +46,7 @@ const VALID_FILTERS = new Set<CategoryFilter>([
   'residential',
   'vps',
   'airport',
+  'fingerprint',
 ])
 
 const SOURCE_LABELS = {
@@ -59,6 +65,7 @@ const featured: Record<string, string[]> = {
   residential: ['cliproxy'],
   vps: ['racknerd', 'bandwagonhost'],
   airport: ['wgetcloud', 'tag-internet'],
+  fingerprint: ['adspower'],
 }
 const isFeatured = (group: string, id: string) =>
   featured[group]?.includes(id) ?? false
@@ -220,9 +227,11 @@ const ResourcesPage = ({
                 : void navigate(
                     activeFilter === 'airport'
                       ? '/profile?import=url'
-                      : activeFilter === 'all'
-                        ? '/fixed-ip'
-                        : '/fixed-ip?step=' + activeFilter,
+                      : activeFilter === 'fingerprint'
+                        ? '/fixed-ip?tab=multi'
+                        : activeFilter === 'all'
+                          ? '/fixed-ip'
+                          : '/fixed-ip?step=' + activeFilter,
                   )
             }
           >
@@ -232,6 +241,7 @@ const ResourcesPage = ({
                   airport: '导入订阅',
                   vps: '填写跳板',
                   residential: '填写住宅 IP',
+                  fingerprint: '去端口池批量配置',
                   all: '去配置固定专线',
                 }[activeFilter]}
           </Button>
@@ -247,13 +257,14 @@ const ResourcesPage = ({
                 aria-pressed={activeFilter === 'all'}
                 onClick={() => handleFilterChange('all')}
               >
-                全部服务
+                全部
               </button>
               {(
                 [
-                  ['residential', '住宅 IP（免VPS必备）'],
-                  ['airport', '机场订阅（第一跳）'],
-                  ['vps', '跳板 VPS（三跳按需）'],
+                  ['residential', '静态住宅 IP'],
+                  ['fingerprint', '指纹浏览器'],
+                  ['airport', '机场订阅'],
+                  ['vps', '跳板 VPS'],
                 ] as const
               ).map(([category, label]) => (
                 <button
@@ -302,10 +313,12 @@ const ResourcesPage = ({
               {
                 residential:
                   'V2.0 支持「免 VPS 极简两跳」：直接购买账密型静态住宅 IP，粘贴进固定专线 1 分钟即用；白名单型可配合跳板 VPS。',
+                fingerprint:
+                  '多账号跨境店铺与海外社媒矩阵推荐配合独立指纹浏览器；在「端口池 · 指纹浏览器」批量生成 :18101+ 端口后一键导入。',
                 airport:
                   '已有订阅可直接导入作为固定专线第一跳入口；国内访问海外住宅代理时优先选稳定低延迟节点。',
                 vps: '仅「三跳白名单架构」或需要自建固定跳板 IP 时按需选购，小白推荐的免 VPS 模式可跳过。',
-                all: 'V2.0 推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；需要 IP 白名单免密住宅时再按需加购跳板 VPS。',
+                all: '推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；多账号运营可按需搭配指纹浏览器，白名单住宅再加购跳板 VPS。',
               }[activeFilter]
             }
           </Typography>

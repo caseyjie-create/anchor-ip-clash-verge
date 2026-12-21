@@ -153,6 +153,7 @@ function line(
       port: 8443,
     },
     failClosed: true,
+    exitLockMode: 'alertOnly' as const,
     presetIds: [],
     customDomains: [],
     processNames: [process],

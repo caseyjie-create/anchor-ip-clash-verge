@@ -9,7 +9,8 @@ use crate::core::vps_deploy::{VpsDeployRequest, VpsDeployResult, VpsMaintainRequ
 use crate::core::{CoreManager, handle};
 use crate::feat;
 use clash_verge_config_render::{
-    FixedIpConfig, PresetCategory, preset_categories, render_preview_yaml_with_presets, sanitize_domain,
+    FIXED_IP_GROUP_NAME, FixedIpConfig, PresetCategory, RESIDENTIAL_PROXY_NAME, preset_categories,
+    render_preview_yaml_with_presets, sanitize_domain,
 };
 use clash_verge_logging::{Type, logging};
 use serde::Serialize;
@@ -89,6 +90,7 @@ pub(super) async fn apply_fixed_ip_locked(
     });
     draft.apply();
     drop(draft);
+    fixed_ip::reconcile_lock_pauses_on_save(&previous, &config);
 
     let apply = CoreManager::global().update_config_forced();
     let result = if recovery {
@@ -109,6 +111,14 @@ pub(super) async fn apply_fixed_ip_locked(
                 return Err(err).with_error_code("FIXED_IP_SAVE_FAILED");
             }
             handle::Handle::refresh_clash();
+            if previous.enabled != config.enabled
+                || previous.use_three_hop != config.use_three_hop
+                || previous.skip_vps_hop != config.skip_vps_hop
+                || previous.local_port != config.local_port
+                || previous.extra_profiles.len() != config.extra_profiles.len()
+            {
+                crate::core::telemetry::notify_fixed_ip_changed();
+            }
             Ok(config)
         }
         Ok(outcome) => {
@@ -420,6 +430,10 @@ async fn dedicated_witness(
     if port.is_none() {
         return Ok(None);
     }
+    let cfg = Config::fixed_ip().await.data_arc();
+    if fixed_ip::is_outbound_paused(&cfg, outbound) {
+        return Ok(None);
+    }
     let (proxy, address) = selected_proxy(revision, outbound).await?;
     if expected != address {
         return Err(route_changed());
@@ -436,7 +450,11 @@ async fn probe_path(
     if routes.revision != revision {
         return Err(route_changed());
     }
-    let (proxy, expected) = if let Some(port) = port {
+    let paused_outbound = {
+        let cfg = Config::fixed_ip().await.data_arc();
+        fixed_ip::is_outbound_paused(&cfg, outbound)
+    };
+    let (proxy, expected) = if let Some(port) = port.filter(|_| !paused_outbound) {
         let base = handle::Handle::mihomo().get_base_config().await.stringify_err()?;
         if !matches!(base.mode, tauri_plugin_mihomo::models::ClashMode::Rule) {
             return Err(super::coded_error("EXIT_CHECK_MODE", "请在规则模式下验证所选出口"));
@@ -721,4 +739,116 @@ pub fn launch_proxy_terminal(
             .with_error_code("TERMINAL_LAUNCH_FAILED")?;
         Ok(())
     }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_fixed_ip_lock_pauses() -> Vec<fixed_ip::FixedIpLockPause> {
+    fixed_ip::list_lock_pauses()
+}
+
+async fn close_connections_for_line(cfg: &FixedIpConfig, profile_id: &str) {
+    let targets: Vec<String> = if profile_id == "main" {
+        vec![FIXED_IP_GROUP_NAME.to_owned(), RESIDENTIAL_PROXY_NAME.to_owned()]
+    } else if let Some(profile) = cfg.extra_profiles.iter().find(|p| p.id == profile_id) {
+        vec![profile.group_name(), profile.residential_proxy_name()]
+    } else {
+        return;
+    };
+    let mihomo = handle::Handle::mihomo();
+    let Ok(snapshot) = mihomo.get_connections().await else {
+        return;
+    };
+    let matching_ids: Vec<String> = snapshot
+        .connections
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|conn| {
+            conn.chains.iter().any(|chain| {
+                targets
+                    .iter()
+                    .any(|target| chain == target || chain.starts_with(&format!("{target} #")))
+            })
+        })
+        .map(|conn| conn.id)
+        .collect();
+    futures::future::join_all(matching_ids.into_iter().map(|id| async move {
+        if let Err(err) = mihomo.close_connection(&id).await {
+            logging!(warn, Type::Core, "Failed to close paused fixed-IP connection {id}: {err}");
+        }
+    }))
+    .await;
+}
+
+#[tauri::command]
+#[specta::specta]
+#[allow(clippy::too_many_arguments)]
+pub async fn set_fixed_ip_lock_pause(
+    profile_id: String,
+    paused: bool,
+    reason: Option<String>,
+    expected_ip: Option<String>,
+    observed_ip: Option<String>,
+    expected_region: Option<String>,
+    observed_region: Option<String>,
+) -> CmdResult<Vec<fixed_ip::FixedIpLockPause>> {
+    let line_id = if profile_id.trim().is_empty() {
+        "main".to_owned()
+    } else {
+        profile_id.trim().to_owned()
+    };
+    let lock = Config::lock_config_write().await;
+    let cfg = (**Config::fixed_ip().await.latest_arc()).clone();
+    let was_paused = fixed_ip::is_line_paused(&line_id);
+    let previous_entry = fixed_ip::list_lock_pauses()
+        .into_iter()
+        .find(|item| item.profile_id == line_id);
+
+    let updated = if paused {
+        fixed_ip::set_line_lock_pause(fixed_ip::FixedIpLockPause {
+            profile_id: line_id.clone(),
+            paused_at: chrono::Utc::now().timestamp_millis(),
+            reason: reason
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "出口与锁定基准不一致，已暂停该专线".to_owned()),
+            expected_ip: expected_ip.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            observed_ip: observed_ip.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            expected_region: expected_region.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            observed_region: observed_region.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        })
+    } else {
+        fixed_ip::clear_line_lock_pause(&line_id)
+    };
+
+    if cfg.enabled && was_paused != paused {
+        match CoreManager::global().update_config_forced().await {
+            Ok(outcome) if outcome.is_valid() => {
+                if paused {
+                    close_connections_for_line(&cfg, &line_id).await;
+                }
+                handle::Handle::refresh_clash();
+            }
+            other => {
+                if let Some(prev) = previous_entry {
+                    fixed_ip::set_line_lock_pause(prev);
+                } else {
+                    fixed_ip::clear_line_lock_pause(&line_id);
+                }
+                drop(lock);
+                return match other {
+                    Ok(outcome) => Err(super::coded_error(
+                        "FIXED_IP_LOCK_PAUSE_FAILED",
+                        format!("切换专线锁定暂停状态失败：{outcome}"),
+                    )),
+                    Err(err) => Err(err).with_error_code("FIXED_IP_LOCK_PAUSE_FAILED"),
+                };
+            }
+        }
+    } else if cfg.enabled && paused {
+        close_connections_for_line(&cfg, &line_id).await;
+    }
+
+    drop(lock);
+    Ok(updated)
 }

@@ -244,6 +244,7 @@ export const BatchResidentialModal = ({
         udp: row.proxyType === 'socks5',
       },
       failClosed: true,
+      exitLockMode: 'alertOnly' as const,
       presetIds: [],
       customDomains: [],
       processNames: [],

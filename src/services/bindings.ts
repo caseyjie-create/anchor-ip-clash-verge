@@ -223,6 +223,26 @@ export const commands = {
       revision,
       family,
     }),
+  getFixedIpLockPauses: () =>
+    __TAURI_INVOKE<FixedIpLockPause_Serialize[]>('get_fixed_ip_lock_pauses'),
+  setFixedIpLockPause: (
+    profileId: string,
+    paused: boolean,
+    reason: string | null,
+    expectedIp: string | null,
+    observedIp: string | null,
+    expectedRegion: string | null,
+    observedRegion: string | null,
+  ) =>
+    __TAURI_INVOKE<FixedIpLockPause_Serialize[]>('set_fixed_ip_lock_pause', {
+      profileId,
+      paused,
+      reason,
+      expectedIp,
+      observedIp,
+      expectedRegion,
+      observedRegion,
+    }),
   deployVpsGost: (request: VpsDeployRequest_Deserialize) =>
     __TAURI_INVOKE<VpsDeployResult>('deploy_vps_gost', { request }),
   maintainVpsGost: (request: VpsMaintainRequest_Deserialize) =>
@@ -546,6 +566,8 @@ export type ExitIpIntelligence_Serialize = {
   provider: string
 }
 
+export type ExitLockMode = 'alertOnly' | 'regionLock' | 'exactIpLock'
+
 export type ExitRoutes = {
   revision: string
   dialers: { [key in string]: string }
@@ -601,6 +623,9 @@ export type FixedIpConfig_Deserialize = {
   vps?: HopEndpoint_Deserialize
   residential?: HopEndpoint_Deserialize
   failClosed?: boolean
+  exitLockMode?: ExitLockMode
+  lockedExitIp?: string | null
+  lockedExitRegion?: string | null
   /**  Rejects HTTP/3 QUIC (UDP/443) so browsers cleanly fall back to TCP/HTTPS through the proxy rules. */
   blockQuic?: boolean
   /**  Rejects Anthropic's IPv6 block (`2607:6bc0::/32`) so IPv4-only residential proxies do not return 502. */
@@ -631,6 +656,9 @@ export type FixedIpConfig_Serialize = {
   vps: HopEndpoint_Serialize
   residential: HopEndpoint_Serialize
   failClosed: boolean
+  exitLockMode: ExitLockMode
+  lockedExitIp?: string
+  lockedExitRegion?: string
   /**  Rejects HTTP/3 QUIC (UDP/443) so browsers cleanly fall back to TCP/HTTPS through the proxy rules. */
   blockQuic: boolean
   /**  Rejects Anthropic's IPv6 block (`2607:6bc0::/32`) so IPv4-only residential proxies do not return 502. */
@@ -702,6 +730,30 @@ export type FixedIpExitCheckResult_Serialize = {
   location: string | null
 }
 
+export type FixedIpLockPause =
+  | FixedIpLockPause_Serialize
+  | FixedIpLockPause_Deserialize
+
+export type FixedIpLockPause_Deserialize = {
+  profileId: string
+  pausedAt: number
+  reason: string
+  expectedIp?: string | null
+  observedIp?: string | null
+  expectedRegion?: string | null
+  observedRegion?: string | null
+}
+
+export type FixedIpLockPause_Serialize = {
+  profileId: string
+  pausedAt: number
+  reason: string
+  expectedIp: string | null
+  observedIp: string | null
+  expectedRegion: string | null
+  observedRegion: string | null
+}
+
 /**  Additional fixed residential IP route profile for multi-region / per-app binding. */
 export type FixedIpRouteProfile =
   | FixedIpRouteProfile_Serialize
@@ -725,6 +777,9 @@ export type FixedIpRouteProfile_Deserialize = {
   vps?: HopEndpoint_Deserialize
   residential?: HopEndpoint_Deserialize
   failClosed?: boolean
+  exitLockMode?: ExitLockMode
+  lockedExitIp?: string | null
+  lockedExitRegion?: string | null
   backupProfileId?: string | null
   presetIds?: string[]
   customDomains?: string[]
@@ -749,6 +804,9 @@ export type FixedIpRouteProfile_Serialize = {
   vps: HopEndpoint_Serialize
   residential: HopEndpoint_Serialize
   failClosed: boolean
+  exitLockMode: ExitLockMode
+  lockedExitIp?: string
+  lockedExitRegion?: string
   backupProfileId?: string
   presetIds: string[]
   customDomains: string[]

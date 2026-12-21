@@ -174,6 +174,7 @@ const DEFAULT_CONFIG: FixedIpConfig = {
     udp: true,
   },
   failClosed: true,
+  exitLockMode: 'alertOnly',
   blockQuic: true,
   blockAnthropicIpv6: true,
   presetIds: [
@@ -2004,18 +2005,22 @@ const FixedIpPage = () => {
                       variant="outlined"
                       label={protectionLabel(draft)}
                     />
-                    {checkLineDrift && checkLineDrift.uniqueIps > 0 && (
+                    {checkLineDrift && (
                       <Chip
                         size="small"
                         variant="outlined"
                         color={
-                          checkLineDrift.level === 'ok'
-                            ? 'success'
-                            : checkLineDrift.level === 'notice'
+                          checkLineDrift.level === 'untested'
+                            ? 'default'
+                            : checkLineDrift.level === 'observing'
                               ? 'info'
-                              : checkLineDrift.level === 'warn'
-                                ? 'warning'
-                                : 'error'
+                              : checkLineDrift.level === 'ok'
+                                ? 'success'
+                                : checkLineDrift.level === 'notice'
+                                  ? 'warning'
+                                  : checkLineDrift.level === 'warn'
+                                    ? 'warning'
+                                    : 'error'
                         }
                         label={checkLineDrift.label}
                         onClick={() => setCliGuardLine(checkLine)}

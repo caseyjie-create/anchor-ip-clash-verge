@@ -396,12 +396,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_catalog_parses_with_all_three_categories() {
+    fn embedded_catalog_parses_with_all_four_categories() {
         let catalog = embedded_catalog();
         assert!(!catalog.version.is_empty());
-        assert_eq!(catalog.categories.len(), 3);
+        assert_eq!(catalog.categories.len(), 4);
         let ids: Vec<&str> = catalog.categories.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, vec!["residential", "vps", "airport"]);
+        assert_eq!(ids, vec!["residential", "vps", "airport", "fingerprint"]);
+        assert!(
+            catalog.categories[3]
+                .providers
+                .iter()
+                .any(|p| p.id == "adspower")
+        );
     }
 
     #[test]

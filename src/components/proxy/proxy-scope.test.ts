@@ -34,6 +34,7 @@ function configuredEntry(firstHopTarget: string): FixedIpConfig {
     customDomains: [],
     excludedDomains: [],
     failClosed: true,
+    exitLockMode: 'alertOnly',
     useThreeHop: true,
     firstHopTarget,
     processNames: ['browser.exe'],

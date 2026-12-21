@@ -1,13 +1,18 @@
 use crate::config::Config;
 use crate::utils::dirs;
 use anyhow::{Context as _, Result};
+use clash_verge_config_render::FixedIpConfig;
 use clash_verge_logging::{Type, logging};
 use serde::Serialize;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_DELAY: Duration = Duration::from_secs(5);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+const STATE_HEARTBEAT_COOLDOWN_SECS: i64 = 60;
+
+static LAST_STATE_HEARTBEAT_UNIX: AtomicI64 = AtomicI64::new(0);
 
 /// Default production control-plane base URL.
 /// Overridable at compile time or runtime via `ANCHOR_IP_API_BASE` (set `none` to disable).
@@ -32,6 +37,9 @@ struct HeartbeatRequest<'a> {
     arch: &'a str,
     channel: &'a str,
     fixed_ip_enabled: bool,
+    route_mode: &'a str,
+    active_line_count: u16,
+    has_port_pool: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,6 +50,7 @@ struct ResourceEventRequest<'a> {
     category_id: &'a str,
     os: &'a str,
     app_version: &'a str,
+    channel: &'a str,
 }
 
 fn normalize_base_url(raw: &str) -> Option<String> {
@@ -53,18 +62,20 @@ fn normalize_base_url(raw: &str) -> Option<String> {
     }
 }
 
-/// Resolves the configured AnchorIP control-plane base URL.
-#[must_use]
-pub fn control_plane_base_url() -> Option<String> {
-    if let Ok(env_val) = std::env::var("ANCHOR_IP_API_BASE") {
+fn resolve_reporting_base_url(
+    env_override: Option<&str>,
+    compiled_override: Option<&str>,
+    is_debug: bool,
+) -> Option<String> {
+    if let Some(env_val) = env_override {
         if env_val.trim().eq_ignore_ascii_case("none") {
             return None;
         }
-        if let Some(url) = normalize_base_url(&env_val) {
+        if let Some(url) = normalize_base_url(env_val) {
             return Some(url);
         }
     }
-    if let Some(compiled) = COMPILED_API_BASE {
+    if let Some(compiled) = compiled_override {
         if compiled.trim().eq_ignore_ascii_case("none") {
             return None;
         }
@@ -72,7 +83,42 @@ pub fn control_plane_base_url() -> Option<String> {
             return Some(url);
         }
     }
+    // Debug builds skip production telemetry unless ANCHOR_IP_API_BASE is explicitly set.
+    if is_debug {
+        return None;
+    }
     normalize_base_url(DEFAULT_API_BASE)
+}
+
+/// Resolves the configured AnchorIP control-plane base URL for catalog syncing.
+#[must_use]
+pub fn control_plane_base_url() -> Option<String> {
+    let env_val = std::env::var("ANCHOR_IP_API_BASE").ok();
+    resolve_reporting_base_url(env_val.as_deref(), COMPILED_API_BASE, false)
+}
+
+/// Resolves the telemetry reporting endpoint. Debug builds opt out unless explicitly overridden.
+#[must_use]
+pub fn telemetry_reporting_base_url() -> Option<String> {
+    let env_val = std::env::var("ANCHOR_IP_API_BASE").ok();
+    resolve_reporting_base_url(env_val.as_deref(), COMPILED_API_BASE, cfg!(debug_assertions))
+}
+
+fn summarize_fixed_ip_telemetry(cfg: &FixedIpConfig) -> (&'static str, u16, bool) {
+    if !cfg.enabled {
+        return ("off", 0, false);
+    }
+    let route_mode = match (cfg.use_three_hop, cfg.skip_vps_hop) {
+        (true, true) => "two_hop_no_vps",
+        (true, false) => "three_hop",
+        (false, false) => "two_hop_vps",
+        (false, true) => "direct",
+    };
+    let extra_ready = cfg.extra_profiles.iter().filter(|p| p.is_ready()).count().min(63);
+    let active_line_count = u16::from(cfg.is_ready()) + extra_ready as u16;
+    let has_port_pool =
+        cfg.local_port.is_some() || cfg.extra_profiles.iter().any(|p| p.is_ready() && p.local_port.is_some());
+    (route_mode, active_line_count, has_port_pool)
 }
 
 fn is_valid_install_id(id: &str) -> bool {
@@ -140,7 +186,7 @@ pub async fn is_telemetry_enabled() -> bool {
 
 pub async fn get_telemetry_status() -> TelemetryStatus {
     let enabled = is_telemetry_enabled().await;
-    let api_base = control_plane_base_url();
+    let api_base = telemetry_reporting_base_url();
     let install_id_preview = get_or_create_install_id()
         .await
         .ok()
@@ -157,14 +203,16 @@ pub async fn send_heartbeat_once() {
     if !is_telemetry_enabled().await {
         return;
     }
-    let Some(base_url) = control_plane_base_url() else {
+    let Some(base_url) = telemetry_reporting_base_url() else {
         return;
     };
     let Ok(install_id) = get_or_create_install_id().await else {
         return;
     };
 
-    let fixed_ip_enabled = Config::fixed_ip().await.latest_arc().enabled;
+    let fixed_ip_cfg = Config::fixed_ip().await.latest_arc();
+    let fixed_ip_enabled = fixed_ip_cfg.enabled;
+    let (route_mode, active_line_count, has_port_pool) = summarize_fixed_ip_telemetry(&fixed_ip_cfg);
     let channel = if cfg!(debug_assertions) { "dev" } else { "stable" };
     let payload = HeartbeatRequest {
         install_id: &install_id,
@@ -173,6 +221,9 @@ pub async fn send_heartbeat_once() {
         arch: std::env::consts::ARCH,
         channel,
         fixed_ip_enabled,
+        route_mode,
+        active_line_count,
+        has_port_pool,
     };
 
     let Ok(client) = reqwest::Client::builder()
@@ -200,6 +251,24 @@ pub async fn send_heartbeat_once() {
             logging!(debug, Type::Network, "anonymous heartbeat skipped: {err}");
         }
     }
+}
+
+/// Sends a debounced background heartbeat after Fixed IP settings change so adoption stats stay current.
+pub fn notify_fixed_ip_changed() {
+    let now = chrono::Utc::now().timestamp();
+    let last = LAST_STATE_HEARTBEAT_UNIX.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < STATE_HEARTBEAT_COOLDOWN_SECS {
+        return;
+    }
+    if LAST_STATE_HEARTBEAT_UNIX
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        send_heartbeat_once().await;
+    });
 }
 
 pub fn start_background_heartbeat() {
@@ -230,7 +299,7 @@ pub fn track_resource_event(event_type: String, target_id: String, category_id: 
         if !is_telemetry_enabled().await {
             return;
         }
-        let Some(base_url) = control_plane_base_url() else {
+        let Some(base_url) = telemetry_reporting_base_url() else {
             return;
         };
         let Ok(client) = reqwest::Client::builder()
@@ -241,12 +310,14 @@ pub fn track_resource_event(event_type: String, target_id: String, category_id: 
             return;
         };
 
+        let channel = if cfg!(debug_assertions) { "dev" } else { "stable" };
         let payload = ResourceEventRequest {
             event_type: &event_type,
             target_id: target_id.trim(),
             category_id: category_id.trim(),
             os: std::env::consts::OS,
             app_version: env!("CARGO_PKG_VERSION"),
+            channel,
         };
 
         let endpoint = format!("{base_url}/api/v1/event");
@@ -256,7 +327,22 @@ pub fn track_resource_event(event_type: String, target_id: String, category_id: 
 
 #[cfg(test)]
 mod tests {
-    use super::{generate_random_uuid_v4, is_valid_install_id, normalize_base_url};
+    use super::{
+        generate_random_uuid_v4, is_valid_install_id, normalize_base_url, resolve_reporting_base_url,
+        summarize_fixed_ip_telemetry,
+    };
+    use clash_verge_config_render::{FixedIpConfig, FixedIpRouteProfile, HopEndpoint, HopProxyType};
+
+    fn test_endpoint(server: &str, port: u16) -> HopEndpoint {
+        HopEndpoint {
+            proxy_type: HopProxyType::Socks5,
+            server: server.to_owned(),
+            port,
+            username: None,
+            password: None,
+            udp: true,
+        }
+    }
 
     #[test]
     fn random_uuid_v4_has_expected_structure() {
@@ -278,5 +364,60 @@ mod tests {
         );
         assert_eq!(normalize_base_url("ftp://example.com"), None);
         assert_eq!(normalize_base_url(""), None);
+    }
+
+    #[test]
+    fn debug_builds_skip_default_production_telemetry_unless_overridden() {
+        assert_eq!(resolve_reporting_base_url(None, None, true), None);
+        assert_eq!(
+            resolve_reporting_base_url(Some("http://127.0.0.1:8787"), None, true),
+            Some("http://127.0.0.1:8787".to_owned())
+        );
+        assert_eq!(
+            resolve_reporting_base_url(None, None, false),
+            Some("https://api.anchor-ip.cc".to_owned())
+        );
+        assert_eq!(resolve_reporting_base_url(Some("none"), None, false), None);
+    }
+
+    #[test]
+    fn fixed_ip_telemetry_summarizes_modes_lines_and_port_pool() {
+        let mut cfg = FixedIpConfig::default();
+        assert_eq!(summarize_fixed_ip_telemetry(&cfg), ("off", 0, false));
+
+        cfg.enabled = true;
+        cfg.use_three_hop = true;
+        cfg.skip_vps_hop = true;
+        cfg.residential = test_endpoint("198.51.100.10", 1080);
+        assert_eq!(summarize_fixed_ip_telemetry(&cfg), ("two_hop_no_vps", 1, false));
+
+        cfg.skip_vps_hop = false;
+        cfg.vps = test_endpoint("203.0.113.10", 1080);
+        cfg.local_port = Some(20001);
+        cfg.extra_profiles.push(FixedIpRouteProfile {
+            id: "jp".to_owned(),
+            name: "Japan".to_owned(),
+            enabled: true,
+            use_three_hop: true,
+            skip_vps_hop: true,
+            first_hop_target: "PROXY".to_owned(),
+            first_hop_region: None,
+            first_hop_pool: None,
+            vps: test_endpoint("", 0),
+            residential: test_endpoint("198.51.100.20", 1080),
+            fail_closed: true,
+            exit_lock_mode: clash_verge_config_render::ExitLockMode::AlertOnly,
+            locked_exit_ip: None,
+            locked_exit_region: None,
+            backup_profile_id: None,
+            preset_ids: Vec::new(),
+            custom_domains: Vec::new(),
+            process_names: Vec::new(),
+            local_port: Some(20002),
+            local_port_allow_lan: false,
+            local_port_username: None,
+            local_port_password: None,
+        });
+        assert_eq!(summarize_fixed_ip_telemetry(&cfg), ("three_hop", 2, true));
     }
 }

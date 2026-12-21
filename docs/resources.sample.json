@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-19.2",
+  "version": "2026-12-21.1",
   "disclosure": "部分链接为推广链接。价格为套餐示例，购买前请核对地区、续费价格和支付方式。",
   "campaign": {
     "id": "year-end-2026",
@@ -261,6 +261,37 @@
           ],
           "ctaText": "查看 TAG Internet",
           "url": "https://tagss.pro/#/auth/keFKrLkg"
+        }
+      ]
+    },
+    {
+      "id": "fingerprint",
+      "title": "指纹浏览器",
+      "subtitle": "多账号矩阵与跨境店铺环境隔离。配合 AnchorIP 独立端口池，实现一账号一固定住宅出口。",
+      "providers": [
+        {
+          "id": "adspower",
+          "name": "AdsPower",
+          "positionTag": "多账号指纹浏览器",
+          "tagStyle": "primary",
+          "price": "含免费环境 / 按环境数计费",
+          "summary": "支持批量导入本地端口池代理，为跨境店铺与社媒矩阵提供独立浏览器指纹环境。",
+          "highlights": [
+            "原生适配 AnchorIP 端口池批量导出格式",
+            "支持 Windows / macOS 与团队协作"
+          ],
+          "tags": [
+            "稳定",
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "微信支付",
+            "PayPal",
+            "信用卡"
+          ],
+          "ctaText": "查看 AdsPower",
+          "url": "https://www.adspower.com/share/wJHSAm"
         }
       ]
     }

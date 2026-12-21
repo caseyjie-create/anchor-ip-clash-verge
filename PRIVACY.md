@@ -2,7 +2,7 @@
 
 **Applies to** the AnchorIP desktop client in <https://github.com/caseyjie-create/anchor-ip-clash-verge>.
 
-**Last updated** 2026-12-20
+**Last updated** 2026-12-21
 
 AnchorIP is a free and open-source derivative of
 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)
@@ -81,12 +81,16 @@ requests, installation statistics or provider click reports.
   lines configured to allow fallback. Strict protection does not enable these
   fallback checks. Dedicated local ports stay on the original residential proxy.
 - **Anonymous install / daily active heartbeat (opt-out)**: When enabled and a
-  control-plane URL is configured, AnchorIP sends a lightweight JSON ping at
-  startup and once per 24 hours containing only:
+  control-plane URL is configured (local debug builds do not report to the
+  production endpoint unless `ANCHOR_IP_API_BASE` is explicitly set), AnchorIP
+  sends a lightweight JSON ping at startup, once per 24 hours, and at most once
+  per minute after Fixed IP mode changes, containing only:
   - A randomly generated UUID v4 (`installId`) stored locally in `install_id`
     (not derived from hardware or OS account identifiers)
   - App version, OS name, CPU architecture, release channel (`stable`/`dev`)
-  - A boolean indicating whether the 3-hop Fixed IP chain is enabled
+  - Anonymous Fixed IP adoption summary: whether Fixed IP is enabled, route
+    architecture (`off`, `two_hop_no_vps`, `three_hop`, `two_hop_vps`, `direct`),
+    ready line count, and whether local dedicated port pool is enabled
   The backend does **not** persist your raw IP address; only an aggregate
   country code header provided by the edge CDN (when present) may be tallied.
   Can be turned off anytime in *Settings → Miscellaneous*.
@@ -94,6 +98,10 @@ requests, installation statistics or provider click reports.
   campaign banner, or copy a coupon in *Resource Center* (and anonymous stats
   are enabled), AnchorIP records the target ID, category ID, event type, OS,
   and app version (no user or install ID is attached).
+- **Direct installer download count**: Requests to `dl.anchor-ip.cc` for full
+  installer downloads record only the version, filename, coarse source
+  (`website`, `updater`, `github`, `direct`), and edge country code — never raw
+  IP addresses or user identifiers.
 - **Provider and routing catalogs.** The client checks `resources.json` and
   `presets.json` shortly after startup and every 10 minutes in the background.
   Returning to the app can also trigger a check. While the provider list is
@@ -124,11 +132,16 @@ requests, installation statistics or provider click reports.
   in local WebView storage to compare across restarts. Checks run on enablement,
   on observed route changes, and periodically. Only cross-checked results update
   the stored value. Disabling monitoring clears the baseline value.
-- **User-confirmed exit address** is stored separately in local WebView storage
-  with the line ID, proxy host and port. It remains until you remove it using
-  the reference dialog for that endpoint or clear local WebView storage.
-  Changing the endpoint selects a separate reference. The client keeps up to
-  20 observed entry changes per line in memory for the current session.
+- **User-confirmed exit address & exit lock protection** are stored in your local
+  `fixed_ip.yaml` (with legacy fallback in local WebView storage) alongside the
+  chosen lock mode (`alertOnly`, `regionLock`, or `exactIpLock`). When a line is
+  paused by exact-IP or region-lock protection, the pause state stays in memory
+  and routes that line's policy group and dedicated port to `REJECT` until
+  re-verified or confirmed by you. Opening **Verify Browser Exit** launches
+  `https://anchor-ip.cc/check/#expected=...` using the URL `#hash` fragment so
+  the expected IP is compared locally in your browser and never transmitted to
+  AnchorIP servers. The client keeps up to 20 observed entry changes per line in
+  memory for the current session.
 - **mihomo core update / WebDAV backup**: Only triggered when you explicitly
   initiate or configure them.
 

@@ -1,0 +1,118 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { FixedIpRouteProfile } from '@/services/cmds'
+
+import {
+  clearExitDriftHistory,
+  evaluateLineStability,
+  getExitDriftSummary,
+  recordExitIpObservation,
+} from './exit-drift-history'
+import { analyzePortPool } from './port-pool-report'
+import type { CachedPuritySnapshot } from './purity-cache'
+
+const makeLine = (id: string, name: string, port: number): FixedIpRouteProfile => ({
+  id,
+  name,
+  enabled: true,
+  localPort: port,
+  localPortAllowLan: false,
+  useThreeHop: true,
+  skipVpsHop: true,
+  firstHopTarget: 'PROXY',
+  vps: { proxyType: 'socks5', server: '', port: 0, udp: true },
+  residential: {
+    proxyType: 'socks5',
+    server: '198.51.100.1',
+    port: 1080,
+    udp: true,
+  },
+  failClosed: true,
+  exitLockMode: 'alertOnly',
+  presetIds: [],
+  customDomains: [],
+  processNames: [],
+})
+
+const makePurity = (exitIp: string): CachedPuritySnapshot => ({
+  exitIp,
+  location: 'US · Los Angeles',
+  isp: 'AS7922 Comcast',
+  purityScore: 98,
+  purityLetter: 'A+',
+  isDualIsp: true,
+  latencyMs: 180,
+  confirmed: true,
+  checkedAt: Date.now(),
+})
+
+describe('port-pool stability and duplicate exit detection', () => {
+  beforeEach(() => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      },
+      removeItem: (k: string) => {
+        store.delete(k)
+      },
+      clear: () => store.clear(),
+    })
+    clearExitDriftHistory('l1')
+    clearExitDriftHistory('l2')
+    clearExitDriftHistory('l3')
+    clearExitDriftHistory('l4')
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('distinguishes untested, observing, stable, drifted, and lock_violated states', () => {
+    expect(evaluateLineStability(getExitDriftSummary('l1')).state).toBe('untested')
+
+    recordExitIpObservation('l1', '203.0.113.10', 'US · LA')
+    expect(evaluateLineStability(getExitDriftSummary('l1')).state).toBe('observing')
+
+    recordExitIpObservation('l1', '203.0.113.10', 'US · LA')
+    expect(evaluateLineStability(getExitDriftSummary('l1')).state).toBe('stable')
+
+    expect(
+      evaluateLineStability(getExitDriftSummary('l1'), { lockPaused: true }).state,
+    ).toBe('lock_violated')
+
+    recordExitIpObservation('l1', '203.0.113.99', 'US · NY')
+    expect(evaluateLineStability(getExitDriftSummary('l1')).state).toBe('drifted')
+  })
+
+  it('detects duplicate public exit IPs, failures, and untested lines accurately', () => {
+    const lines = [
+      makeLine('l1', '美国 01', 18101),
+      makeLine('l2', '美国 02', 18102),
+      makeLine('l3', '美国 03', 18103),
+      makeLine('l4', '日本 01', 18104),
+    ]
+    const purities: Record<string, CachedPuritySnapshot> = {
+      l1: makePurity('203.0.113.21'),
+      l2: makePurity('203.0.113.22'),
+      l3: makePurity('203.0.113.21'),
+    }
+    const summary = analyzePortPool(
+      lines,
+      purities,
+      { l4: '认证失败' },
+      new Set<string>(),
+    )
+    expect(summary.total).toBe(4)
+    expect(summary.available).toBe(3)
+    expect(summary.uniqueExitCount).toBe(2)
+    expect(summary.duplicateGroupCount).toBe(1)
+    expect(summary.duplicateLineCount).toBe(2)
+    expect(summary.failedCount).toBe(1)
+    expect(summary.byLineId.l1.state).toBe('duplicate')
+    expect(summary.byLineId.l1.duplicatePeerNames).toEqual(['美国 03'])
+    expect(summary.byLineId.l2.state).toBe('independent')
+    expect(summary.byLineId.l4.state).toBe('failed')
+  })
+})
