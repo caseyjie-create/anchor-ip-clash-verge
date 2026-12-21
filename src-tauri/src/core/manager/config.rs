@@ -160,7 +160,8 @@ impl CoreManager {
 
         let runtime_path = dirs::app_home_dir()?.join(RUNTIME_CONFIG);
         let mut clash_config = Config::clash().await.latest_arc().0.clone();
-        crate::config::fixed_ip::protect_runtime(&mut clash_config, true);
+        let fixed_ip = Config::fixed_ip().await.latest_arc();
+        crate::config::fixed_ip::protect_emergency_fallback(&mut clash_config, &fixed_ip);
 
         Config::runtime().await.edit_draft(|d| {
             *d = IRuntime {
@@ -349,6 +350,14 @@ impl CoreManager {
     async fn validate_and_apply_draft(&self) -> Result<ValidationOutcome> {
         // One serialization feeds check and run files; the core never applies unvalidated bytes.
         let yaml = Config::runtime_config_yaml().await?;
+        #[cfg(target_os = "windows")]
+        let yaml = if matches!(*self.get_running_mode(), super::RunningMode::Sidecar)
+            && !crate::core::runstate::RUN_STATE.state().is_admin
+        {
+            std::sync::Arc::new(super::state::sidecar_config_without_tun(&yaml)?)
+        } else {
+            yaml
+        };
         let outcome = CoreConfigValidator::global()
             .validate_config_outcome_with(&yaml)
             .await?;

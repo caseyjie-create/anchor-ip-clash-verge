@@ -85,12 +85,21 @@ pub struct FirstHopRegionSelection {
 pub struct FixedIpRouteProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
+    #[serde(default)]
+    pub local_port_allow_lan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port_password: Option<String>,
     pub id: String,
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub use_three_hop: bool,
+    /// When true, omits the intermediate VPS hop (`Airport -> Residential` or direct `Residential`).
+    #[serde(default)]
+    pub skip_vps_hop: bool,
     #[serde(default = "default_first_hop_target")]
     pub first_hop_target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,7 +125,7 @@ pub struct FixedIpRouteProfile {
 impl FixedIpRouteProfile {
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.enabled && self.vps.is_configured() && self.residential.is_configured()
+        self.enabled && self.residential.is_configured() && (self.skip_vps_hop || self.vps.is_configured())
     }
 
     #[must_use]
@@ -145,7 +154,12 @@ impl FixedIpRouteProfile {
 
     #[must_use]
     pub fn group_name(&self) -> String {
-        let label = self.name.trim();
+        let label: String = self
+            .name
+            .chars()
+            .map(|c| if matches!(c, ',' | '\r' | '\n') { ' ' } else { c })
+            .collect();
+        let label = label.trim();
         if label.is_empty() {
             format!("固定IP·{}", self.slug())
         } else {
@@ -161,9 +175,18 @@ pub struct FixedIpConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_port: Option<u16>,
     #[serde(default)]
+    pub local_port_allow_lan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port_password: Option<String>,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub use_three_hop: bool,
+    /// When true, omits the intermediate VPS hop (`Airport -> Residential` or direct `Residential`).
+    #[serde(default)]
+    pub skip_vps_hop: bool,
     #[serde(default = "default_first_hop_target")]
     pub first_hop_target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +199,12 @@ pub struct FixedIpConfig {
     pub residential: HopEndpoint,
     #[serde(default = "default_true")]
     pub fail_closed: bool,
+    /// Rejects HTTP/3 QUIC (UDP/443) so browsers cleanly fall back to TCP/HTTPS through the proxy rules.
+    #[serde(default)]
+    pub block_quic: bool,
+    /// Rejects Anthropic's IPv6 block (`2607:6bc0::/32`) so IPv4-only residential proxies do not return 502.
+    #[serde(default)]
+    pub block_anthropic_ipv6: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_profile_id: Option<String>,
     #[serde(default = "default_preset_ids")]
@@ -197,14 +226,20 @@ impl Default for FixedIpConfig {
     fn default() -> Self {
         Self {
             local_port: None,
+            local_port_allow_lan: false,
+            local_port_username: None,
+            local_port_password: None,
             enabled: false,
             use_three_hop: true,
+            skip_vps_hop: false,
             first_hop_target: default_first_hop_target(),
             first_hop_region: None,
             first_hop_pool: None,
             vps: default_vps_endpoint(),
             residential: default_residential_endpoint(),
             fail_closed: true,
+            block_quic: false,
+            block_anthropic_ipv6: false,
             backup_profile_id: None,
             preset_ids: default_preset_ids(),
             custom_domains: Vec::new(),
@@ -323,12 +358,22 @@ impl FixedIpConfig {
 
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.enabled && self.vps.is_configured() && self.residential.is_configured()
+        self.enabled && self.residential.is_configured() && (self.skip_vps_hop || self.vps.is_configured())
     }
 
     #[must_use]
     pub fn has_any_ready_chain(&self) -> bool {
         self.is_ready() || (self.enabled && self.extra_profiles.iter().any(FixedIpRouteProfile::is_ready))
+    }
+
+    #[must_use]
+    pub fn has_any_fail_closed_chain(&self) -> bool {
+        (self.is_ready() && self.fail_closed)
+            || (self.enabled
+                && self
+                    .extra_profiles
+                    .iter()
+                    .any(|profile| profile.is_ready() && profile.fail_closed))
     }
 
     #[must_use]
@@ -478,6 +523,58 @@ fn network_rules(
     domains.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
     ranges.sort_by_key(|(bits, _)| std::cmp::Reverse(*bits));
     domains.into_iter().chain(ranges).map(|(_, rule)| rule).collect()
+}
+
+fn is_subdomain_of(domain: &str, parent: &str) -> bool {
+    domain
+        .strip_suffix(parent)
+        .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn combine_routing_rules(
+    catalog: &[PresetCategory],
+    routes: Vec<(Vec<String>, Vec<String>, String)>,
+    excluded_domains: &[String],
+    bypass_target: &str,
+    process_rules: Vec<String>,
+) -> Vec<String> {
+    let mut rules = Vec::new();
+    let mut claimed: HashSet<String> = HashSet::new();
+
+    if !excluded_domains.is_empty() {
+        // Emit protected subdomains of any excluded domain (and any extra-profile exact claims)
+        // ahead of the broad exclusion so `google.com` never shadows `gemini.google.com`.
+        let mut overrides: Vec<(usize, String)> = Vec::new();
+        for (suffixes, _, group) in &routes {
+            let is_extra = group != FIXED_IP_GROUP_NAME;
+            for domain in suffixes {
+                let shadows_excluded = excluded_domains
+                    .iter()
+                    .any(|ex| is_subdomain_of(domain, ex) || (is_extra && domain == ex));
+                if shadows_excluded && claimed.insert(domain.clone()) {
+                    overrides.push((domain.matches('.').count(), format!("DOMAIN-SUFFIX,{domain},{group}")));
+                }
+            }
+        }
+        overrides.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+        rules.extend(overrides.into_iter().map(|(_, rule)| rule));
+
+        let mut bypass: Vec<(usize, String)> = Vec::new();
+        for domain in excluded_domains {
+            if claimed.insert(domain.clone()) {
+                bypass.push((
+                    domain.matches('.').count(),
+                    format!("DOMAIN-SUFFIX,{domain},{bypass_target}"),
+                ));
+            }
+        }
+        bypass.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+        rules.extend(bypass.into_iter().map(|(_, rule)| rule));
+    }
+
+    rules.extend(process_rules);
+    rules.extend(network_rules(catalog, routes, claimed));
+    rules
 }
 
 /// Normalizes user-entered URLs, wildcards, or host:port strings into a clean domain suffix.
@@ -698,10 +795,14 @@ struct ChainSpec<'a> {
     id: &'a str,
     backup_profile_id: Option<&'a str>,
     local_port: Option<u16>,
+    local_port_allow_lan: bool,
+    local_port_username: Option<&'a str>,
+    local_port_password: Option<&'a str>,
     vps_name: String,
     res_name: String,
     group_name: String,
     use_three_hop: bool,
+    skip_vps_hop: bool,
     first_hop_target: &'a str,
     first_hop_region: Option<&'a str>,
     first_hop_pool: Option<&'a [FirstHopRegionSelection]>,
@@ -782,10 +883,14 @@ pub fn apply_fixed_ip_chain_with_presets(
                 id: &extra.id,
                 backup_profile_id: extra.backup_profile_id.as_deref(),
                 local_port: extra.local_port,
+                local_port_allow_lan: extra.local_port_allow_lan,
+                local_port_username: extra.local_port_username.as_deref(),
+                local_port_password: extra.local_port_password.as_deref(),
                 vps_name,
                 res_name,
                 group_name,
                 use_three_hop: extra.use_three_hop,
+                skip_vps_hop: extra.skip_vps_hop,
                 first_hop_target: &extra.first_hop_target,
                 first_hop_region: extra.first_hop_region.as_deref(),
                 first_hop_pool: extra.first_hop_pool.as_deref(),
@@ -804,10 +909,14 @@ pub fn apply_fixed_ip_chain_with_presets(
             id: "main",
             backup_profile_id: fixed_ip.backup_profile_id.as_deref(),
             local_port: fixed_ip.local_port,
+            local_port_allow_lan: fixed_ip.local_port_allow_lan,
+            local_port_username: fixed_ip.local_port_username.as_deref(),
+            local_port_password: fixed_ip.local_port_password.as_deref(),
             vps_name: VPS_PROXY_NAME.to_owned(),
             res_name: RESIDENTIAL_PROXY_NAME.to_owned(),
             group_name: FIXED_IP_GROUP_NAME.to_owned(),
             use_three_hop: fixed_ip.use_three_hop,
+            skip_vps_hop: fixed_ip.skip_vps_hop,
             first_hop_target: &fixed_ip.first_hop_target,
             first_hop_region: fixed_ip.first_hop_region.as_deref(),
             first_hop_pool: fixed_ip.first_hop_pool.as_deref(),
@@ -818,6 +927,22 @@ pub fn apply_fixed_ip_chain_with_presets(
             domains: fixed_ip.collect_domains_with_presets(catalog),
             processes: collect_processes(&fixed_ip.process_names),
         });
+    }
+
+    // If any chain binds processes, a subscription's `find-process-mode: off` must not
+    // silently disable Mihomo PROCESS-NAME rules.
+    if chains.iter().any(|c| !c.processes.is_empty())
+        && config.get("find-process-mode").and_then(Value::as_str) == Some("off")
+    {
+        config.insert(Value::from("find-process-mode"), Value::from("always"));
+    }
+
+    // When top-level IPv6 is explicitly disabled while Fixed IP is active, also keep
+    // `dns.ipv6: false` so AAAA lookups cannot leak or return 502 through IPv4-only ISPs.
+    if config.get("ipv6").and_then(Value::as_bool) == Some(false)
+        && let Some(dns) = config.get_mut("dns").and_then(Value::as_mapping_mut)
+    {
+        dns.insert(Value::from("ipv6"), Value::from(false));
     }
 
     // Safety checks must see the same members that will be submitted to Mihomo.
@@ -840,28 +965,7 @@ pub fn apply_fixed_ip_chain_with_presets(
         })
         .collect();
 
-    // 1. Upsert proxies idempotently.
-    let mut proxies = take_sequence(&mut config, "proxies");
-    proxies.retain(|entry| {
-        !entry
-            .as_mapping()
-            .and_then(|m| m.get("name"))
-            .and_then(Value::as_str)
-            .is_some_and(is_anchor_proxy_name)
-    });
-    for (chain, first_hop) in chains.iter().zip(first_hops.iter()) {
-        proxies.push(Value::Mapping(build_proxy_mapping(
-            &chain.vps_name,
-            chain.vps,
-            first_hop.as_deref().filter(|_| chain.use_three_hop),
-        )));
-        proxies.push(Value::Mapping(build_proxy_mapping(
-            &chain.res_name,
-            chain.residential,
-            Some(&chain.vps_name),
-        )));
-    }
-    config.insert(Value::from("proxies"), Value::Sequence(proxies));
+    inject_fixed_ip_proxies(&mut config, &chains, &first_hops);
 
     // 2. Prepend policy groups (primary first, then extras) idempotently.
     let mut groups = take_sequence(&mut config, "proxy-groups");
@@ -889,56 +993,42 @@ pub fn apply_fixed_ip_chain_with_presets(
     injected_groups.extend(groups);
     config.insert(Value::from("proxy-groups"), Value::Sequence(injected_groups));
 
-    // 3. Prepend deduplicated bypass (excluded), PROCESS-NAME, and DOMAIN-SUFFIX rules.
+    // 3. Prepend deduplicated listeners, QUIC/IPv6 guards, PROCESS-NAME, and depth-sorted domain rules.
     let existing_rules = take_sequence(&mut config, "rules");
-    let mut claimed_domains: HashSet<String> = HashSet::new();
     let mut claimed_processes: HashSet<String> = HashSet::new();
     let mut generated_rules: Vec<String> = Vec::new();
 
     if chains.iter().any(|chain| chain.local_port.is_some()) {
-        let mut listeners = take_sequence(&mut config, "listeners");
-        listeners.retain(|listener| {
-            !listener["name"]
-                .as_str()
-                .is_some_and(|name| name.starts_with("AnchorIP_In_"))
-        });
-        for chain in &chains {
-            let Some(port) = chain.local_port else { continue };
-            let name = format!("AnchorIP_In_{port}");
-            let mut listener = Mapping::new();
-            listener.insert("name".into(), name.clone().into());
-            listener.insert("type".into(), "mixed".into());
-            listener.insert("listen".into(), "127.0.0.1".into());
-            listener.insert("port".into(), port.into());
-            // Pin the inbound to the residential proxy even when the user changes the selector.
-            listener.insert("proxy".into(), chain.res_name.clone().into());
-            listeners.push(Value::Mapping(listener));
-            generated_rules.push(format!("IN-NAME,{name},{}", chain.res_name));
-        }
-        config.insert("listeners".into(), Value::Sequence(listeners));
+        inject_dedicated_listeners(&mut config, &chains, &mut generated_rules);
+    }
+
+    if fixed_ip.block_quic {
+        generated_rules.push("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT".to_owned());
+    }
+    if fixed_ip.block_anthropic_ipv6 {
+        generated_rules.push("IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve".to_owned());
     }
 
     let primary = chains.iter().zip(&first_hops).find(|(c, _)| c.id == "main");
-    let bypass_target = bypass_target(primary.and_then(|(_, entry)| entry.as_deref()));
-    for domain in fixed_ip.collect_excluded_domains() {
-        if claimed_domains.insert(domain.clone()) {
-            generated_rules.push(format!("DOMAIN-SUFFIX,{domain},{bypass_target}"));
-        }
-    }
+    let bypass_target = bypass_target(primary.and_then(|(_, entry)| entry.as_deref())).to_owned();
+    let excluded_domains = fixed_ip.collect_excluded_domains();
 
-    for chain in &chains {
+    let mut process_rules: Vec<String> = Vec::new();
+    let mut routes: Vec<(Vec<String>, Vec<String>, String)> = Vec::with_capacity(chains.len());
+    for chain in chains {
         for proc_name in &chain.processes {
             if claimed_processes.insert(proc_name.to_ascii_lowercase()) {
-                generated_rules.push(format!("PROCESS-NAME,{proc_name},{}", chain.group_name));
+                process_rules.push(format!("PROCESS-NAME,{proc_name},{}", chain.group_name));
             }
         }
+        routes.push((chain.domains, chain.preset_ids.to_vec(), chain.group_name));
     }
-    generated_rules.extend(network_rules(
+    generated_rules.extend(combine_routing_rules(
         catalog,
-        chains
-            .into_iter()
-            .map(|chain| (chain.domains, chain.preset_ids.to_vec(), chain.group_name)),
-        claimed_domains,
+        routes,
+        &excluded_domains,
+        &bypass_target,
+        process_rules,
     ));
 
     let generated_set: HashSet<&str> = generated_rules.iter().map(String::as_str).collect();
@@ -955,6 +1045,78 @@ pub fn apply_fixed_ip_chain_with_presets(
     config.insert(Value::from("rules"), Value::Sequence(final_rules));
 
     config
+}
+
+fn inject_fixed_ip_proxies(config: &mut Mapping, chains: &[ChainSpec<'_>], first_hops: &[Option<String>]) {
+    let mut proxies = take_sequence(config, "proxies");
+    proxies.retain(|entry| {
+        !entry
+            .as_mapping()
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            .is_some_and(is_anchor_proxy_name)
+    });
+    for (chain, first_hop) in chains.iter().zip(first_hops.iter()) {
+        if chain.skip_vps_hop {
+            proxies.push(Value::Mapping(build_proxy_mapping(
+                &chain.res_name,
+                chain.residential,
+                first_hop.as_deref().filter(|_| chain.use_three_hop),
+            )));
+        } else {
+            proxies.push(Value::Mapping(build_proxy_mapping(
+                &chain.vps_name,
+                chain.vps,
+                first_hop.as_deref().filter(|_| chain.use_three_hop),
+            )));
+            proxies.push(Value::Mapping(build_proxy_mapping(
+                &chain.res_name,
+                chain.residential,
+                Some(&chain.vps_name),
+            )));
+        }
+    }
+    config.insert(Value::from("proxies"), Value::Sequence(proxies));
+}
+
+fn inject_dedicated_listeners(config: &mut Mapping, chains: &[ChainSpec<'_>], generated_rules: &mut Vec<String>) {
+    let mut listeners = take_sequence(config, "listeners");
+    listeners.retain(|listener| {
+        !listener["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("AnchorIP_In_"))
+    });
+    for chain in chains {
+        let Some(port) = chain.local_port else { continue };
+        let name = format!("AnchorIP_In_{port}");
+        let mut listener = Mapping::new();
+        listener.insert("name".into(), name.clone().into());
+        listener.insert("type".into(), "mixed".into());
+        listener.insert(
+            "listen".into(),
+            if chain.local_port_allow_lan {
+                "0.0.0.0"
+            } else {
+                "127.0.0.1"
+            }
+            .into(),
+        );
+        listener.insert("port".into(), port.into());
+        if let (Some(user), Some(pass)) = (
+            chain.local_port_username.map(str::trim).filter(|u| !u.is_empty()),
+            chain.local_port_password.filter(|p| !p.is_empty()),
+        ) {
+            let mut account = Mapping::new();
+            account.insert("username".into(), user.into());
+            account.insert("password".into(), pass.into());
+            listener.insert("users".into(), Value::Sequence(vec![Value::Mapping(account)]));
+        }
+        // Pin the inbound to the residential proxy even when the user changes the selector.
+        listener.insert("proxy".into(), chain.res_name.clone().into());
+        listeners.push(Value::Mapping(listener));
+        generated_rules.push(format!("IN-NAME,{name},{}", chain.res_name));
+    }
+    config.insert("listeners".into(), Value::Sequence(listeners));
 }
 
 fn protection_group(name: &str, residential: &str, fallback: Option<&str>) -> Value {
@@ -1087,42 +1249,64 @@ pub fn render_preview_yaml_with_presets(
             )
         })
         .collect();
-    push_preview_proxy(
-        &mut lines,
-        VPS_PROXY_NAME,
-        &fixed_ip.vps,
-        "YOUR_VPS_IP",
-        primary_dialer,
-        redact_secrets,
-    );
-    push_preview_proxy(
-        &mut lines,
-        RESIDENTIAL_PROXY_NAME,
-        &fixed_ip.residential,
-        "RESIDENTIAL_IP",
-        Some(VPS_PROXY_NAME),
-        redact_secrets,
-    );
+    if fixed_ip.skip_vps_hop {
+        push_preview_proxy(
+            &mut lines,
+            RESIDENTIAL_PROXY_NAME,
+            &fixed_ip.residential,
+            "RESIDENTIAL_IP",
+            primary_dialer,
+            redact_secrets,
+        );
+    } else {
+        push_preview_proxy(
+            &mut lines,
+            VPS_PROXY_NAME,
+            &fixed_ip.vps,
+            "YOUR_VPS_IP",
+            primary_dialer,
+            redact_secrets,
+        );
+        push_preview_proxy(
+            &mut lines,
+            RESIDENTIAL_PROXY_NAME,
+            &fixed_ip.residential,
+            "RESIDENTIAL_IP",
+            Some(VPS_PROXY_NAME),
+            redact_secrets,
+        );
+    }
 
     for (extra, dialer) in &extras {
         let vps_name = extra.vps_proxy_name();
         let res_name = extra.residential_proxy_name();
-        push_preview_proxy(
-            &mut lines,
-            &vps_name,
-            &extra.vps,
-            "EXTRA_VPS_IP",
-            dialer.as_deref().filter(|_| extra.use_three_hop),
-            redact_secrets,
-        );
-        push_preview_proxy(
-            &mut lines,
-            &res_name,
-            &extra.residential,
-            "EXTRA_RESIDENTIAL_IP",
-            Some(&vps_name),
-            redact_secrets,
-        );
+        if extra.skip_vps_hop {
+            push_preview_proxy(
+                &mut lines,
+                &res_name,
+                &extra.residential,
+                "EXTRA_RESIDENTIAL_IP",
+                dialer.as_deref().filter(|_| extra.use_three_hop),
+                redact_secrets,
+            );
+        } else {
+            push_preview_proxy(
+                &mut lines,
+                &vps_name,
+                &extra.vps,
+                "EXTRA_VPS_IP",
+                dialer.as_deref().filter(|_| extra.use_three_hop),
+                redact_secrets,
+            );
+            push_preview_proxy(
+                &mut lines,
+                &res_name,
+                &extra.residential,
+                "EXTRA_RESIDENTIAL_IP",
+                Some(&vps_name),
+                redact_secrets,
+            );
+        }
     }
 
     lines.push(String::new());
@@ -1162,33 +1346,34 @@ pub fn render_preview_yaml_with_presets(
         ));
     }
 
-    let mut claimed_domains: HashSet<String> = HashSet::new();
     let mut claimed_procs: HashSet<String> = HashSet::new();
     let mut rule_lines: Vec<String> = Vec::new();
     groups.extend(automatic.into_values());
     let yaml = serde_yaml_ng::to_string(&groups).expect("generated proxy groups");
     lines.extend(yaml.lines().map(|line| format!("  {line}")));
-    let bypass_target = bypass_target(primary.as_deref());
-    for domain in fixed_ip.collect_excluded_domains() {
-        if claimed_domains.insert(domain.clone()) {
-            let rule = serde_json::json!(format!("DOMAIN-SUFFIX,{domain},{bypass_target}"));
-            rule_lines.push(format!("  - {rule}  # 省流排除，应用时无安全订阅入口则阻断"));
-        }
+    if fixed_ip.block_quic {
+        rule_lines.push("  - \"AND,((NETWORK,UDP),(DST-PORT,443)),REJECT\"".to_owned());
     }
+    if fixed_ip.block_anthropic_ipv6 {
+        rule_lines.push("  - \"IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve\"".to_owned());
+    }
+    let bypass_target = bypass_target(primary.as_deref()).to_owned();
+    let excluded_domains = fixed_ip.collect_excluded_domains();
+    let mut process_rules: Vec<String> = Vec::new();
     for extra in fixed_ip.extra_profiles.iter().filter(|p| p.enabled) {
         let group = extra.group_name();
         for proc_name in collect_processes(&extra.process_names) {
             if claimed_procs.insert(proc_name.to_ascii_lowercase()) {
-                rule_lines.push(format!("  - \"PROCESS-NAME,{proc_name},{group}\""));
+                process_rules.push(format!("PROCESS-NAME,{proc_name},{group}"));
             }
         }
     }
     for proc_name in collect_processes(&fixed_ip.process_names) {
         if claimed_procs.insert(proc_name.to_ascii_lowercase()) {
-            rule_lines.push(format!("  - \"PROCESS-NAME,{proc_name},{FIXED_IP_GROUP_NAME}\""));
+            process_rules.push(format!("PROCESS-NAME,{proc_name},{FIXED_IP_GROUP_NAME}"));
         }
     }
-    let routes = fixed_ip
+    let mut routes: Vec<(Vec<String>, Vec<String>, String)> = fixed_ip
         .extra_profiles
         .iter()
         .filter(|p| p.enabled)
@@ -1199,13 +1384,14 @@ pub fn render_preview_yaml_with_presets(
                 extra.group_name(),
             )
         })
-        .chain(std::iter::once((
-            fixed_ip.collect_domains_with_presets(catalog),
-            fixed_ip.preset_ids.clone(),
-            FIXED_IP_GROUP_NAME.to_owned(),
-        )));
-    for rule in network_rules(catalog, routes, claimed_domains) {
-        rule_lines.push(format!("  - \"{rule}\""));
+        .collect();
+    routes.push((
+        fixed_ip.collect_domains_with_presets(catalog),
+        fixed_ip.preset_ids.clone(),
+        FIXED_IP_GROUP_NAME.to_owned(),
+    ));
+    for rule in combine_routing_rules(catalog, routes, &excluded_domains, &bypass_target, process_rules) {
+        rule_lines.push(format!("  - {}", serde_json::json!(rule)));
     }
 
     lines.push(String::new());
@@ -1343,8 +1529,12 @@ rules:
     fn sample_fixed_ip() -> FixedIpConfig {
         FixedIpConfig {
             local_port: None,
+            local_port_allow_lan: false,
+            local_port_username: None,
+            local_port_password: None,
             enabled: true,
             use_three_hop: true,
+            skip_vps_hop: false,
             first_hop_target: "PROXY".to_owned(),
             first_hop_region: None,
             first_hop_pool: None,
@@ -1365,6 +1555,8 @@ rules:
                 udp: true,
             },
             fail_closed: true,
+            block_quic: false,
+            block_anthropic_ipv6: false,
             backup_profile_id: None,
             preset_ids: vec!["openai".to_owned(), "cf".to_owned()],
             custom_domains: vec!["https://Example.COM/path?x=1".to_owned(), "*.sub.test.io".to_owned()],
@@ -1557,10 +1749,14 @@ rules: [MATCH]",
         fixed_ip.preset_ids.push("tiktok".to_owned());
         fixed_ip.extra_profiles.push(FixedIpRouteProfile {
             local_port: Some(18102),
+            local_port_allow_lan: false,
+            local_port_username: None,
+            local_port_password: None,
             id: "uk-tiktok".to_owned(),
             name: "英国TikTok".to_owned(),
             enabled: true,
             use_three_hop: true,
+            skip_vps_hop: false,
             first_hop_target: "PROXY".to_owned(),
             first_hop_region: None,
             first_hop_pool: None,
@@ -1731,10 +1927,14 @@ rules: [MATCH]",
         let mut fixed_ip = sample_fixed_ip();
         let make_extra = |id: &str| FixedIpRouteProfile {
             local_port: None,
+            local_port_allow_lan: false,
+            local_port_username: None,
+            local_port_password: None,
             id: id.to_owned(),
             name: "地区专线 2".to_owned(),
             enabled: true,
             use_three_hop: false,
+            skip_vps_hop: false,
             first_hop_target: "PROXY".to_owned(),
             first_hop_region: None,
             first_hop_pool: None,
@@ -1803,5 +2003,56 @@ rules: [MATCH]",
             apply_fixed_ip_chain(sample_profile(), &fixed_ip)["rules"][0],
             "DOMAIN-SUFFIX,cdn.openai.com,REJECT"
         );
+    }
+
+    #[test]
+    fn no_vps_hop_quic_block_lan_auth_and_anti_leak_fixes_work() {
+        let mut fixed = sample_fixed_ip();
+        fixed.skip_vps_hop = true;
+        fixed.use_three_hop = true;
+        fixed.vps.server.clear();
+        fixed.vps.port = 0;
+        fixed.local_port = Some(18105);
+        fixed.local_port_allow_lan = true;
+        fixed.local_port_username = Some("lanuser".into());
+        fixed.local_port_password = Some("lanpass".into());
+        fixed.block_quic = true;
+        fixed.block_anthropic_ipv6 = true;
+        fixed.preset_ids = vec!["claude".into(), "gemini".into()];
+        fixed.excluded_domains = vec!["google.com".into()];
+        fixed.process_names = vec!["Cursor.exe".into()];
+        assert!(fixed.is_ready());
+
+        let mut profile = sample_profile();
+        profile.insert("find-process-mode".into(), "off".into());
+        profile.insert("ipv6".into(), false.into());
+        let mut dns = Mapping::new();
+        dns.insert("ipv6".into(), true.into());
+        profile.insert("dns".into(), Value::Mapping(dns));
+
+        let rendered = apply_fixed_ip_chain(profile, &fixed);
+        assert_eq!(rendered["find-process-mode"], "always");
+        assert_eq!(rendered["dns"]["ipv6"], false);
+        let proxies = rendered["proxies"].as_sequence().unwrap();
+        assert!(proxies.iter().all(|p| p["name"] != VPS_PROXY_NAME));
+        let res = proxies.iter().find(|p| p["name"] == RESIDENTIAL_PROXY_NAME).unwrap();
+        assert_eq!(res["dialer-proxy"], "PROXY");
+
+        let listener = &rendered["listeners"][0];
+        assert_eq!(listener["listen"], "0.0.0.0");
+        assert_eq!(listener["users"][0]["username"], "lanuser");
+        assert_eq!(listener["users"][0]["password"], "lanpass");
+
+        let rules: Vec<&str> = rendered["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(rules.contains(&"AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"));
+        assert!(rules.contains(&"IP-CIDR6,2607:6bc0::/32,REJECT,no-resolve"));
+        let gemini_pos = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,gemini.google.com,固定住宅IP").unwrap();
+        let google_excl_pos = rules.iter().position(|r| *r == "DOMAIN-SUFFIX,google.com,PROXY").unwrap();
+        assert!(gemini_pos < google_excl_pos, "protected subdomain must precede excluded parent domain");
     }
 }

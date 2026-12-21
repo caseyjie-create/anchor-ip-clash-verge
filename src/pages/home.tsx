@@ -39,7 +39,10 @@ import { FixedIpStatusCard } from '@/components/home/fixed-ip-status-card'
 import { HomeProfileCard } from '@/components/home/home-profile-card'
 import { ProxyTunCard } from '@/components/home/proxy-tun-card'
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
+import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
+import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
 import { useProfiles } from '@/hooks/use-profiles'
+import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
 import { entry_lightweight_mode, exitApp } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
@@ -266,6 +269,8 @@ const LiveHome = () => {
   const { t } = useTranslation()
   const { verge } = useVerge()
   const { current, mutateProfiles } = useProfiles()
+  const { runningMode } = useSystemState()
+  const mixedPort = useDisplayedMixedPort()
   const navigate = useNavigate()
   const { search, state } = useLocation()
   const view = new URLSearchParams(search).get('view') || 'network'
@@ -354,18 +359,34 @@ const LiveHome = () => {
     <BasePage
       className="flight-home"
       title={
-        <div className="flight-page-title">
-          {view !== 'network' && (
-            <IconButton
-              size="small"
-              aria-label="返回概览"
-              onClick={() => go('network')}
-            >
-              <ArrowBackRounded fontSize="small" />
-            </IconButton>
-          )}
-          {pageTitles[view] ?? '概览'}
-        </div>
+        view === 'apps' ? (
+          <WorkspaceTabs />
+        ) : (
+          <div className="flight-page-title">
+            {view !== 'network' && (
+              <IconButton
+                size="small"
+                aria-label="返回总览驾驶舱"
+                onClick={() => go('network')}
+              >
+                <ArrowBackRounded fontSize="small" />
+              </IconButton>
+            )}
+            <span>
+              {view === 'network'
+                ? '总览驾驶舱'
+                : (pageTitles[view] ?? '总览驾驶舱')}
+            </span>
+            {view === 'network' && runningMode === 'Sidecar' && (
+              <span
+                className="coexist-pill"
+                title="AnchorIP 运行在独立内核与独立端口，与原版 Clash Verge 安全共存"
+              >
+                独立运行 :{mixedPort} · 不干扰原版 Clash
+              </span>
+            )}
+          </div>
+        )
       }
       header={
         <Box className="network-controls">
@@ -436,8 +457,7 @@ const LiveHome = () => {
                 setMenu(null)
                 void mutate(() => entry_lightweight_mode(), {
                   id: 'entry-lightweight-mode',
-                  errorNotice: false,
-                })
+                }).catch(() => {})
               }}
             >
               {t('home.page.tooltips.lightweightMode')}

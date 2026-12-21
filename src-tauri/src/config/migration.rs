@@ -37,17 +37,39 @@ impl MigrationReport {
 
 async fn read_source() -> Result<Vec<u8>> {
     let root = dirs::data_dir().context("无法定位应用数据目录")?;
+    let mut fallback: Option<Vec<u8>> = None;
     for id in [
         "io.github.clash-verge-rev.clash-verge-rev",
         "com.github.zzzgydi.clash-verge",
     ] {
         match tokio::fs::read(root.join(id).join("profiles.yaml")).await {
-            Ok(data) => return Ok(data),
+            Ok(data) => {
+                if has_remote_items(&data) {
+                    return Ok(data);
+                }
+                if fallback.is_none() {
+                    fallback = Some(data);
+                }
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => bail!("无法读取 Clash Verge 的 profiles.yaml，请检查文件权限"),
         }
     }
-    bail!("未在默认数据目录找到 Clash Verge 的 profiles.yaml")
+    fallback.context("未在默认数据目录找到 Clash Verge 的 profiles.yaml")
+}
+
+#[derive(serde::Deserialize)]
+struct Source {
+    current: Option<String>,
+    #[serde(default)]
+    items: Option<Vec<serde_yaml_ng::Value>>,
+}
+
+fn has_remote_items(data: &[u8]) -> bool {
+    serde_yaml_ng::from_slice::<Source>(data)
+        .ok()
+        .and_then(|source| source.items)
+        .is_some_and(|items| items.iter().any(|v| v["type"].as_str() == Some("remote")))
 }
 
 struct Candidate {
@@ -57,11 +79,6 @@ struct Candidate {
 }
 
 fn candidates(data: &[u8], existing: &IProfiles, report: &mut MigrationReport) -> Result<Vec<Candidate>> {
-    #[derive(serde::Deserialize)]
-    struct Source {
-        current: Option<String>,
-        items: Vec<serde_yaml_ng::Value>,
-    }
     let source: Source =
         serde_yaml_ng::from_slice(data).map_err(|_| anyhow::anyhow!("Clash Verge 的 profiles.yaml 格式无法识别"))?;
     let mut seen: HashSet<_> = existing
@@ -72,6 +89,7 @@ fn candidates(data: &[u8], existing: &IProfiles, report: &mut MigrationReport) -
         .collect();
     let mut entries: Vec<_> = source
         .items
+        .unwrap_or_default()
         .into_iter()
         .filter(|v| v["type"].as_str() == Some("remote"))
         .enumerate()

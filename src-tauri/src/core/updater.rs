@@ -176,7 +176,7 @@ pub enum DownloadEvent {
     Installing,
 }
 
-const MIRRORS: [&str; 2] = ["https://update.hwdns.net/", "https://gh-proxy.org/"];
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// A source delivering less than this per window is dropped for the next one.
 const MIN_PROGRESS: u64 = 1024 * 1024;
 const PROGRESS_WINDOW: Duration = Duration::from_secs(30);
@@ -185,36 +185,28 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(not(target_os = "windows"))]
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Keep AnchorIP installers on the official download host and GitHub release.
+/// Keep AnchorIP installers strictly on official AnchorIP download hosts and GitHub Releases.
 fn download_sources(url: &tauri::Url, version: &str) -> Vec<tauri::Url> {
     let mut sources = vec![url.clone()];
-    let filename = format!("AnchorIP_{version}_x64-setup.exe");
-    if url.as_str() == format!("https://dl.anchor-ip.cc/releases/{version}/{filename}")
-        && version.split('.').count() == 3
+    let valid_semver = version.split('.').count() == 3
         && version
             .split('.')
-            .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part))
+            .all(|part| part.parse::<u64>().is_ok_and(|n| n.to_string() == part));
+    if valid_semver
+        && url.scheme() == "https"
+        && url.host_str() == Some("dl.anchor-ip.cc")
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && let Some(filename) = url.path().strip_prefix(&format!("/releases/{version}/"))
+        && !filename.is_empty()
+        && !filename.contains('/')
+        && filename.starts_with(&format!("AnchorIP_{version}_"))
         && let Ok(github) = tauri::Url::parse(&format!(
             "https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/download/v{version}/{filename}"
         ))
+        && !sources.contains(&github)
     {
         sources.push(github);
-        return sources;
-    }
-
-    let origin = MIRRORS
-        .iter()
-        .find_map(|mirror| url.as_str().strip_prefix(mirror))
-        .unwrap_or(url.as_str());
-    if origin.starts_with("https://github.com/") {
-        let candidates = MIRRORS.iter().map(|mirror| format!("{mirror}{origin}"));
-        for candidate in candidates.chain([origin.to_owned()]) {
-            if let Ok(candidate) = tauri::Url::parse(&candidate)
-                && !sources.contains(&candidate)
-            {
-                sources.push(candidate);
-            }
-        }
     }
     sources
 }
@@ -280,13 +272,13 @@ impl SilentUpdater {
     /// Checks the server; Windows receives `/LANG` to suppress the NSIS language dialog,
     /// see `packages/windows/installer.nsi`.
     async fn check(app_handle: &tauri::AppHandle) -> Result<Option<Update>> {
-        let updater_builder = app_handle.updater_builder();
+        let updater_builder = app_handle.updater_builder().timeout(CHECK_TIMEOUT);
         #[cfg(target_os = "windows")]
         let updater_builder = {
             let verge_lang = Config::verge().await.latest_arc().language.clone();
             let lang_id = nsis_language_id(&clash_verge_i18n::current_language(verge_lang.as_deref()));
-            // The plugin invokes this hook before ShellExecuteW, even when Windows refuses the launch.
-            // Let Windows release the tray and windows on process exit after a successful launch.
+            // Clean shutdown (system proxy clear + service core stop) runs asynchronously before
+            // `update.install(&bytes)` in `Self::install`, so this synchronous hook remains a no-op.
             updater_builder
                 .on_before_exit(|| {})
                 .installer_arg(format!("/LANG={lang_id}"))
@@ -294,20 +286,30 @@ impl SilentUpdater {
         Ok(updater_builder.build()?.check().await?)
     }
 
-    /// Installs verified bytes, dropping the cache first so a failure leaves nothing to
-    /// re-trigger. A timeout abandons the await, not the detached install task; a successful
-    /// Windows install exits the process inside the plugin (#2558).
-    async fn install(update: Update, bytes: Vec<u8>) -> Result<()> {
+    /// Installs verified bytes. On Windows, cleanly clears system proxy and stops the managed core
+    /// before launching the NSIS installer so `std::process::exit(0)` inside the plugin never leaves
+    /// the OS proxy stranded or a Service core racing with NSIS backup verification.
+    async fn install(&self, update: Update, bytes: Vec<u8>) -> Result<()> {
         #[cfg(target_os = "windows")]
-        crate::core::recovery::backup_before_update().await?;
-        Self::delete_cache().await;
+        {
+            crate::core::recovery::backup_before_update().await?;
+            crate::core::sysopt::Sysopt::global().reset_sysproxy().await.ok();
+            if let Err(err) = crate::core::CoreManager::global().stop_core().await {
+                logging!(warn, Type::System, "Core stop before Windows update failed: {err:#}");
+            }
+        }
         let install = tokio::task::spawn_blocking(move || update.install(&bytes));
-        match tokio::time::timeout(INSTALL_TIMEOUT, install).await {
+        let outcome = match tokio::time::timeout(INSTALL_TIMEOUT, install).await {
             Ok(result) => Ok(result??),
             Err(_) => Err(anyhow::anyhow!(
                 "install timed out after {INSTALL_TIMEOUT:?}; it may still finish in the background"
             )),
+        };
+        if outcome.is_ok() {
+            let _download_guard = self.download_lock.lock().await;
+            Self::delete_cache().await;
         }
+        outcome
     }
 
     /// Installs `version` for the update dialog, reusing the cache when it holds that version;
@@ -324,13 +326,18 @@ impl SilentUpdater {
             anyhow::ensure!(slot.is_none(), "an update install is already in progress");
             *slot = Some(cancel.clone());
         }
+        struct ManualInstallGuard<'a>(&'a Mutex<Option<CancellationToken>>);
+        impl Drop for ManualInstallGuard<'_> {
+            fn drop(&mut self) {
+                self.0.lock().take();
+            }
+        }
+        let _install_guard = ManualInstallGuard(&self.manual_cancel);
+
         let prepared = tokio::select! {
             prepared = self.prepare_install(app_handle, version, &on_event) => Some(prepared),
             () = cancel.cancelled() => None,
         };
-        // `cancel_download` cancels under the lock, so once the token is taken back its state is
-        // final; a cancel during the last synchronous poll of `prepare_install` still wins.
-        self.manual_cancel.lock().take();
         let Some(prepared) = prepared.filter(|_| !cancel.is_cancelled()).transpose()? else {
             logging!(info, Type::System, "Update v{version} cancelled");
             return Ok(InstallUpdateOutcome::Cancelled);
@@ -341,7 +348,7 @@ impl SilentUpdater {
 
         logging!(info, Type::System, "Installing update v{version}...");
         on_event(DownloadEvent::Installing);
-        Self::install(update, bytes).await?;
+        self.install(update, bytes).await?;
         Ok(InstallUpdateOutcome::Installed)
     }
 
@@ -378,6 +385,7 @@ impl SilentUpdater {
         if let Some(cancel) = cancel {
             cancel.cancel();
         }
+        let _download_guard = self.download_lock.lock().await;
         Self::delete_cache().await;
     }
 }
@@ -395,7 +403,7 @@ impl SilentUpdater {
 
         logging!(info, Type::System, "Silent updater: checking for updates...");
 
-        let updater = app_handle.updater()?;
+        let updater = app_handle.updater_builder().timeout(CHECK_TIMEOUT).build()?;
         let update = match updater.check().await {
             Ok(Some(update)) => update,
             Ok(None) => {
@@ -447,6 +455,7 @@ impl SilentUpdater {
                 Type::System,
                 "Silent updater: auto check was disabled, discarding v{version}"
             );
+            let _download_guard = self.download_lock.lock().await;
             Self::delete_cache().await;
             return Ok(());
         }

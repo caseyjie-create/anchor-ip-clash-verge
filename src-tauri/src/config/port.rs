@@ -39,7 +39,8 @@ impl Config {
         let bind_scope =
             ListenerBindScope::from_mapping(&clash.0).context("failed to derive mixed proxy listener scope")?;
 
-        if owned_service_core_uses_port(selected_port).await {
+        let tun_enabled = verge.enable_tun_mode.unwrap_or(false);
+        if owned_service_core_uses_port(selected_port, tun_enabled).await {
             logging!(
                 info,
                 Type::Setup,
@@ -72,7 +73,14 @@ impl Config {
 
         let mut reserved = configured_listener_ports(&clash, &verge);
         reserved.extend(Self::fixed_ip().await.latest_arc().local_ports());
+        let preferred_default = crate::constants::network::ports::DEFAULT_MIXED;
         let candidate = AsyncHandler::spawn_blocking(move || {
+            if selected_port != preferred_default
+                && !reserved.contains(&preferred_default)
+                && bind_scope.mixed_port_is_available(preferred_default)
+            {
+                return Some(preferred_default);
+            }
             find_next_available_port(selected_port, &reserved, |port| {
                 bind_scope.mixed_port_is_available(port)
             })
@@ -192,7 +200,21 @@ fn report_fallback_error(message: String) {
 
 // Only a service-managed core can still be running during startup. Every exit here decides
 // whether the app may renumber a port the user chose, so each one logs why.
-async fn owned_service_core_uses_port(port: u16) -> bool {
+async fn owned_service_core_uses_port(port: u16, tun_enabled: bool) -> bool {
+    // On Windows, AnchorIP runs as an isolated Sidecar whenever TUN mode is disabled so it never
+    // shares or contends with official Clash Verge Rev's clash-verge-service.
+    #[cfg(target_os = "windows")]
+    if !tun_enabled {
+        logging!(
+            info,
+            Type::Service,
+            "Windows sidecar mode active (TUN disabled); treating external occupant on mixed proxy port {port} as another client"
+        );
+        return false;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = tun_enabled;
+
     let service_status = SERVICE_MANAGER.current().await;
     if !matches!(service_status, ServiceStatus::Ready) {
         logging!(
@@ -252,13 +274,25 @@ async fn owned_service_core_uses_port(port: u16) -> bool {
     match Handle::mihomo().get_base_config().await {
         Ok(config) => config.mixed_port == port,
         Err(error) => {
-            logging!(
-                warn,
-                Type::Service,
-                "Current user's service core is active but its mixed proxy port is unavailable: {error:#}; \
-                 preserving the selected port until core replacement resolves ownership"
-            );
-            true
+            #[cfg(target_os = "windows")]
+            {
+                logging!(
+                    warn,
+                    Type::Service,
+                    "Service core is active but unreachable via AnchorIP IPC ({error:#}); treating port {port} as owned by another client"
+                );
+                false
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                logging!(
+                    warn,
+                    Type::Service,
+                    "Current user's service core is active but its mixed proxy port is unavailable: {error:#}; \
+                     preserving the selected port until core replacement resolves ownership"
+                );
+                true
+            }
         }
     }
 }

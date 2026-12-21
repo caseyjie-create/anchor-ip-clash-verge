@@ -1,32 +1,54 @@
 import {
   AddRounded,
+  AutoFixHighRounded,
+  CheckCircleOutlineRounded,
   ChevronRightRounded,
+  CloseRounded,
+  DevicesRounded,
   ExpandMoreRounded,
   FileDownloadOutlined,
   HubOutlined,
   ImportExportRounded,
+  LanOutlined,
   LanguageRounded,
   LinkRounded,
+  PlaylistAddRounded,
+  ShieldOutlined,
+  TerminalRounded,
+  VerifiedUserRounded,
+  WarningAmberRounded,
 } from '@mui/icons-material'
 import {
+  Box,
   Button,
+  Chip,
+  CircularProgress,
   Dialog,
   DialogTitle,
   DialogContent,
   DialogActions,
+  IconButton,
   Menu,
   MenuItem,
   Stack,
+  Typography,
 } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
+import { ChainDiagnosticPanel } from '@/components/fixed-ip/chain-diagnostic-panel'
+import { CliGuardModal } from '@/components/fixed-ip/cli-guard-modal'
+import {
+  recordExitIpObservation,
+  useExitDriftSummary,
+} from '@/components/fixed-ip/exit-drift-history'
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
 import { ReferenceControl } from '@/components/fixed-ip/exit-reference'
 import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import {
   autoEntry,
+  entryDialerTarget,
   memberName,
   useLineVerdict,
   useSampleExpired,
@@ -39,6 +61,7 @@ import {
   VerifyExits,
 } from '@/components/fixed-ip/live-exit'
 import { MonitorToggle } from '@/components/fixed-ip/local-ports'
+import { MultiDeviceExportModal } from '@/components/fixed-ip/multi-device-export-modal'
 import { ProtectionCheck } from '@/components/fixed-ip/protection-check'
 import {
   applicationBusiness,
@@ -48,6 +71,11 @@ import {
   websiteCount,
 } from '@/components/fixed-ip/protection-scope'
 import { protectionStatus } from '@/components/fixed-ip/protection-status'
+import {
+  saveCachedPurity,
+  useAllCachedPurities,
+  useCachedPurity,
+} from '@/components/fixed-ip/purity-cache'
 import { useExitReference } from '@/components/fixed-ip/use-exit-reference'
 import { useClashModeController } from '@/hooks/use-clash-mode-controller'
 import {
@@ -60,11 +88,17 @@ import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
 import { useProxiesData, useRulesData } from '@/providers/app-data-context'
 import {
+  diagnoseFixedIpChain,
+  fixFixedIpLeakSettings,
   getFixedIpConfig,
+  getFixedIpDiagnostics,
   getFixedIpPresetCatalog,
+  type FixedIpChainReport,
   type FixedIpConfig,
   type PresetCatalogResponse,
 } from '@/services/cmds'
+import { mutate } from '@/services/mutate'
+import { errorDetail, showNotice } from '@/services/notice-service'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
   configuredLines,
@@ -72,6 +106,7 @@ import {
   connectionPort,
   indexLines,
   isExitCheck,
+  isLineConfigured,
   residentialLine,
   recordedEntry,
 } from '@/utils/connection-route'
@@ -84,9 +119,15 @@ import {
 
 import { DispatchIcon } from './application-dispatch'
 import { LinePower } from './fixed-ip-status-card'
+import { GlobalRouteMap, type MapArcItem } from './global-route-map'
 import type { RouteDemo } from './route-demo'
-import { inferPlace, type Place } from './route-geo'
-import { LabeledRoute, RouteLocationEditor } from './route-locations'
+import {
+  inferPlace,
+  readSavedRoutePlaces,
+  routePlaces,
+  type Place,
+} from './route-geo'
+import { RouteLocationEditor } from './route-locations'
 import { RouteMap } from './route-map'
 import { RouteTrack } from './route-track'
 import { useProcessBinding } from './use-process-binding'
@@ -152,13 +193,21 @@ function ProcessList({
     lines,
     masked,
   )
+  const indexed = useMemo(() => indexLines(lines), [lines])
+  const matcher = useMemo(
+    () =>
+      config?.enabled
+        ? businessMatcher(indexed, catalog, config.excludedDomains ?? [])
+        : undefined,
+    [config?.enabled, config?.excludedDomains, indexed, catalog],
+  )
   return (
     <>
       <ProcessRows
         bindTo={
           selected?.enabled &&
           !blockedLines.has(selected.id) &&
-          [...indexLines(lines).values()].some((l) => l.id === selected.id)
+          [...indexed.values()].some((l) => l.id === selected.id)
             ? selected
             : undefined
         }
@@ -167,15 +216,7 @@ function ProcessList({
         lines={lines}
         open={open}
         connections={fresh ? data.activeConnections : []}
-        match={
-          config?.enabled
-            ? businessMatcher(
-                indexLines(lines),
-                catalog,
-                config.excludedDomains ?? [],
-              )
-            : undefined
-        }
+        match={matcher}
       />
       {dialog}
     </>
@@ -516,126 +557,286 @@ export function ProcessRows({
   )
 }
 
-const samples = [
-  ['东京', '洛杉矶'],
-  ['香港', '阿姆斯特丹'],
-  ['洛杉矶', '亚特兰大'],
-]
-function RouteExamples({
-  close,
-  pair,
-  setPair,
+const DEMO_CORRIDORS = [
+  {
+    id: 'demo-us',
+    label: '美区 Claude · 免VPS两跳',
+    from: '香港',
+    to: '洛杉矶',
+    port: 18101,
+    desc: '本机 → 香港节点 → 美国静态住宅 IP，专供 ChatGPT / Claude / Cursor',
+  },
+  {
+    id: 'demo-uk',
+    label: '英区 TikTok · :18102',
+    from: '东京',
+    to: '伦敦',
+    port: 18102,
+    desc: '独立端口映射给 AdsPower / 比特浏览器，多账号绝对隔离防关联',
+  },
+  {
+    id: 'demo-de',
+    label: '德区 Stripe · :18105',
+    from: '新加坡',
+    to: '法兰克福',
+    port: 18105,
+    desc: '搭配风控关联域名与 QUIC 阻断，稳定守护跨境收款与独立站后台',
+  },
+] as const
+
+function PurityScoreRing({
+  score,
+  letter,
 }: {
-  close: () => void
-  pair: string[]
-  setPair: (pair: string[]) => void
+  score?: number
+  letter?: string
 }) {
-  const navigate = useNavigate()
+  const hasScore = typeof score === 'number' && !!letter
+  const pct = hasScore ? Math.max(0, Math.min(100, score)) : 0
+  const radius = 23
+  const circumference = 2 * Math.PI * radius
+  const dashOffset = circumference * (1 - pct / 100)
+  const color = !hasScore
+    ? '#94a3b8'
+    : letter === 'A+' || letter === 'A'
+      ? '#10b981'
+      : letter === 'B'
+        ? '#0284c7'
+        : letter === 'C'
+          ? '#d97706'
+          : '#ef4444'
   return (
-    <Dialog fullWidth maxWidth="sm" open onClose={close}>
-      <DialogTitle>多地区专线示例</DialogTitle>
-      <DialogContent>
-        <Stack direction="row" useFlexGap sx={{ flexWrap: 'wrap' }} spacing={1}>
-          {samples.map((item) => (
-            <Button
-              key={item[0]}
-              size="small"
-              variant={pair === item ? 'contained' : 'text'}
-              onClick={() => setPair(item)}
-            >
-              {item.join(' → ')}
-            </Button>
-          ))}
-        </Stack>
-        <div className="route-example">
-          <RouteMap
-            active
-            from={inferPlace(pair[0])}
-            to={inferPlace(pair[1])}
+    <Box
+      sx={{
+        position: 'relative',
+        width: 58,
+        height: 58,
+        flexShrink: 0,
+        display: 'grid',
+        placeItems: 'center',
+      }}
+    >
+      <svg width="58" height="58" viewBox="0 0 58 58">
+        <circle
+          cx="29"
+          cy="29"
+          r={radius}
+          fill="none"
+          stroke="var(--divider-color)"
+          strokeWidth="4.5"
+        />
+        {hasScore && (
+          <circle
+            cx="29"
+            cy="29"
+            r={radius}
+            fill="none"
+            stroke={color}
+            strokeWidth="4.5"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            transform="rotate(-90 29 29)"
           />
-        </div>
-        每条专线可单独指定节点、跳板
-        VPS、住宅代理和本地端口。这里仅展示地区示例，不会连接服务器。
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={close}>关闭</Button>
-        <Button
-          variant="contained"
-          onClick={() => void navigate('/fixed-ip?step=airport')}
+        )}
+      </svg>
+      <Box
+        sx={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Typography
+          sx={{
+            fontSize: hasScore ? 16 : 13,
+            fontWeight: 800,
+            lineHeight: 1,
+            color: hasScore ? color : 'text.secondary',
+          }}
         >
-          设置固定 IP
-        </Button>
-      </DialogActions>
-    </Dialog>
+          {hasScore ? letter : '待测'}
+        </Typography>
+        {hasScore && (
+          <Typography
+            sx={{
+              fontSize: 10,
+              fontWeight: 700,
+              color: 'text.secondary',
+              mt: 0.2,
+            }}
+          >
+            {score}分
+          </Typography>
+        )}
+      </Box>
+    </Box>
   )
 }
+
 function FirstRun() {
   const navigate = useNavigate()
-  const [pair, setPair] = useState(samples[0])
-  const [examples, setExamples] = useState(false)
+  const [activeId, setActiveId] = useState<string>(DEMO_CORRIDORS[0].id)
+  const active =
+    DEMO_CORRIDORS.find((item) => item.id === activeId) ?? DEMO_CORRIDORS[0]
+  const mapRoutes: MapArcItem[] = DEMO_CORRIDORS.map((item) => ({
+    id: item.id,
+    label: item.label,
+    from: inferPlace(item.from),
+    to: inferPlace(item.to),
+    port: item.port,
+    status: item.id === active.id ? 'ok' : 'idle',
+    selected: item.id === active.id,
+  }))
   const steps = [
     {
       icon: <ImportExportRounded />,
       title: '从加密备份恢复',
-      text: '恢复以前保存的专线与分流设置',
+      text: '恢复以前保存的专线、端口池与分流设置',
       href: '/fixed-ip?restore=1',
     },
     {
       icon: <FileDownloadOutlined />,
-      title: '从 Clash Verge 导入',
-      text: '只读迁移本机订阅，保留原版文件',
+      title: '从原版 Clash Verge 导入订阅',
+      text: '只读迁移本机订阅，完全保留原版文件',
       href: '/profile?import=verge',
     },
     {
       icon: <LinkRounded />,
-      title: '使用订阅链接',
-      text: '导入机场订阅或添加本地配置',
+      title: '直接粘贴订阅链接',
+      text: '导入机场订阅或添加本地 YAML 配置',
       href: '/profile?import=url',
     },
     {
       icon: <LanguageRounded />,
-      title: '查看服务商推荐',
-      text: '选择机场、跳板 VPS 或住宅 IP',
+      title: '查看精选服务商推荐',
+      text: '稳定、高性价比、国内支付友好的住宅 IP 与 VPS',
       href: '/resources',
     },
   ]
   return (
     <>
-      <section className="flight-hero">
-        <RouteMap from={inferPlace(pair[0])} to={inferPlace(pair[1])} />
-        <button
-          type="button"
-          className="flight-sample"
-          onClick={() => setExamples(true)}
-        >
-          示例航线 ↗
-        </button>
-        <div className="flight-copy">
-          <span className="flight-status">尚未配置</span>
-          <h2>设置第一条固定专线</h2>
-          <p>准备跳板和住宅代理，按网站或整个应用分配出口。</p>
-          <div className="flight-controls">
-            <Button
-              variant="contained"
-              onClick={() => void navigate('/fixed-ip?step=airport')}
-            >
-              开始配置
-            </Button>
-            <Button onClick={() => void navigate('/profile')}>
-              只使用订阅
+      <section className="v2-hero-radar" aria-label="全球固定 IP 航线预览">
+        <div className="v2-map-stage">
+          <div className="v2-map-overlay-top">
+            {DEMO_CORRIDORS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="v2-map-pill"
+                aria-pressed={item.id === active.id}
+                onClick={() => setActiveId(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <GlobalRouteMap routes={mapRoutes} onSelect={setActiveId} />
+          <div className="v2-map-footer-bar">
+            <span>
+              航线示例：{active.from}中转 → {active.to}住宅出口 · {active.desc}
+            </span>
+            <Button size="small" onClick={() => void navigate('/?demo=1')}>
+              进入多 IP 完整演示 ›
             </Button>
           </div>
         </div>
+        <div className="v2-telemetry-card">
+          <Stack spacing={1}>
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+              <Chip size="small" color="primary" label="AnchorIP V2.0" />
+              <Chip
+                size="small"
+                color="success"
+                variant="outlined"
+                label="免 VPS · 1 分钟上手"
+              />
+            </Stack>
+            <Typography variant="h6" sx={{ fontWeight: 750, lineHeight: 1.3 }}>
+              开启你的第一条纯净固定住宅 IP 专线
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.6 }}>
+              无需购买跳板 VPS，直接用现有机场订阅连接静态住宅代理；内置五项纯净度体检、Claude Code 防封终端、小火箭扫码与多端口指纹浏览器矩阵。
+            </Typography>
+          </Stack>
+          <Stack spacing={1}>
+            <Button
+              variant="contained"
+              fullWidth
+              onClick={() => void navigate('/fixed-ip?mode=novps')}
+            >
+              免 VPS 极简两跳 · 立即配置
+            </Button>
+            <Button
+              variant="outlined"
+              fullWidth
+              startIcon={<PlaylistAddRounded fontSize="small" />}
+              onClick={() => void navigate('/fixed-ip?tab=multi&batch=1')}
+            >
+              批量粘贴住宅 IP 建端口池
+            </Button>
+          </Stack>
+        </div>
       </section>
+
+      <div className="v2-first-run-grid">
+        <button
+          type="button"
+          className="v2-start-card recommended"
+          onClick={() => void navigate('/fixed-ip?mode=novps')}
+        >
+          <Chip
+            size="small"
+            color="primary"
+            label="小白推荐 · 零 VPS 成本"
+            sx={{ alignSelf: 'flex-start' }}
+          />
+          <b>免 VPS 极简两跳专线</b>
+          <small>
+            订阅节点直连账密静态住宅 IP，自动配置 AI / 社媒 / 风控分流与 QUIC 阻断。
+          </small>
+        </button>
+        <button
+          type="button"
+          className="v2-start-card"
+          onClick={() => void navigate('/fixed-ip?tab=multi&batch=1')}
+        >
+          <Chip
+            size="small"
+            color="success"
+            variant="outlined"
+            label="跨境 / 矩阵玩家"
+            sx={{ alignSelf: 'flex-start' }}
+          />
+          <b>批量住宅 IP → 连续独立端口</b>
+          <small>
+            一次粘贴多条住宅 IP，自动顺延分配本机/局域网端口，一键导出给 AdsPower 与比特浏览器。
+          </small>
+        </button>
+        <button
+          type="button"
+          className="v2-start-card"
+          onClick={() => void navigate('/fixed-ip?mode=three')}
+        >
+          <Chip
+            size="small"
+            variant="outlined"
+            label="高阶白名单架构"
+            sx={{ alignSelf: 'flex-start' }}
+          />
+          <b>三跳独享跳板 VPS</b>
+          <small>
+            支持内置 SSH 一键部署 GOST 跳板，完美适配 IP 白名单免密住宅代理。
+          </small>
+        </button>
+      </div>
+
       <div className="flight-section">
         <div className="flight-title">
-          <h3>开始设置</h3>
-          <Button size="small" onClick={() => void navigate('/?demo=1')}>
-            体验多 IP
-          </Button>
-          <Button size="small" onClick={() => setExamples(true)}>
-            多地区示例
-          </Button>
+          <h3>快捷迁移与资源</h3>
         </div>
         {steps.map((s) => (
           <button
@@ -652,13 +853,6 @@ function FirstRun() {
           </button>
         ))}
       </div>
-      {examples && (
-        <RouteExamples
-          pair={pair}
-          setPair={setPair}
-          close={() => setExamples(false)}
-        />
-      )}
     </>
   )
 }
@@ -702,6 +896,7 @@ export function RouteScene({
 function FixedRouteHero({
   line,
   lines,
+  select,
   openApp,
   excluded,
   enabled,
@@ -714,6 +909,7 @@ function FixedRouteHero({
 }: {
   line: Line
   lines: Line[]
+  select: (id: string) => void
   openApp: (name?: string) => void
   excluded: string[]
   enabled: boolean
@@ -734,9 +930,23 @@ function FixedRouteHero({
     () => getFixedIpPresetCatalog(false),
     { revalidateOnFocus: false },
   )
+  const { data: diagnostics, mutate: mutateDiagnostics } = useSWR(
+    'getFixedIpDiagnostics',
+    getFixedIpDiagnostics,
+    { revalidateOnFocus: false },
+  )
+  const { data: configForExport, mutate: mutateConfig } = useSWR<FixedIpConfig>(
+    'getFixedIpConfig',
+    null,
+  )
+  const { data: cachedPurity } = useCachedPurity(line.id)
+  const { data: allPurities } = useAllCachedPurities()
   const fresh = useConnectionFeedFresh()
   const reference = useExitReference(line)
-  const count = websiteCount(line, catalog, excluded)
+  const count = useMemo(
+    () => websiteCount(line, catalog, excluded),
+    [line, catalog, excluded],
+  )
   const {
     sample: measured,
     sampledTarget,
@@ -750,17 +960,36 @@ function FixedRouteHero({
     isValidating,
     available,
   } = useLinePath(line)
-  const apps = protectedApps(
-    line,
-    lines,
-    fresh ? data.activeConnections : [],
-    catalog,
-    excluded,
-    sampledTarget,
+  const apps = useMemo(
+    () =>
+      protectedApps(
+        line,
+        lines,
+        fresh ? data.activeConnections : [],
+        catalog,
+        excluded,
+        sampledTarget,
+        view,
+      ),
+    [
+      line,
+      lines,
+      fresh,
+      data.activeConnections,
+      catalog,
+      excluded,
+      sampledTarget,
+      view,
+    ],
   )
-  const [more, setMore] = useState(false)
-  const configured =
-    enabled && line.enabled && !!line.vps.server && !!line.residential.server
+  const [cliGuardOpen, setCliGuardOpen] = useState(false)
+  const [multiDeviceOpen, setMultiDeviceOpen] = useState(false)
+  const [purityDialogOpen, setPurityDialogOpen] = useState(false)
+  const [runningPurity, setRunningPurity] = useState(false)
+  const [liveReport, setLiveReport] = useState<FixedIpChainReport | null>(null)
+  const [fixingLeak, setFixingLeak] = useState(false)
+  const { data: drift } = useExitDriftSummary(line.id)
+  const configured = enabled && line.enabled && isLineConfigured(line)
   const primary = line.id === 'main'
   const configure = (step: string) =>
     void navigate(
@@ -770,8 +999,7 @@ function FixedRouteHero({
           : '/fixed-ip?step=' + step
         : '/fixed-ip?tab=multi',
     )
-  const jump = outbound && routes?.dialers[outbound]
-  const upstream = jump && routes?.dialers[jump]
+  const upstream = entryDialerTarget(outbound, routes)
   const auto =
     line.useThreeHop && (line.firstHopRegion || line.firstHopPool?.length)
       ? autoEntry(
@@ -793,10 +1021,19 @@ function FixedRouteHero({
     !!view &&
     (ruleMode || !!line.localPort)
   const sample = usable ? measured : undefined
+  useEffect(() => {
+    if (sample?.confirmed) {
+      recordExitIpObservation(
+        line.id,
+        sample.exitIp,
+        sample.location ?? undefined,
+      )
+    }
+  }, [line.id, sample])
   const expired = useSampleExpired(sample?.checkedAt)
   const verdict = useLineVerdict(line, outbound, view, ruleMode)
   const { policy, evidence } = verdict
-  const location = sample?.location || ''
+  const location = sample?.location || cachedPurity?.location || ''
   const health = protectionStatus({
     enabled: configured,
     blocked: unsafe,
@@ -817,89 +1054,160 @@ function FixedRouteHero({
       ? verdict.warning
       : unsafe
         ? line.firstHopRegion || line.firstHopPool?.length
-          ? '所选范围没有可用的中转节点，已阻止直连 VPS。'
+          ? '所选范围没有可用的中转节点，已阻止直连出口。'
           : directSelected
             ? '「' +
               (masked ? '当前入口' : line.firstHopTarget) +
-              '」当前选中 DIRECT，已阻止直连 VPS。请改选地区或具体节点。'
-            : '原入口缺失或可能切至直连，已阻止直连 VPS。请改选地区或具体节点。'
+              '」当前选中 DIRECT，已阻止直连。请改选地区或具体节点。'
+            : '原入口缺失或可能切至直连，已阻止直连。请改选地区或具体节点。'
         : !ruleMode
           ? '当前模式不使用专线的应用和网站规则。请在顶部切回规则模式。'
           : health.reason ||
             (error && (masked ? '出口核验失败，请重新实测' : error)) ||
             (policy.state === 'pending' ? verdict.warning : '')
+
+  const handleRunPurityCheck = async () => {
+    if (!configured || !usable || !available) {
+      void navigate('/fixed-ip')
+      return
+    }
+    setPurityDialogOpen(true)
+    setRunningPurity(true)
+    try {
+      const report = await diagnoseFixedIpChain(line.id, routes?.revision)
+      setLiveReport(report)
+      if (report.exitIntel) {
+        saveCachedPurity(line.id, report.exitIntel)
+        if (report.exitIntel.confirmed) {
+          recordExitIpObservation(
+            line.id,
+            report.exitIntel.exitIp,
+            [report.exitIntel.country, report.exitIntel.city]
+              .filter(Boolean)
+              .join(' · ') || undefined,
+          )
+        }
+      }
+      showNotice.info(`${line.name} · ${report.summary}`)
+    } catch (err) {
+      showNotice.error(`五项纯净度体检失败：${errorDetail(err)}`)
+    } finally {
+      setRunningPurity(false)
+    }
+  }
+
+  const handleQuickFixShields = async () => {
+    setFixingLeak(true)
+    try {
+      const { value: updated } = await mutate(fixFixedIpLeakSettings, {
+        id: 'save-fixed-ip',
+        errorNotice: false,
+      })
+      await Promise.all([mutateDiagnostics(updated, false), mutateConfig()])
+      showNotice.success('已一键开启四重防泄漏护盾（严格防串、QUIC 阻断、Anthropic IPv6 与内核 IPv6 关闭）')
+    } catch (err) {
+      showNotice.error(`加固失败：${errorDetail(err)}`)
+    } finally {
+      setFixingLeak(false)
+    }
+  }
+
+  const activeLinesForMap = useMemo(
+    () =>
+      lines.filter(
+        (l) =>
+          l.vps.server ||
+          l.residential.server ||
+          l.processNames.length ||
+          l.localPort,
+      ),
+    [lines],
+  )
+
+  const { data: placeRev = 0 } = useSWR<number>(
+    'anchor:route-places:rev',
+    () => 0,
+    { revalidateOnFocus: false },
+  )
+
+  const mapRoutes: MapArcItem[] = useMemo(() => {
+    void placeRev
+    return activeLinesForMap.map((item) => {
+      const savedLabels = readSavedRoutePlaces(item.id)
+      const isSelected = item.id === line.id
+      const itemNode = isSelected ? (node ?? '') : ''
+      const { from, to } = routePlaces(item, savedLabels, itemNode)
+      const cached = allPurities?.[item.id]
+      const locStr = isSelected ? location : (cached?.location ?? '')
+      const resolvedTo = savedLabels.to
+        ? to
+        : ((locStr ? inferPlace(locStr) : undefined) ?? to)
+      const itemStatus: MapArcItem['status'] = !enabled || !item.enabled
+        ? 'idle'
+        : isSelected
+          ? health.tone === 'ok'
+            ? 'ok'
+            : health.tone === 'bad'
+              ? 'bad'
+              : 'warn'
+          : cached?.confirmed
+            ? 'ok'
+            : 'idle'
+      return {
+        id: item.id,
+        label: item.name,
+        from,
+        to: resolvedTo,
+        port: item.localPort,
+        status: itemStatus,
+        selected: isSelected,
+        purityLetter: cached?.purityLetter,
+      }
+    })
+  }, [
+    activeLinesForMap,
+    allPurities,
+    enabled,
+    health.tone,
+    line.id,
+    location,
+    node,
+    placeRev,
+  ])
+
+  const modeBadgeLabel = line.skipVpsHop
+    ? line.useThreeHop
+      ? '免 VPS 极简两跳'
+      : '直连静态住宅'
+    : line.useThreeHop
+      ? '三跳白名单'
+      : '直连跳板两跳'
+
+  const displayIp = isValidating
+    ? '检测中…'
+    : masked && (sample?.exitIp || cachedPurity?.exitIp)
+      ? '•••.•••.•••.•••'
+      : (sample?.exitIp ??
+        cachedPurity?.exitIp ??
+        (unsafe
+          ? '入口不可用'
+          : error
+            ? '未取得地址'
+            : !configured
+              ? '已暂停'
+              : '尚未检测'))
+
+  const shieldStrict = line.failClosed && !line.backupProfileId
+  const shieldQuic = configForExport?.blockQuic ?? true
+  const shieldAnthropicV6 = configForExport?.blockAnthropicIpv6 ?? true
+  const shieldIpv6Off = diagnostics?.ipv6Disabled ?? false
+  const anyShieldWeak =
+    !shieldStrict || !shieldQuic || !shieldAnthropicV6 || (diagnostics && !shieldIpv6Off)
+
   return (
-    <section className="line-overview" aria-label="固定专线概览">
-      <div className="line-toolbar">
-        <h2>{line.name}</h2>
-        <span
-          className="line-health"
-          data-tone={health.tone}
-          aria-live="polite"
-        >
-          实时保护 · {health.label}
-        </span>
-        <div className="line-commands">
-          {controls}
-          {configured && (
-            <ProtectionCheck
-              line={line}
-              apps={apps}
-              entry={node}
-              verdict={verdict}
-              openApp={openApp}
-            />
-          )}
-          <Button
-            size="small"
-            onClick={() => configure(configured ? 'all' : 'review')}
-          >
-            管理专线
-          </Button>
-          <Button
-            size="small"
-            aria-expanded={more}
-            endIcon={<ExpandMoreRounded />}
-            onClick={() => setMore(!more)}
-          >
-            更多
-          </Button>
-        </div>
-      </div>
-      {more && (
-        <div className="line-more">
-          {configured && (
-            <Button
-              size="small"
-              onClick={() =>
-                void navigate(
-                  '/fixed-ip?step=review&diag=1&line=' +
-                    encodeURIComponent(line.id),
-                )
-              }
-              title="检查订阅中转、跳板、住宅出口和应用连接，访问外部 IP 查询服务"
-            >
-              专线体检
-            </Button>
-          )}
-          <Button size="small" onClick={showNodes}>
-            日常代理与订阅
-          </Button>
-          <Button size="small" onClick={showLines}>
-            出口与诊断
-          </Button>
-          <Button
-            size="small"
-            onClick={() => void navigate('/fixed-ip?tab=multi')}
-          >
-            多 IP 与端口
-          </Button>
-          <RouteLocationEditor route={line} />
-          <LinePower />
-        </div>
-      )}
+    <section aria-label="固定专线驾驶舱">
       {reason && (
-        <div className="line-note" role="status">
+        <div className="line-note" role="status" style={{ marginTop: 0, marginBottom: 10 }}>
           <span>
             {masked && verdict.fallback
               ? verdict.policyText + '。下方实测仅适用于原住宅代理。'
@@ -914,7 +1222,7 @@ function FixedRouteHero({
               重选中转入口
             </Button>
           ) : !configured ? (
-            <Button size="small" onClick={() => configure('review')}>
+            <Button size="small" onClick={() => configure('all')}>
               检查并启用
             </Button>
           ) : (
@@ -926,119 +1234,354 @@ function FixedRouteHero({
           )}
         </div>
       )}
-      <div className="line-board">
-        <div className="flight-chain">
-          <RouteTrack steps={steps} blocked={unsafe} />
-          <div className="line-transport">
-            {!unsafe && (
-              <Button size="small" onClick={() => configure('airport')}>
-                {line.useThreeHop ? '选择中转节点' : '改用订阅中转'}
+
+      {/* HERO SECTION: Full-Width Live Global IP Route Map + Floating Telemetry Card */}
+      <div className="v2-hero-radar">
+        <div className="v2-map-stage">
+          <div className="v2-map-overlay-top">
+            {activeLinesForMap.map((l) => (
+              <button
+                key={l.id}
+                type="button"
+                className="v2-map-pill"
+                aria-pressed={l.id === line.id}
+                onClick={() => select(l.id)}
+              >
+                <span>{l.name}</span>
+                {l.localPort && !masked && <small>:{l.localPort}</small>}
+              </button>
+            ))}
+            <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <RouteLocationEditor route={line} />
+              {controls}
+              <LinePower />
+            </Box>
+          </div>
+
+          <GlobalRouteMap
+            routes={mapRoutes}
+            onSelect={select}
+            masked={masked}
+          />
+
+          <div className="v2-map-footer-bar">
+            <Box sx={{ flex: '1 1 280px', minWidth: 0 }}>
+              <RouteTrack steps={steps} blocked={unsafe} />
+            </Box>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <span>
+                {!line.useThreeHop
+                  ? line.skipVpsHop
+                    ? '直连住宅代理'
+                    : '两跳 · 本机直连 VPS'
+                  : unsafe
+                    ? '配置路径未接通'
+                    : masked
+                      ? '订阅入口已隐藏'
+                      : (auto?.status ??
+                        (upstream && upstream !== node
+                          ? '策略组 · ' + upstream
+                          : modeBadgeLabel))}
+              </span>
+              {!unsafe && (
+                <Button size="small" onClick={() => configure('airport')}>
+                  {line.useThreeHop ? '切换中转' : '改用订阅中转'}
+                </Button>
+              )}
+              <Button size="small" onClick={showNodes}>
+                日常代理
               </Button>
-            )}
-            <span>
-              {!line.useThreeHop
-                ? '两跳 · 本机直连 VPS'
-                : unsafe
-                  ? '三跳 · 配置路径未接通'
-                  : masked
-                    ? '订阅入口已隐藏'
-                    : (auto?.status ??
-                      (upstream && upstream !== node
-                        ? '策略组 · ' + upstream
-                        : '三跳 · 订阅中转'))}
-            </span>
+            </Stack>
           </div>
         </div>
-        <div className="line-exit-area">
-          <LabeledRoute route={line} node={node ?? ''}>
-            {(from, to) => (
-              <div className="line-number">
-                <div className="line-reading">
-                  <small>
-                    {verdict.issue || verdict.fallback
-                      ? '本线住宅实测 · 非当前规则出口'
-                      : expired
-                        ? '上次检测 · 建议复测'
-                        : sample
-                          ? sample.confirmed
-                            ? reference.ip && reference.ip !== sample.exitIp
-                              ? '住宅实测 · 与基准不同'
-                              : '住宅出口 · 双源一致'
-                            : '仅单一来源 · 未核实'
-                          : '住宅出口实测'}
-                  </small>
-                  <strong data-read={!!sample} aria-live="polite">
-                    {isValidating
-                      ? '检测中…'
-                      : masked && sample
-                        ? '••••••'
-                        : (sample?.exitIp ??
-                          (unsafe
-                            ? '入口不可用'
-                            : error
-                              ? '未取得地址'
-                              : !configured
-                                ? '已暂停'
-                                : '尚未检测'))}
-                  </strong>
-                  <span>
-                    {sample
-                      ? [
-                          masked ? '' : location,
-                          sample.latencyMs + ' ms',
-                          new Date(sample.checkedAt).toLocaleTimeString(),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : configured && !unsafe
-                        ? '请通过当前路径重新核对公网 IP'
-                        : unsafe
-                          ? '重选中转入口后可检测'
-                          : '启用专线后可检测'}
-                  </span>
-                </div>
-                {(from || to || location) && !unsafe && !masked && (
-                  <RouteMap
-                    from={from}
-                    to={inferPlace(location) ?? to}
-                    active={health.tone === 'ok'}
-                  />
-                )}
+
+        {/* Right Floating Exit Telemetry & Purity Card */}
+        <div className="v2-telemetry-card">
+          <Stack spacing={1.25}>
+            <Stack
+              direction="row"
+              spacing={0.75}
+              sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+            >
+              <Chip
+                size="small"
+                color="primary"
+                variant="outlined"
+                label={modeBadgeLabel}
+                sx={{ fontWeight: 700, fontSize: 11 }}
+              />
+              <span
+                className="line-health"
+                data-tone={health.tone}
+                aria-live="polite"
+              >
+                {health.label}
+              </span>
+            </Stack>
+
+            <Box>
+              <div className="v2-exit-ip" aria-live="polite">
+                {displayIp}
               </div>
-            )}
-          </LabeledRoute>
-          {configured && (
-            <div className="line-check">
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: 'block', mt: 0.35, overflowWrap: 'anywhere' }}
+              >
+                {sample
+                  ? [
+                      masked ? '' : location,
+                      cachedPurity?.isp && !masked ? cachedPurity.isp : '',
+                      `${sample.latencyMs} ms`,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : cachedPurity
+                    ? [
+                        masked ? '' : cachedPurity.location,
+                        masked ? '' : cachedPurity.isp,
+                        '上次体检',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : configured && !unsafe
+                      ? '点击下方按钮实测当前出口 IP 并自动定位地图'
+                      : '启用专线后即可实测出口与定位地图'}
+              </Typography>
+            </Box>
+
+            <div className="v2-purity-row">
+              <PurityScoreRing
+                score={cachedPurity?.purityScore}
+                letter={cachedPurity?.purityLetter}
+              />
+              <Stack spacing={0.5} sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                  {cachedPurity
+                    ? 'IP 纯净度评分'
+                    : '尚未做五项纯净度体检'}
+                </Typography>
+                <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                  {cachedPurity?.isDualIsp && (
+                    <Chip
+                      size="small"
+                      color="success"
+                      icon={<VerifiedUserRounded fontSize="small" />}
+                      label="双 ISP 真家宽"
+                      sx={{ height: 20, fontSize: 10.5 }}
+                    />
+                  )}
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={
+                      !drift || drift.level === 'ok'
+                        ? 'success'
+                        : drift.level === 'notice'
+                          ? 'info'
+                          : drift.level === 'warn'
+                            ? 'warning'
+                            : 'error'
+                    }
+                    label={drift?.label ?? '30天无漂移记录'}
+                    onClick={() => setCliGuardOpen(true)}
+                    sx={{ height: 20, fontSize: 10.5, cursor: 'pointer' }}
+                  />
+                </Stack>
+              </Stack>
+            </div>
+          </Stack>
+
+          <Stack spacing={1}>
+            <Stack direction="row" spacing={1}>
               <Button
                 variant="contained"
                 size="small"
+                fullWidth
                 loading={isValidating}
-                disabled={!usable || !available}
-                title="通过此专线访问外部 IP 查询服务"
+                disabled={!configured || !usable || !available}
                 onClick={() => void check().catch(() => {})}
               >
-                {sample ? '重新实测' : '实测出口'}
+                {sample ? '重新实测' : '实测出口 IP'}
               </Button>
-              <ReferenceControl
-                reference={reference}
-                sampleIp={
-                  sample?.confirmed &&
-                  !expired &&
-                  policy.state === 'primary' &&
-                  !isValidating
-                    ? sample.exitIp
-                    : undefined
-                }
-              />
-              <MonitorToggle
-                port={line.localPort}
-                profileId={primary ? undefined : line.id}
-                compact
-              />
-            </div>
-          )}
+              <Button
+                variant="outlined"
+                size="small"
+                fullWidth
+                loading={runningPurity}
+                disabled={!configured || !usable || !available}
+                onClick={() => void handleRunPurityCheck()}
+              >
+                五项体检
+              </Button>
+            </Stack>
+
+            {configured && (
+              <Stack
+                direction="row"
+                spacing={0.5}
+                sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+              >
+                <MonitorToggle
+                  port={line.localPort}
+                  profileId={primary ? undefined : line.id}
+                  compact
+                />
+                <ReferenceControl
+                  reference={reference}
+                  sampleIp={
+                    sample?.confirmed &&
+                    !expired &&
+                    policy.state === 'primary' &&
+                    !isValidating
+                      ? sample.exitIp
+                      : undefined
+                  }
+                />
+              </Stack>
+            )}
+          </Stack>
         </div>
       </div>
+
+      {/* V2.0 FOUR QUICK-ACTION CARDS (Zero hidden menus!) */}
+      <div className="v2-quick-grid" aria-label="V2.0 快捷工具">
+        <button
+          type="button"
+          className="v2-quick-card"
+          onClick={() => void handleRunPurityCheck()}
+        >
+          <span
+            className="v2-quick-icon"
+            style={{ background: 'rgba(16, 185, 129, 0.12)', color: '#059669' }}
+          >
+            <ShieldOutlined fontSize="small" />
+          </span>
+          <div>
+            <strong>五项纯净度体检</strong>
+            <small>住宅 ASN / 双 ISP · 生成脱敏 PNG 图</small>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="v2-quick-card"
+          onClick={() => setCliGuardOpen(true)}
+        >
+          <span
+            className="v2-quick-icon"
+            style={{ background: 'rgba(36, 87, 203, 0.12)', color: '#2457CB' }}
+          >
+            <TerminalRounded fontSize="small" />
+          </span>
+          <div>
+            <strong>终端 / Claude 防封</strong>
+            <small>一键隔离终端 · Pre-flight 防封 Hook</small>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="v2-quick-card"
+          onClick={() => setMultiDeviceOpen(true)}
+        >
+          <span
+            className="v2-quick-icon"
+            style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7' }}
+          >
+            <DevicesRounded fontSize="small" />
+          </span>
+          <div>
+            <strong>多设备同出口</strong>
+            <small>小火箭扫码 · Clash Party · FlClash</small>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className="v2-quick-card"
+          onClick={() => void navigate('/fixed-ip?tab=multi')}
+        >
+          <span
+            className="v2-quick-icon"
+            style={{ background: 'rgba(13, 148, 136, 0.12)', color: '#0d9488' }}
+          >
+            <LanOutlined fontSize="small" />
+          </span>
+          <div>
+            <strong>批量住宅端口池</strong>
+            <small>一键导 AdsPower / 比特浏览器清单</small>
+          </div>
+        </button>
+      </div>
+
+      {/* FOUR-SHIELD ANTI-LEAK STATUS STRIP */}
+      <div className="v2-shield-bar" aria-label="四重防泄漏护盾">
+        <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography variant="caption" sx={{ fontWeight: 700, mr: 0.5 }}>
+            四重防泄漏护盾
+          </Typography>
+          <Chip
+            size="small"
+            variant="outlined"
+            color={shieldStrict ? 'success' : 'warning'}
+            icon={shieldStrict ? <CheckCircleOutlineRounded /> : <WarningAmberRounded />}
+            label={shieldStrict ? '严格防串 IP' : protectionLabel(line)}
+          />
+          <Chip
+            size="small"
+            variant="outlined"
+            color={shieldQuic ? 'success' : 'warning'}
+            icon={shieldQuic ? <CheckCircleOutlineRounded /> : <WarningAmberRounded />}
+            label={shieldQuic ? 'QUIC 阻断 (UDP/443)' : 'QUIC 未阻断'}
+          />
+          <Chip
+            size="small"
+            variant="outlined"
+            color={shieldAnthropicV6 ? 'success' : 'warning'}
+            icon={shieldAnthropicV6 ? <CheckCircleOutlineRounded /> : <WarningAmberRounded />}
+            label={shieldAnthropicV6 ? 'Anthropic IPv6 防502' : 'Anthropic IPv6 未拦截'}
+          />
+          <Chip
+            size="small"
+            variant="outlined"
+            color={shieldIpv6Off ? 'success' : 'warning'}
+            icon={shieldIpv6Off ? <CheckCircleOutlineRounded /> : <WarningAmberRounded />}
+            label={shieldIpv6Off ? '内核 IPv6 已关' : 'IPv6 已开启'}
+          />
+        </Stack>
+
+        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+          {anyShieldWeak && (
+            <Button
+              size="small"
+              variant="contained"
+              color="warning"
+              loading={fixingLeak}
+              startIcon={<AutoFixHighRounded fontSize="small" />}
+              onClick={() => void handleQuickFixShields()}
+            >
+              一键全开加固
+            </Button>
+          )}
+          {configured && (
+            <ProtectionCheck
+              line={line}
+              apps={apps}
+              entry={node}
+              verdict={verdict}
+              openApp={openApp}
+            />
+          )}
+          <Button
+            size="small"
+            onClick={() => void navigate(primary ? '/fixed-ip' : '/fixed-ip?tab=multi')}
+          >
+            管理专线 ›
+          </Button>
+        </Stack>
+      </div>
+
       {configured && (
         <div className="line-scope">
           <span>本线范围</span>
@@ -1089,6 +1632,94 @@ function FixedRouteHero({
           <ExitFamilyCheck profileId={primary ? undefined : line.id} />
         )}
       </div>
+
+      {/* Inline Five-Point Purity Scorecard Modal */}
+      <Dialog
+        open={purityDialogOpen}
+        onClose={() => !runningPurity && setPurityDialogOpen(false)}
+        maxWidth="md"
+        fullWidth
+        slotProps={{ paper: { sx: { borderRadius: 2.5 } } }}
+      >
+        <DialogTitle sx={{ pb: 1 }}>
+          <Stack
+            direction="row"
+            sx={{ alignItems: 'center', justifyContent: 'space-between' }}
+          >
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <ShieldOutlined color="primary" />
+              <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                住宅 IP 五项纯净度体检 · {line.name}
+              </Typography>
+            </Stack>
+            <IconButton
+              size="small"
+              disabled={runningPurity}
+              onClick={() => setPurityDialogOpen(false)}
+            >
+              <CloseRounded fontSize="small" />
+            </IconButton>
+          </Stack>
+        </DialogTitle>
+        <DialogContent dividers>
+          {runningPurity ? (
+            <Stack
+              spacing={1.5}
+              sx={{ py: 4, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <CircularProgress size={32} />
+              <Typography variant="body2" color="text.secondary">
+                正在通过「{line.name}」执行双源出口核验与 ipapi.is 五项纯净度特征检测…
+              </Typography>
+            </Stack>
+          ) : liveReport ? (
+            <ChainDiagnosticPanel report={liveReport} lineName={line.name} />
+          ) : cachedPurity?.intel ? (
+            <ChainDiagnosticPanel
+              report={{
+                stages: [],
+                exitIntel: cachedPurity.intel,
+                overallOk: cachedPurity.confirmed,
+                summary: '上次体检缓存结果',
+              }}
+              lineName={line.name}
+            />
+          ) : (
+            <Typography variant="body2" color="text.secondary" sx={{ py: 2 }}>
+              点击下方「重新体检」发起实时五项住宅纯净度检测。
+            </Typography>
+          )}
+        </DialogContent>
+        <DialogActions sx={{ px: 3, py: 1.5 }}>
+          <Button onClick={() => setPurityDialogOpen(false)}>关闭</Button>
+          <Button
+            variant="contained"
+            loading={runningPurity}
+            onClick={() => void handleRunPurityCheck()}
+          >
+            重新体检
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {cliGuardOpen && (
+        <CliGuardModal
+          open={cliGuardOpen}
+          line={line}
+          currentExitIp={sample?.exitIp ?? cachedPurity?.exitIp}
+          onClose={() => setCliGuardOpen(false)}
+        />
+      )}
+      {multiDeviceOpen && (
+        <MultiDeviceExportModal
+          open={multiDeviceOpen}
+          line={line}
+          presets={catalog?.categories ?? []}
+          blockQuic={configForExport?.blockQuic ?? true}
+          blockAnthropicIpv6={configForExport?.blockAnthropicIpv6 ?? true}
+          onClose={() => setMultiDeviceOpen(false)}
+        />
+      )}
     </section>
   )
 }
@@ -1179,6 +1810,7 @@ export function NetworkOverview({
         <FixedRouteHero
           key={line.id}
           lines={lines}
+          select={select}
           openApp={openApp}
           excluded={config?.excludedDomains ?? []}
           line={line}
@@ -1207,43 +1839,158 @@ export function NetworkOverview({
           controls={choose}
         />
       ) : (
-        <section className="flight-hero">
-          <RouteMap to={inferPlace(chosen)} />
-          <div className="flight-copy">
-            <span className={'flight-status' + (activeMode ? ' online' : '')}>
-              {!ready
-                ? '内核未就绪'
-                : activeMode
-                  ? verge?.enable_tun_mode
-                    ? 'TUN 已启用'
-                    : '系统代理已启用'
-                  : '仅本地代理'}
-            </span>
-            <h2>{masked ? '地址已隐藏' : title}</h2>
-            <p>
-              {currentMode === 'global'
-                ? '全局代理'
-                : currentMode === 'direct'
-                  ? '直连模式'
-                  : group
-                    ? '默认规则'
-                    : '当前订阅'}
-              {!masked && current?.name && ' · ' + current.name}
-            </p>
-            <div className="flight-controls">
-              {configured.length ? (
-                choose
-              ) : (
-                <Button variant="contained" onClick={showNodes}>
-                  切换节点
+        <>
+          <section className="v2-hero-radar" aria-label="订阅代理与全球航线概览">
+            <div className="v2-map-stage">
+              <div className="v2-map-overlay-top">
+                <span className="v2-map-pill" aria-pressed="true">
+                  日常订阅 · {masked ? '节点已隐藏' : title}
+                </span>
+                <Box sx={{ ml: 'auto' }}>
+                  {configured.length > 0 && choose}
+                </Box>
+              </div>
+              <GlobalRouteMap
+                masked={masked}
+                routes={[
+                  {
+                    id: 'sub-current',
+                    label: title,
+                    from: inferPlace('香港'),
+                    to: inferPlace(chosen) ?? inferPlace('洛杉矶'),
+                    status: activeMode ? 'ok' : 'idle',
+                    selected: true,
+                  },
+                ]}
+              />
+              <div className="v2-map-footer-bar">
+                <span>
+                  {currentMode === 'global'
+                    ? '全局代理'
+                    : currentMode === 'direct'
+                      ? '直连模式'
+                      : group
+                        ? '默认规则 · ' + group
+                        : '当前订阅'}
+                  {!masked && current?.name && ' · ' + current.name}
+                </span>
+                <Button size="small" onClick={showNodes}>
+                  切换日常节点 ›
                 </Button>
-              )}
-              <Button onClick={() => void navigate('/fixed-ip?step=airport')}>
-                设置固定 IP
-              </Button>
+              </div>
             </div>
+            <div className="v2-telemetry-card">
+              <Stack spacing={1}>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                  <Chip
+                    size="small"
+                    color={activeMode ? 'success' : 'default'}
+                    label={
+                      !ready
+                        ? '内核未就绪'
+                        : activeMode
+                          ? verge?.enable_tun_mode
+                            ? 'TUN 已启用'
+                            : '系统代理已启用'
+                          : '仅独立端口模式'
+                    }
+                  />
+                  <Chip size="small" color="primary" variant="outlined" label="未配固定 IP" />
+                </Stack>
+                <Typography variant="h6" sx={{ fontWeight: 750, lineHeight: 1.3 }}>
+                  {masked ? '地址已隐藏' : title}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.6 }}>
+                  当前仅使用普通订阅节点。添加一条静态住宅 IP（免 VPS 两跳 1 分钟即可完成），即可锁定纯净出口并解锁五项纯净度体检、终端防封与指纹浏览器端口池。
+                </Typography>
+              </Stack>
+              <Stack spacing={1}>
+                <Button
+                  variant="contained"
+                  fullWidth
+                  onClick={() => void navigate('/fixed-ip?mode=novps')}
+                >
+                  免 VPS 极简两跳 · 配置固定 IP
+                </Button>
+                <Button
+                  variant="outlined"
+                  fullWidth
+                  startIcon={<PlaylistAddRounded fontSize="small" />}
+                  onClick={() => void navigate('/fixed-ip?tab=multi&batch=1')}
+                >
+                  批量导入住宅 IP 建端口池
+                </Button>
+              </Stack>
+            </div>
+          </section>
+
+          <div className="v2-quick-grid">
+            <button
+              type="button"
+              className="v2-quick-card"
+              onClick={() => void navigate('/fixed-ip?mode=novps')}
+            >
+              <span
+                className="v2-quick-icon"
+                style={{ background: 'rgba(16, 185, 129, 0.12)', color: '#059669' }}
+              >
+                <ShieldOutlined fontSize="small" />
+              </span>
+              <div>
+                <strong>免 VPS 极简两跳</strong>
+                <small>订阅直连账密住宅 IP · 零 VPS 成本</small>
+              </div>
+            </button>
+            <button
+              type="button"
+              className="v2-quick-card"
+              onClick={() => void navigate('/fixed-ip?tab=multi&batch=1')}
+            >
+              <span
+                className="v2-quick-icon"
+                style={{ background: 'rgba(13, 148, 136, 0.12)', color: '#0d9488' }}
+              >
+                <LanOutlined fontSize="small" />
+              </span>
+              <div>
+                <strong>批量住宅端口池</strong>
+                <small>自动顺延端口 · 导 AdsPower / 比特</small>
+              </div>
+            </button>
+            <button
+              type="button"
+              className="v2-quick-card"
+              onClick={() => void navigate('/fixed-ip?tab=rules')}
+            >
+              <span
+                className="v2-quick-icon"
+                style={{ background: 'rgba(36, 87, 203, 0.12)', color: '#2457CB' }}
+              >
+                <TerminalRounded fontSize="small" />
+              </span>
+              <div>
+                <strong>AI / 社媒 / 风控规则库</strong>
+                <small>内置 Stripe / Persona 风控防关联规则</small>
+              </div>
+            </button>
+            <button
+              type="button"
+              className="v2-quick-card"
+              onClick={() => void navigate('/resources')}
+            >
+              <span
+                className="v2-quick-icon"
+                style={{ background: 'rgba(217, 119, 6, 0.12)', color: '#d97706' }}
+              >
+                <DevicesRounded fontSize="small" />
+              </span>
+              <div>
+                <strong>精选住宅 IP 与 VPS</strong>
+                <small>稳定、平价、国内支付友好服务商</small>
+              </div>
+            </button>
           </div>
-        </section>
+        </>
       )}
       <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
         <MenuItem

@@ -29,6 +29,7 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import { isLineConfigured } from '@/utils/connection-route'
 import parseTraffic from '@/utils/parse-traffic'
 
 import { RouteTrack } from './route-track'
@@ -238,7 +239,7 @@ export const FixedIpStatusCard = ({
   const line = lines.find((l) => l.id === selected) ?? lines[0]
   const primary = line?.id === 'main'
   const { masked } = useRoutePrivacy()
-  const hasEndpoints = !!(line?.vps.server && line.residential.server)
+  const hasEndpoints = !!line && isLineConfigured(line)
   return (
     <section className="station-panel">
       <div className="workspace-heading">
@@ -281,7 +282,7 @@ export const FixedIpStatusCard = ({
           ) : (
             <p>
               {!hasEndpoints
-                ? '请先设置跳板 VPS 和住宅出口。'
+                ? '请先配置住宅代理出口（三跳模式需同时配置跳板 VPS）。'
                 : '专线已暂停，以下是配置路径。'}
             </p>
           )}
@@ -327,7 +328,7 @@ export const FixedIpStatusCard = ({
               </span>
               <span>{l.processNames.length} 个整应用绑定</span>
               <span>
-                {!l.vps.server || !l.residential.server
+                {!isLineConfigured(l)
                   ? '待配置'
                   : enabled && l.enabled
                     ? '配置已启用'

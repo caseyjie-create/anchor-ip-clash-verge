@@ -285,6 +285,24 @@ export const commands = {
     __TAURI_INVOKE<FixedIpConfig_Serialize>('quick_add_residential_domain', {
       domain,
     }),
+  /**  Returns non-loopback local IPv4 addresses so LAN-shared dedicated ports can display copyable endpoints. */
+  getLocalLanIps: () => __TAURI_INVOKE<string[]>('get_local_lan_ips'),
+  /**
+   *  Launches an interactive terminal window with `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` pre-set
+   *  to the selected dedicated Fixed IP port so CLI tools (e.g. Claude Code / Codex) run pinned cleanly.
+   */
+  launchProxyTerminal: (
+    port: number,
+    username: string | null,
+    password: string | null,
+    label: string | null,
+  ) =>
+    __TAURI_INVOKE<null>('launch_proxy_terminal', {
+      port,
+      username,
+      password,
+      label,
+    }),
   getResourceCatalog: (forceRefresh: boolean | null) =>
     __TAURI_INVOKE<ResourceCatalogResponse_Serialize>('get_resource_catalog', {
       forceRefresh,
@@ -485,9 +503,16 @@ export type ExitIpIntelligence_Deserialize = {
   timezoneMismatch: boolean
   asn?: string | null
   org?: string | null
+  asnType?: string | null
+  companyType?: string | null
   isDatacenter?: boolean | null
   isProxy?: boolean | null
+  isVpn?: boolean | null
+  isTor?: boolean | null
   isAbuser?: boolean | null
+  isDualIsp?: boolean | null
+  purityScore: number
+  purityLetter: string
   purityGrade: PurityGrade
   latencyMs: number
   provider: string
@@ -506,9 +531,16 @@ export type ExitIpIntelligence_Serialize = {
   timezoneMismatch: boolean
   asn: string | null
   org: string | null
+  asnType: string | null
+  companyType: string | null
   isDatacenter: boolean | null
   isProxy: boolean | null
+  isVpn: boolean | null
+  isTor: boolean | null
   isAbuser: boolean | null
+  isDualIsp: boolean | null
+  purityScore: number
+  purityLetter: string
   purityGrade: PurityGrade
   latencyMs: number
   provider: string
@@ -556,14 +588,23 @@ export type FixedIpConfig = FixedIpConfig_Serialize | FixedIpConfig_Deserialize
 
 export type FixedIpConfig_Deserialize = {
   localPort?: number | null
+  localPortAllowLan?: boolean
+  localPortUsername?: string | null
+  localPortPassword?: string | null
   enabled?: boolean
   useThreeHop?: boolean
+  /**  When true, omits the intermediate VPS hop (`Airport -> Residential` or direct `Residential`). */
+  skipVpsHop?: boolean
   firstHopTarget?: string
   firstHopRegion?: string | null
   firstHopPool?: FirstHopRegionSelection[] | null
   vps?: HopEndpoint_Deserialize
   residential?: HopEndpoint_Deserialize
   failClosed?: boolean
+  /**  Rejects HTTP/3 QUIC (UDP/443) so browsers cleanly fall back to TCP/HTTPS through the proxy rules. */
+  blockQuic?: boolean
+  /**  Rejects Anthropic's IPv6 block (`2607:6bc0::/32`) so IPv4-only residential proxies do not return 502. */
+  blockAnthropicIpv6?: boolean
   backupProfileId?: string | null
   presetIds?: string[]
   customDomains?: string[]
@@ -577,14 +618,23 @@ export type FixedIpConfig_Deserialize = {
 
 export type FixedIpConfig_Serialize = {
   localPort?: number
+  localPortAllowLan: boolean
+  localPortUsername?: string
+  localPortPassword?: string
   enabled: boolean
   useThreeHop: boolean
+  /**  When true, omits the intermediate VPS hop (`Airport -> Residential` or direct `Residential`). */
+  skipVpsHop: boolean
   firstHopTarget: string
   firstHopRegion?: string
   firstHopPool?: FirstHopRegionSelection[]
   vps: HopEndpoint_Serialize
   residential: HopEndpoint_Serialize
   failClosed: boolean
+  /**  Rejects HTTP/3 QUIC (UDP/443) so browsers cleanly fall back to TCP/HTTPS through the proxy rules. */
+  blockQuic: boolean
+  /**  Rejects Anthropic's IPv6 block (`2607:6bc0::/32`) so IPv4-only residential proxies do not return 502. */
+  blockAnthropicIpv6: boolean
   backupProfileId?: string
   presetIds: string[]
   customDomains: string[]
@@ -660,10 +710,15 @@ export type FixedIpRouteProfile =
 /**  Additional fixed residential IP route profile for multi-region / per-app binding. */
 export type FixedIpRouteProfile_Deserialize = {
   localPort?: number | null
+  localPortAllowLan?: boolean
+  localPortUsername?: string | null
+  localPortPassword?: string | null
   id: string
   name: string
   enabled?: boolean
   useThreeHop?: boolean
+  /**  When true, omits the intermediate VPS hop (`Airport -> Residential` or direct `Residential`). */
+  skipVpsHop?: boolean
   firstHopTarget?: string
   firstHopRegion?: string | null
   firstHopPool?: FirstHopRegionSelection[] | null
@@ -679,10 +734,15 @@ export type FixedIpRouteProfile_Deserialize = {
 /**  Additional fixed residential IP route profile for multi-region / per-app binding. */
 export type FixedIpRouteProfile_Serialize = {
   localPort?: number
+  localPortAllowLan: boolean
+  localPortUsername?: string
+  localPortPassword?: string
   id: string
   name: string
   enabled: boolean
   useThreeHop: boolean
+  /**  When true, omits the intermediate VPS hop (`Airport -> Residential` or direct `Residential`). */
+  skipVpsHop: boolean
   firstHopTarget: string
   firstHopRegion?: string
   firstHopPool?: FirstHopRegionSelection[]

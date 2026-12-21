@@ -39,6 +39,17 @@ pub(crate) fn protect_runtime(config: &mut Mapping, emergency: bool) {
     }
 }
 
+/// Fail-closed protection when startup config generation/validation falls back to bare defaults
+/// while a `fail_closed` Fixed IP chain is enabled.
+pub(crate) fn protect_emergency_fallback(config: &mut Mapping, fixed_ip: &FixedIpConfig) {
+    if APPLYING_RECOVERY.try_with(|_| ()).is_err()
+        && (BLOCK_TRAFFIC.load(Ordering::Acquire) || needs_recovery() || fixed_ip.has_any_fail_closed_chain())
+    {
+        config.insert("mode".into(), "rule".into());
+        config.insert("rules".into(), Value::Sequence(vec!["MATCH,REJECT".into()]));
+    }
+}
+
 async fn read_config(path: &Path) -> Result<Option<FixedIpConfig>> {
     let bytes = match tokio::fs::read(path).await {
         Ok(bytes) => bytes,
@@ -107,6 +118,27 @@ pub fn validate_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
         if profile.id.trim().is_empty() || profile.id == "main" || !ids.insert(profile.id.as_str()) {
             bail!("地区专线标识为空或重复，请检查导入的专线配置");
         }
+        if profile.name.contains([',', '\r', '\n']) {
+            bail!("专线名称「{}」不能包含英文逗号或换行符", profile.name);
+        }
+    }
+    let check_listener_auth = |label: &str, user: Option<&str>, pass: Option<&str>| -> Result<()> {
+        if user.is_some_and(|u| u.contains(['\r', '\n', ':'])) || pass.is_some_and(|p| p.contains(['\r', '\n'])) {
+            bail!("「{label}」独立端口认证账号或密码包含非法字符");
+        }
+        Ok(())
+    };
+    check_listener_auth(
+        "主专线",
+        config.local_port_username.as_deref(),
+        config.local_port_password.as_deref(),
+    )?;
+    for profile in &config.extra_profiles {
+        check_listener_auth(
+            &profile.name,
+            profile.local_port_username.as_deref(),
+            profile.local_port_password.as_deref(),
+        )?;
     }
     if !config.enabled {
         return Ok(());
@@ -118,16 +150,22 @@ pub fn validate_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
             bail!("专线本地端口 {port} 无效或重复，请使用 1024–65535 之间的独立端口");
         }
     }
-    if config.vps.server.trim().is_empty() || config.vps.port == 0 {
-        bail!("VPS server address and port must be configured when Fixed IP chain is enabled");
-    }
-    if config.residential.server.trim().is_empty() || config.residential.port == 0 {
-        bail!("Residential IP server address and port must be configured when Fixed IP chain is enabled");
+    let main_has_any_input = !config.residential.server.trim().is_empty()
+        || (!config.skip_vps_hop && !config.vps.server.trim().is_empty());
+    let main_ready = config.is_ready();
+    let has_ready_extra = config.extra_profiles.iter().any(|p| p.enabled && p.is_ready());
+    if !main_ready && (main_has_any_input || !has_ready_extra) {
+        if !config.skip_vps_hop && (config.vps.server.trim().is_empty() || config.vps.port == 0) {
+            bail!("VPS server address and port must be configured when Fixed IP chain is enabled");
+        }
+        if config.residential.server.trim().is_empty() || config.residential.port == 0 {
+            bail!("Residential IP server address and port must be configured when Fixed IP chain is enabled");
+        }
     }
     for extra in config.extra_profiles.iter().filter(|p| p.enabled) {
-        if !extra.vps.is_configured() || !extra.residential.is_configured() {
+        if (!extra.skip_vps_hop && !extra.vps.is_configured()) || !extra.residential.is_configured() {
             bail!(
-                "Extra fixed IP profile '{}' must configure both VPS and Residential endpoints",
+                "Extra fixed IP profile '{}' must configure required VPS and Residential endpoints",
                 extra.name
             );
         }
@@ -136,11 +174,25 @@ pub fn validate_fixed_ip_config(config: &FixedIpConfig) -> Result<()> {
 }
 
 pub(crate) fn check_new_ports(config: &FixedIpConfig, previous: &FixedIpConfig) -> Result<()> {
-    for port in config
-        .local_ports()
-        .filter(|port| !previous.local_ports().any(|p| p == *port))
-    {
-        let address = (std::net::Ipv4Addr::LOCALHOST, port);
+    let bind_specs = config
+        .local_port
+        .filter(|_| config.is_ready())
+        .map(|port| (port, config.local_port_allow_lan))
+        .into_iter()
+        .chain(
+            config
+                .extra_profiles
+                .iter()
+                .filter(|p| config.enabled && p.is_ready())
+                .filter_map(|p| p.local_port.map(|port| (port, p.local_port_allow_lan))),
+        );
+    for (port, allow_lan) in bind_specs.filter(|(port, _)| !previous.local_ports().any(|p| p == *port)) {
+        let ip = if allow_lan {
+            std::net::Ipv4Addr::UNSPECIFIED
+        } else {
+            std::net::Ipv4Addr::LOCALHOST
+        };
+        let address = (ip, port);
         let _tcp = std::net::TcpListener::bind(address).with_context(|| format!("本机 TCP 端口 {port} 不可用"))?;
         let _udp = std::net::UdpSocket::bind(address).with_context(|| format!("本机 UDP 端口 {port} 不可用"))?;
     }

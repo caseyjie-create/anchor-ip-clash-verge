@@ -16,10 +16,13 @@ import { usePageSearch } from '@/hooks/use-page-search'
 import { useVisibility } from '@/hooks/use-visibility'
 import { useAppRefreshers, useRulesData } from '@/providers/app-data-context'
 
+type RuleLaneFilter = 'all' | 'fixed' | 'proxy' | 'direct' | 'reject'
+
 const RulesPage = () => {
   const { rules = [] } = useRulesData()
   const { refreshRules, refreshRuleProviders } = useAppRefreshers()
   const { searchState, match, onSearch } = usePageSearch('rules')
+  const [lane, setLane] = useState<RuleLaneFilter>('all')
   const virtuosoRef = useRef<VirtualListHandle>(null)
   const [showScrollTop, setShowScrollTop] = useState(false)
   const pageVisible = useVisibility()
@@ -35,10 +38,19 @@ const RulesPage = () => {
   const filteredRules = useMemo(() => {
     const indices: number[] = []
     for (let i = 0; i < rules.length; i++) {
-      if (match(rules[i].payload ?? '')) indices.push(i)
+      const rule = rules[i]
+      const proxy = rule.proxy ?? ''
+      const isFixed = proxy === '固定住宅IP' || proxy.startsWith('固定IP·')
+      const isReject = proxy === 'REJECT' || proxy === 'REJECT-DROP'
+      const isDirect = proxy === 'DIRECT'
+      if (lane === 'fixed' && !isFixed) continue
+      if (lane === 'reject' && !isReject) continue
+      if (lane === 'direct' && !isDirect) continue
+      if (lane === 'proxy' && (isFixed || isReject || isDirect)) continue
+      if (match(rule.payload ?? '') || match(proxy)) indices.push(i)
     }
     return indices
-  }, [rules, match])
+  }, [rules, match, lane])
 
   const handleScroll = useCallback((e: Event) => {
     setShowScrollTop((e.target as HTMLElement).scrollTop > 100)
@@ -56,51 +68,92 @@ const RulesPage = () => {
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        overflow: 'auto',
+        overflow: 'hidden',
+        padding: '14px var(--page-gutter, 22px) 16px',
+        boxSizing: 'border-box',
+        gap: '12px',
       }}
       header={
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <span className="v2-badge v2-badge-cobalt">
+            共 {filteredRules.length} / {rules.length} 条
+          </span>
           <ProviderButton />
         </Box>
       }
     >
       <Box
+        className="v2-surface-card"
         sx={{
-          pt: 1,
-          mb: 0.5,
-          mx: '10px',
-          height: '36px',
           display: 'flex',
-          alignItems: 'center',
+          flexDirection: 'column',
+          flex: 1,
+          minHeight: 0,
+          overflow: 'hidden',
         }}
       >
-        <BaseSearchBox
-          defaultValue={searchState.text}
-          {...searchState}
-          onSearch={onSearch}
-        />
-      </Box>
+        <Box
+          sx={{
+            p: 1.25,
+            borderBottom: '1px solid var(--v2-border, var(--divider-color))',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 1.25,
+          }}
+        >
+          <div className="v2-segmented" role="group" aria-label="按目标出口筛选">
+            {(
+              [
+                ['all', '全部'],
+                ['fixed', '固定专线'],
+                ['proxy', '机场代理'],
+                ['direct', '直连'],
+                ['reject', '阻断'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={lane === key}
+                onClick={() => setLane(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
 
-      {filteredRules && filteredRules.length > 0 ? (
-        <>
-          <VirtualList
-            ref={virtuosoRef}
-            count={filteredRules.length}
-            estimateSize={40}
-            renderItem={(i) => (
-              <RuleItem
-                value={rules[filteredRules[i]]}
-                lineNo={filteredRules[i] + 1}
-              />
-            )}
-            style={{ flex: 1 }}
-            onScroll={handleScroll}
-          />
-          <ScrollTopButton onClick={scrollToTop} show={showScrollTop} />
-        </>
-      ) : (
-        <BaseEmpty />
-      )}
+          <Box sx={{ flex: '1 1 240px', maxWidth: 420 }}>
+            <BaseSearchBox
+              defaultValue={searchState.text}
+              {...searchState}
+              onSearch={onSearch}
+            />
+          </Box>
+        </Box>
+
+        {filteredRules && filteredRules.length > 0 ? (
+          <>
+            <VirtualList
+              ref={virtuosoRef}
+              count={filteredRules.length}
+              estimateSize={44}
+              renderItem={(i) => (
+                <RuleItem
+                  value={rules[filteredRules[i]]}
+                  lineNo={filteredRules[i] + 1}
+                />
+              )}
+              style={{ flex: 1 }}
+              onScroll={handleScroll}
+            />
+            <ScrollTopButton onClick={scrollToTop} show={showScrollTop} />
+          </>
+        ) : (
+          <BaseEmpty />
+        )}
+      </Box>
     </BasePage>
   )
 }

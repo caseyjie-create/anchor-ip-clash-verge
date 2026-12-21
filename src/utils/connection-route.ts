@@ -11,17 +11,20 @@ export function configuredLines(config?: FixedIpConfig): FixedIpRouteProfile[] {
   ]
 }
 
+export function isLineConfigured(
+  line: Pick<FixedIpRouteProfile, 'skipVpsHop' | 'vps' | 'residential'>,
+) {
+  return (
+    !!line.residential.server.trim() &&
+    !!line.residential.port &&
+    (!!line.skipVpsHop || (!!line.vps.server.trim() && !!line.vps.port))
+  )
+}
+
 export function indexLines(lines: FixedIpRouteProfile[]) {
   const index = new Map<string, FixedIpRouteProfile>()
   for (const line of lines) {
-    if (
-      !line.enabled ||
-      !line.vps.server.trim() ||
-      !line.vps.port ||
-      !line.residential.server.trim() ||
-      !line.residential.port
-    )
-      continue
+    if (!line.enabled || !isLineConfigured(line)) continue
     const slug = line.id.replace(/[^a-zA-Z0-9_-]/g, '') || 'extra'
     const base = line.id === 'main' ? 'Residential_ISP' : 'AnchorIP_ISP_' + slug
     let name = base
@@ -89,12 +92,19 @@ export function recordedEntry(chains: readonly string[]) {
   const position = chains.indexOf(outbound)
   const node = chains[0]
   if (
-    position >= 2 &&
-    chains[position - 1] === jump &&
-    node &&
-    !/^(?:AnchorIP_|US_VPS_Jump|住宅代理|固定住宅IP|固定IP·|GLOBAL$|PASS$|COMPATIBLE$)/i.test(
+    !node ||
+    /^(?:AnchorIP_|US_VPS_Jump|住宅代理|固定住宅IP|固定IP·|GLOBAL$|PASS$|COMPATIBLE$)/i.test(
       node,
     )
+  )
+    return
+  const prev = position >= 1 ? chains[position - 1] : undefined
+  if (position >= 2 && prev === jump) return node
+  if (
+    position >= 1 &&
+    prev &&
+    !/^(?:US_VPS_Jump|AnchorIP_VPS_)/.test(prev) &&
+    node !== outbound
   )
     return node
 }
@@ -133,8 +143,11 @@ export function routeForConnection(
         name === 'Residential_ISP'
           ? 'US_VPS_Jump'
           : name.replace('AnchorIP_ISP_', 'AnchorIP_VPS_')
-      const endpoint =
-        leaf === jump
+      const endpoint = line.skipVpsHop
+        ? line.useThreeHop
+          ? line.residential
+          : undefined
+        : leaf === jump
           ? line.residential
           : line.useThreeHop
             ? line.vps

@@ -666,6 +666,24 @@ export async function quickAddResidentialDomain(domain: string) {
   return commands.quickAddResidentialDomain(domain)
 }
 
+export async function getLocalLanIps() {
+  return commands.getLocalLanIps()
+}
+
+export async function launchProxyTerminal(
+  port: number,
+  username?: string | null,
+  password?: string | null,
+  label?: string | null,
+) {
+  return commands.launchProxyTerminal(
+    port,
+    username ?? null,
+    password ?? null,
+    label ?? null,
+  )
+}
+
 export async function getResourceCatalog(forceRefresh = false) {
   return commands.getResourceCatalog(forceRefresh)
 }

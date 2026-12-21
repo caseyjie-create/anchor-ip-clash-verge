@@ -95,10 +95,21 @@ const LogPage = () => {
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        overflow: 'auto',
+        overflow: 'hidden',
+        padding: '14px var(--page-gutter, 22px) 16px',
+        boxSizing: 'border-box',
       }}
       header={
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+          <span
+            className={
+              enableLog
+                ? 'v2-badge v2-badge-emerald'
+                : 'v2-badge v2-badge-amber'
+            }
+          >
+            {enableLog ? '● 实时采集中' : '○ 已暂停'}
+          </span>
           <IconButton
             title={t(
               enableLog ? 'shared.actions.pause' : 'shared.actions.resume',
@@ -141,7 +152,8 @@ const LogPage = () => {
 
           <Button
             size="small"
-            variant="contained"
+            variant="outlined"
+            color="inherit"
             onClick={() => {
               refreshGetClashLog(true)
             }}
@@ -152,51 +164,63 @@ const LogPage = () => {
       }
     >
       <Box
+        className="v2-surface-card"
         sx={{
-          pt: 1,
-          mb: 0.5,
-          mx: '10px',
-          height: '39px',
           display: 'flex',
-          alignItems: 'center',
+          flexDirection: 'column',
+          flex: 1,
+          minHeight: 0,
+          overflow: 'hidden',
         }}
       >
-        <BaseStyledSelect
-          value={logState}
-          onChange={(e) => handleLogLevelChange(e.target.value as LogFilter)}
+        <Box
+          sx={{
+            p: 1.25,
+            borderBottom: '1px solid var(--v2-border, var(--divider-color))',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+          }}
         >
-          <MenuItem value="all">{t('shared.filters.logLevels.all')}</MenuItem>
-          <MenuItem value="debug">
-            {t('shared.filters.logLevels.debug')}
-          </MenuItem>
-          <MenuItem value="info">{t('shared.filters.logLevels.info')}</MenuItem>
-          <MenuItem value="warn">{t('shared.filters.logLevels.warn')}</MenuItem>
-          <MenuItem value="err">{t('shared.filters.logLevels.error')}</MenuItem>
-        </BaseStyledSelect>
-        <BaseSearchBox
-          defaultValue={searchState.text}
-          {...searchState}
-          onSearch={onSearch}
-        />
-      </Box>
-
-      {filterLogs.length > 0 ? (
-        <VirtualList
-          ref={virtuosoRef}
-          count={filterLogs.length}
-          estimateSize={50}
-          renderItem={(i) => (
-            <LogItem
-              value={filterLogs[isDescending ? filterLogs.length - 1 - i : i]}
-              searchState={searchState}
+          <BaseStyledSelect
+            value={logState}
+            onChange={(e) => handleLogLevelChange(e.target.value as LogFilter)}
+          >
+            <MenuItem value="all">{t('shared.filters.logLevels.all')}</MenuItem>
+            <MenuItem value="debug">
+              {t('shared.filters.logLevels.debug')}
+            </MenuItem>
+            <MenuItem value="info">{t('shared.filters.logLevels.info')}</MenuItem>
+            <MenuItem value="warn">{t('shared.filters.logLevels.warn')}</MenuItem>
+            <MenuItem value="err">{t('shared.filters.logLevels.error')}</MenuItem>
+          </BaseStyledSelect>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <BaseSearchBox
+              defaultValue={searchState.text}
+              {...searchState}
+              onSearch={onSearch}
             />
-          )}
-          onScroll={handleScroll}
-          style={{ flex: 1 }}
-        />
-      ) : (
-        <BaseEmpty />
-      )}
+          </Box>
+        </Box>
+
+        {filterLogs.length > 0 ? (
+          <VirtualList
+            ref={virtuosoRef}
+            count={filterLogs.length}
+            estimateSize={48}
+            renderItem={(i) => (
+              <LogItem
+                value={filterLogs[isDescending ? filterLogs.length - 1 - i : i]}
+                searchState={searchState}
+              />
+            )}
+            onScroll={handleScroll}
+            style={{ flex: 1 }}
+          />
+        ) : (
+          <BaseEmpty />
+        )}
+      </Box>
     </BasePage>
   )
 }

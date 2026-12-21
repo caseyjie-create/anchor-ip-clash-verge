@@ -1829,15 +1829,12 @@ impl ServiceManager {
             let tun_enabled = Config::verge().await.data_arc().enable_tun_mode.unwrap_or(false);
             if can_start_without_service(&RUN_STATE.state(), tun_enabled)
                 && active_service_session().is_err()
-                && clash_verge_service_ipc::execution::check_sidecar_available()
-                    .await
-                    .is_ok()
                 && self.allow_sidecar_for_session().is_ok()
             {
                 logging!(
                     info,
                     Type::Service,
-                    "Optional service unavailable; starting in Sidecar mode"
+                    "Optional service unavailable; starting in isolated AnchorIP Sidecar mode"
                 );
             }
         }

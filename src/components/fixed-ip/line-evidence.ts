@@ -7,7 +7,12 @@ import {
   isResidentialProxy,
 } from '@/utils/connection-route'
 import { processKey } from '@/utils/process-bindings'
-import { isAuthorizedBackup } from '@/utils/traffic-classifier'
+import {
+  createDomainIndex,
+  isAuthorizedBackup,
+  matchSensitiveFamily,
+  ruleDomain,
+} from '@/utils/traffic-classifier'
 
 export function protectionLabel(
   line: Pick<FixedIpRouteProfile, 'failClosed' | 'backupProfileId'>,
@@ -53,10 +58,16 @@ export function lineEvidence(
   outbound: string | undefined,
   connections: readonly IConnectionsItem[],
   byLeaf?: ReadonlyMap<string, FixedIpRouteProfile>,
+  excludedDomains?: readonly string[],
 ) {
   const bindings = new Set(
     line.processNames.map(processKey).filter((k) => k && !k.startsWith('#')),
   )
+  const exclusions = excludedDomains?.length
+    ? createDomainIndex([
+        { label: 'excluded', suffixes: excludedDomains.map(ruleDomain) },
+      ])
+    : null
   const seen = new Set<string>()
   let hits = 0
   let misses = 0
@@ -65,6 +76,12 @@ export function lineEvidence(
   let latestAt = 0
   for (const { chains, metadata, start } of connections) {
     if (metadata.type === 'Inner' || isExitCheck(metadata)) continue
+    const port = connectionPort(metadata)
+    // A connection explicitly pinned to another line's dedicated port is intentional.
+    if (port && String(line.localPort ?? '') !== port) continue
+    const host = metadata.host ?? ''
+    if (!port && exclusions && host && matchSensitiveFamily(host, exclusions))
+      continue
     const name = metadata.process || metadata.processPath || ''
     const process = processKey(name)
     const bound = bindings.has(process)
@@ -72,7 +89,7 @@ export function lineEvidence(
     const viaBackup =
       !matched &&
       byLeaf &&
-      !connectionPort(metadata) &&
+      !port &&
       isAuthorizedBackup(chains, line, byLeaf)
     if (bindings.size ? !bound : !matched && !viaBackup) continue
     if (matched) hits++

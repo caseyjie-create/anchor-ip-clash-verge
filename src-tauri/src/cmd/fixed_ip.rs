@@ -11,6 +11,7 @@ use crate::feat;
 use clash_verge_config_render::{
     FixedIpConfig, PresetCategory, preset_categories, render_preview_yaml_with_presets, sanitize_domain,
 };
+use clash_verge_logging::{Type, logging};
 use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value};
 use tauri::AppHandle;
@@ -117,7 +118,16 @@ pub(super) async fn apply_fixed_ip_locked(
             });
             rollback.apply();
             drop(rollback);
-            let _ = CoreManager::global().update_config_forced().await;
+            // Only reload Mihomo if the rejected call wasn't a pure pre-apply Invalid/Busy outcome.
+            if !matches!(
+                outcome,
+                crate::core::validate::ValidationOutcome::Invalid { .. }
+                    | crate::core::validate::ValidationOutcome::Busy
+                    | crate::core::validate::ValidationOutcome::Skipped { .. }
+            ) && let Err(rb_err) = CoreManager::global().update_config_forced().await
+            {
+                logging!(warn, Type::Config, "Fixed IP rollback reload failed: {rb_err:#}");
+            }
             Err(super::coded_error(
                 "FIXED_IP_APPLY_FAILED",
                 format!("Mihomo 内核拒绝了新配置，已自动回滚到旧配置：{outcome}"),
@@ -130,7 +140,9 @@ pub(super) async fn apply_fixed_ip_locked(
             });
             rollback.apply();
             drop(rollback);
-            let _ = CoreManager::global().update_config_forced().await;
+            if let Err(rb_err) = CoreManager::global().update_config_forced().await {
+                logging!(warn, Type::Config, "Fixed IP rollback reload failed: {rb_err:#}");
+            }
             Err(err).with_error_code("FIXED_IP_APPLY_FAILED")
         }
     }
@@ -195,9 +207,13 @@ pub async fn diagnose_fixed_ip_chain(
             target.push_str(&format!(" #{}", previous + 1));
         }
         fixed_ip_cfg.local_port = profile.local_port;
+        fixed_ip_cfg.local_port_allow_lan = profile.local_port_allow_lan;
+        fixed_ip_cfg.local_port_username = profile.local_port_username.clone();
+        fixed_ip_cfg.local_port_password = profile.local_port_password.clone();
         fixed_ip_cfg.vps = profile.vps.clone();
         fixed_ip_cfg.residential = profile.residential.clone();
         fixed_ip_cfg.use_three_hop = profile.use_three_hop;
+        fixed_ip_cfg.skip_vps_hop = profile.skip_vps_hop;
     }
     let mixed_port = MixedPort::effective().await;
     let routes = get_exit_routes().await?;
@@ -206,7 +222,11 @@ pub async fn diagnose_fixed_ip_chain(
         return Err(super::coded_error("EXIT_ROUTE_CHANGED", "配置已变更，请重新体检"));
     }
     if fixed_ip_cfg.is_ready() && fixed_ip_cfg.use_three_hop {
-        let upstream = routes.dialers.get(&target).and_then(|jump| routes.dialers.get(jump));
+        let upstream = if fixed_ip_cfg.skip_vps_hop {
+            routes.dialers.get(&target)
+        } else {
+            routes.dialers.get(&target).and_then(|jump| routes.dialers.get(jump))
+        };
         if upstream.is_none_or(|name| matches!(name.as_str(), "REJECT" | "DIRECT" | "PASS" | "COMPATIBLE")) {
             return Err(super::coded_error(
                 "EXIT_ENTRY_BLOCKED",
@@ -249,6 +269,13 @@ pub async fn get_fixed_ip_diagnostics() -> CmdResult<FixedIpDiagnostics> {
     drop(clash);
 
     let runtime = Config::runtime().await.latest_arc();
+    let runtime_dns_ipv6 = runtime
+        .config
+        .as_ref()
+        .and_then(|config| config.get("dns"))
+        .and_then(|dns| dns.get("ipv6"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let dns_enabled = runtime.config.as_ref().map(|config| {
         config
             .get("dns")
@@ -269,7 +296,7 @@ pub async fn get_fixed_ip_diagnostics() -> CmdResult<FixedIpDiagnostics> {
         chain_enabled: fixed_ip_cfg.enabled,
         chain_ready: fixed_ip_cfg.has_any_ready_chain(),
         tun_enabled,
-        ipv6_disabled: !ipv6_enabled,
+        ipv6_disabled: !ipv6_enabled && !runtime_dns_ipv6,
         dns_enabled,
         dns_intercept,
         rule_mode: current_mode.eq_ignore_ascii_case("rule"),
@@ -298,22 +325,29 @@ pub async fn fix_fixed_ip_leak_settings() -> CmdResult<FixedIpDiagnostics> {
         .await
         .with_error_code("FIXED_IP_FIX_LEAK_FAILED")?;
 
-    let mut updated = get_fixed_ip_config().await?;
-    if !updated.fail_closed
+    let lock = Config::lock_config_write().await;
+    fixed_ip::ensure_readable().with_error_code("FIXED_IP_READ_FAILED")?;
+    let mut updated = (**Config::fixed_ip().await.latest_arc()).clone();
+    let needs_save = !updated.fail_closed
         || updated.backup_profile_id.is_some()
+        || !updated.block_quic
+        || !updated.block_anthropic_ipv6
         || updated
             .extra_profiles
             .iter()
-            .any(|p| p.enabled && (!p.fail_closed || p.backup_profile_id.is_some()))
-    {
+            .any(|p| p.enabled && (!p.fail_closed || p.backup_profile_id.is_some()));
+    if needs_save {
         updated.fail_closed = true;
         updated.backup_profile_id = None;
+        updated.block_quic = true;
+        updated.block_anthropic_ipv6 = true;
         for profile in updated.extra_profiles.iter_mut().filter(|p| p.enabled) {
             profile.fail_closed = true;
             profile.backup_profile_id = None;
         }
-        save_fixed_ip_config(updated).await?;
+        apply_fixed_ip_locked(updated, false, &lock).await?;
     }
+    drop(lock);
 
     get_fixed_ip_diagnostics().await
 }
@@ -403,19 +437,33 @@ async fn probe_path(
         return Err(route_changed());
     }
     let (proxy, expected) = if let Some(port) = port {
+        let base = handle::Handle::mihomo().get_base_config().await.stringify_err()?;
+        if !matches!(base.mode, tauri_plugin_mihomo::models::ClashMode::Rule) {
+            return Err(super::coded_error("EXIT_CHECK_MODE", "请在规则模式下验证所选出口"));
+        }
         let cfg = Config::fixed_ip().await.data_arc();
         if !cfg.local_ports().any(|p| p == port) {
             return Err(route_changed());
         }
         let runtime = Config::runtime().await.data_arc();
         let config = runtime.config.as_ref().ok_or_else(route_changed)?;
-        let expected = exit_probe::pinned_target(config, port, outbound).ok_or_else(route_changed)?;
-        let proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).stringify_err()?;
+        let (expected, auth) = exit_probe::pinned_listener(config, port, outbound).ok_or_else(route_changed)?;
+        let mut proxy = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")).stringify_err()?;
+        if let Some((user, pass)) = auth {
+            proxy = proxy.basic_auth(&user, &pass);
+        }
         (proxy, expected)
     } else {
         selected_proxy(revision, outbound).await?
     };
-    let entry = if let Some(target) = routes.dialers.get(outbound).and_then(|jump| routes.dialers.get(jump)) {
+    let entry_target = routes.dialers.get(outbound).and_then(|hop| {
+        if hop == "US_VPS_Jump" || hop.starts_with("AnchorIP_VPS_") {
+            routes.dialers.get(hop)
+        } else {
+            Some(hop)
+        }
+    });
+    let entry = if let Some(target) = entry_target {
         let runtime = Config::runtime().await.data_arc();
         let mihomo = handle::Handle::mihomo();
         let view = feat::proxy_view::load_proxy_view(
@@ -523,11 +571,13 @@ pub async fn quick_exclude_residential_domain(domain: String) -> CmdResult<Fixed
     let Some(clean) = sanitize_domain(&domain) else {
         return Err(super::coded_error("FIXED_IP_INVALID_DOMAIN", "无效域名"));
     };
+    let lock = Config::lock_config_write().await;
+    fixed_ip::ensure_readable().with_error_code("FIXED_IP_READ_FAILED")?;
     let mut cfg = (**Config::fixed_ip().await.latest_arc()).clone();
     if !cfg.excluded_domains.iter().any(|d| d.eq_ignore_ascii_case(&clean)) {
         cfg.excluded_domains.push(clean);
     }
-    save_fixed_ip_config(cfg).await
+    apply_fixed_ip_locked(cfg, false, &lock).await
 }
 
 #[tauri::command]
@@ -536,10 +586,128 @@ pub async fn quick_add_residential_domain(domain: String) -> CmdResult<FixedIpCo
     let Some(clean) = sanitize_domain(&domain) else {
         return Err(super::coded_error("FIXED_IP_INVALID_DOMAIN", "无效域名"));
     };
+    let lock = Config::lock_config_write().await;
+    fixed_ip::ensure_readable().with_error_code("FIXED_IP_READ_FAILED")?;
     let mut cfg = (**Config::fixed_ip().await.latest_arc()).clone();
     cfg.excluded_domains.retain(|d| !d.eq_ignore_ascii_case(&clean));
     if !cfg.custom_domains.iter().any(|d| d.eq_ignore_ascii_case(&clean)) {
         cfg.custom_domains.push(clean);
     }
-    save_fixed_ip_config(cfg).await
+    apply_fixed_ip_locked(cfg, false, &lock).await
+}
+
+/// Returns non-loopback local IPv4 addresses so LAN-shared dedicated ports can display copyable endpoints.
+#[tauri::command]
+#[specta::specta]
+pub fn get_local_lan_ips() -> Vec<String> {
+    let mut ips = Vec::new();
+    for probe in ["1.1.1.1:80", "192.168.1.1:80", "10.0.0.1:80"] {
+        if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0")
+            && sock.connect(probe).is_ok()
+            && let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr()
+        {
+            let ip = *addr.ip();
+            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
+                let s = ip.to_string();
+                if !ips.contains(&s) {
+                    ips.push(s);
+                }
+            }
+        }
+    }
+    ips
+}
+
+fn percent_encode_userinfo(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+/// Launches an interactive terminal window with `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` pre-set
+/// to the selected dedicated Fixed IP port so CLI tools (e.g. Claude Code / Codex) run pinned cleanly.
+#[tauri::command]
+#[specta::specta]
+pub fn launch_proxy_terminal(
+    port: u16,
+    username: Option<String>,
+    password: Option<String>,
+    label: Option<String>,
+) -> CmdResult<()> {
+    if port < 1024 {
+        return Err(super::coded_error("INVALID_PORT", "无效的本机代理端口"));
+    }
+    let user = username.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    let pass = password.as_deref().filter(|p| !p.is_empty());
+    if user.is_some_and(|u| u.contains(['\r', '\n']))
+        || pass.is_some_and(|p| p.contains(['\r', '\n']))
+    {
+        return Err(super::coded_error("INVALID_AUTH", "认证凭据不能包含换行符"));
+    }
+    let auth_prefix = match (user, pass) {
+        (Some(u), Some(p)) => format!("{}:{}@", percent_encode_userinfo(u), percent_encode_userinfo(p)),
+        _ => String::new(),
+    };
+    let http_url = format!("http://{auth_prefix}127.0.0.1:{port}");
+    let socks_url = format!("socks5h://{auth_prefix}127.0.0.1:{port}");
+    let title = label
+        .as_deref()
+        .map(|s| {
+            s.chars()
+                .filter(|c| !c.is_control() && !matches!(c, '"' | '\'' | '\\' | '`' | '$'))
+                .collect::<String>()
+        })
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("AnchorIP :{port}"));
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        let banner = format!(
+            "$Host.UI.RawUI.WindowTitle = '{title}'; Write-Host '[AnchorIP] 已绑定独立固定 IP 端口 127.0.0.1:{port} (HTTP/SOCKS5)' -ForegroundColor Green; Write-Host '可直接运行 claude / codex / curl https://ipinfo.io/ip' -ForegroundColor Cyan"
+        );
+        std::process::Command::new("powershell.exe")
+            .args(["-NoExit", "-Command", &banner])
+            .env("HTTP_PROXY", &http_url)
+            .env("HTTPS_PROXY", &http_url)
+            .env("ALL_PROXY", &socks_url)
+            .env("http_proxy", &http_url)
+            .env("https_proxy", &http_url)
+            .env("all_proxy", &socks_url)
+            .env("NO_PROXY", "localhost,127.0.0.1,::1")
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .with_error_code("TERMINAL_LAUNCH_FAILED")?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"Terminal\" to do script \"export HTTP_PROXY='{http_url}' HTTPS_PROXY='{http_url}' ALL_PROXY='{socks_url}' NO_PROXY='localhost,127.0.0.1,::1'; echo '[AnchorIP] 已绑定端口 127.0.0.1:{port}'\""
+        );
+        std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .spawn()
+            .with_error_code("TERMINAL_LAUNCH_FAILED")?;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("x-terminal-emulator")
+            .env("HTTP_PROXY", &http_url)
+            .env("HTTPS_PROXY", &http_url)
+            .env("ALL_PROXY", &socks_url)
+            .env("NO_PROXY", "localhost,127.0.0.1,::1")
+            .spawn()
+            .with_error_code("TERMINAL_LAUNCH_FAILED")?;
+        Ok(())
+    }
 }

@@ -48,6 +48,7 @@ import {
   BaseStyledTextField,
   type DialogRef,
 } from '@/components/base'
+import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { ProfileItem } from '@/components/profile/profile-item'
 import { ProfileMore } from '@/components/profile/profile-more'
 import {
@@ -535,7 +536,7 @@ const ProfilePage = () => {
   return (
     <BasePage
       full
-      title={t('profiles.page.title')}
+      title={<WorkspaceTabs />}
       contentStyle={{
         height: '100%',
         display: 'flex',
@@ -547,45 +548,44 @@ const ProfilePage = () => {
             <>
               <Button
                 size="small"
+                variant="outlined"
                 onClick={() => void navigate('/resources?cat=airport')}
               >
                 服务商推荐
               </Button>
-              <IconButton
+              <Button
                 size="small"
-                color="inherit"
-                title={t('profiles.page.batch.title')}
-                onClick={toggleBatchMode}
-              >
-                <CheckBoxOutlineBlankRounded />
-              </IconButton>
-
-              <IconButton
-                size="small"
-                color="inherit"
-                title={t('profiles.page.actions.updateAll')}
+                variant="outlined"
+                startIcon={<RefreshRounded fontSize="small" />}
                 onClick={onUpdateAll}
               >
-                <RefreshRounded />
-              </IconButton>
-
+                全部更新
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<CheckBoxOutlineBlankRounded fontSize="small" />}
+                onClick={toggleBatchMode}
+              >
+                批量管理
+              </Button>
               <IconButton
                 size="small"
                 color="inherit"
                 title={t('profiles.page.actions.viewRuntimeConfig')}
                 onClick={() => configRef.current?.open()}
               >
-                <TextSnippetOutlined />
+                <TextSnippetOutlined fontSize="small" />
               </IconButton>
-
-              <IconButton
+              <Button
                 size="small"
-                color="primary"
+                variant="contained"
+                startIcon={<LocalFireDepartmentRounded fontSize="small" />}
                 title={t('profiles.page.actions.reactivate')}
                 onClick={() => onEnhance(true)}
               >
-                <LocalFireDepartmentRounded />
-              </IconButton>
+                重新激活
+              </Button>
 
               {/* 故障检测和紧急恢复按钮 */}
               {(error || isStale) && (
@@ -673,8 +673,12 @@ const ProfilePage = () => {
       </BaseDialog>
       <Stack
         direction="row"
+        className="v2-surface-card"
         sx={{
-          p: '8px 20px 14px',
+          mx: 'var(--page-gutter, 22px)',
+          mt: 1.5,
+          mb: 1,
+          p: 1.25,
           gap: 1,
           flexWrap: 'wrap',
           alignItems: 'center',

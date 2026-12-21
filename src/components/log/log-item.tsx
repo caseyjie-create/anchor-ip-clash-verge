@@ -4,13 +4,13 @@ import type { ReactNode } from 'react'
 import type { SearchState } from '@/components/base'
 import { buildRegex } from '@/utils/search-matcher'
 
-const Item = styled(Box)(({ theme: { palette, typography } }) => ({
-  padding: '8px 0',
-  margin: '0 12px',
-  lineHeight: 1.35,
-  borderBottom: `1px solid ${palette.divider}`,
-  fontSize: '0.875rem',
-  fontFamily: typography.fontFamily,
+const Item = styled(Box)(({ theme: { palette } }) => ({
+  padding: '7px 14px',
+  lineHeight: 1.5,
+  borderBottom: `1px solid var(--v2-border, ${palette.divider})`,
+  fontSize: '12.5px',
+  fontFamily: "Consolas, 'Cascadia Code', ui-monospace, monospace",
+  fontVariantNumeric: 'tabular-nums',
   userSelect: 'text',
   '& .time': {
     color: palette.text.secondary,
@@ -18,10 +18,13 @@ const Item = styled(Box)(({ theme: { palette, typography } }) => ({
   '& .type': {
     display: 'inline-block',
     marginLeft: 8,
+    padding: '0 6px',
     textAlign: 'center',
-    borderRadius: 2,
+    borderRadius: 999,
+    fontSize: 10.5,
     textTransform: 'uppercase',
-    fontWeight: '600',
+    fontWeight: 700,
+    backgroundColor: 'var(--v2-surface-subtle)',
   },
   '& .type[data-type="error"], & .type[data-type="err"]': {
     color: palette.error.main,

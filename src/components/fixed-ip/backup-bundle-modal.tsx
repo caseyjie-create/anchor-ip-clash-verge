@@ -33,7 +33,8 @@ import {
   importFixedIpBundle,
   type FixedIpConfig,
 } from '@/services/cmds'
-import { showNotice } from '@/services/notice-service'
+import { mutate } from '@/services/mutate'
+import { errorDetail, showNotice } from '@/services/notice-service'
 
 interface BackupBundleModalProps {
   open: boolean
@@ -81,11 +82,7 @@ export const BackupBundleModal = ({
         handleClose()
       }
     } catch (err) {
-      const detail =
-        typeof err === 'object' && err !== null && 'detail' in err
-          ? String((err as { detail: unknown }).detail)
-          : String(err)
-      showNotice.error(`导出失败：${detail}`)
+      showNotice.error(`导出失败：${errorDetail(err)}`)
     } finally {
       setBusy(false)
     }
@@ -102,7 +99,7 @@ export const BackupBundleModal = ({
       await writeText(bundle)
       showNotice.success('已复制加密配置密文到剪贴板，可在另一台设备粘贴导入')
     } catch (err) {
-      showNotice.error(`生成密文失败：${String(err)}`)
+      showNotice.error(`生成密文失败：${errorDetail(err)}`)
     } finally {
       setBusy(false)
     }
@@ -125,7 +122,7 @@ export const BackupBundleModal = ({
         showNotice.info('已读取备份文件，请输入口令后点击「解密并应用」')
       }
     } catch (err) {
-      showNotice.error(`读取文件失败：${String(err)}`)
+      showNotice.error(`读取文件失败：${errorDetail(err)}`)
     }
   }
 
@@ -140,16 +137,20 @@ export const BackupBundleModal = ({
     }
     setBusy(true)
     try {
-      const imported = await importFixedIpBundle(importText, passphrase)
-      onImported(imported)
+      const result = await mutate(
+        () => importFixedIpBundle(importText, passphrase),
+        {
+          id: 'save-fixed-ip',
+          errorNotice: false,
+          revalidate: ['getExitRoutes', 'getFixedIpDiagnostics', ['getProxyView']],
+        },
+      )
+      if (!result.ok) return
+      onImported(result.value)
       showNotice.success('加密配置包已解密恢复并热重载 Mihomo 内核！')
       handleClose()
     } catch (err) {
-      const detail =
-        typeof err === 'object' && err !== null && 'detail' in err
-          ? String((err as { detail: unknown }).detail)
-          : String(err)
-      showNotice.error(`导入失败：${detail}`)
+      showNotice.error(`导入失败：${errorDetail(err)}`)
     } finally {
       setBusy(false)
     }

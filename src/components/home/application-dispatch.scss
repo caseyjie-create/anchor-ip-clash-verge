@@ -16,19 +16,39 @@
 }
 
 .dispatch {
-  --dispatch-tone: color-mix(in srgb, #168675 66%, var(--ink));
-  --dispatch-wash: color-mix(in srgb, var(--dispatch-tone) 10%, var(--panel));
+  --dispatch-tone: var(--primary-main);
+  --dispatch-wash: var(--v2-surface-tint, color-mix(in srgb, var(--primary-main) 9%, var(--panel)));
   color: var(--ink);
   font-size: 14px;
   container-type: inline-size;
 
+  select {
+    appearance: auto;
+    border-radius: 8px;
+    border: 1px solid var(--v2-border, var(--divider-color));
+    background: var(--v2-surface, var(--panel));
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 5px 10px;
+    cursor: pointer;
+    transition: border-color .15s;
+
+    &:hover, &:focus-visible {
+      border-color: var(--primary-main);
+      outline: none;
+    }
+  }
+
   .dispatch-pane {
     display: grid;
     grid-template-columns: clamp(212px, 28cqi, 286px) minmax(0, 1fr);
-    border: 1px solid var(--divider-color);
+    border: 1px solid var(--v2-border, var(--divider-color));
     border-radius: 12px;
     overflow: hidden;
-    background: var(--panel);
+    background: var(--v2-surface, var(--panel));
+    box-shadow: var(--v2-shadow-sm);
     min-height: 400px;
   }
 

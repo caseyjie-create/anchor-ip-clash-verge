@@ -6,6 +6,7 @@ import useSWR from 'swr'
 import { BaseLoading } from '@/components/base'
 import { useProxiesData } from '@/providers/app-data-context'
 import { getFixedIpConfig } from '@/services/cmds'
+import { isLineConfigured } from '@/utils/connection-route'
 
 import {
   autoHopNode,
@@ -22,7 +23,7 @@ export function FirstHopSetup() {
   const { data: routes } = useExitRoutes()
   const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const [choice, setChoice] = useState<EntrySelection>()
-  const configured = !!(config?.vps.server && config.residential.server)
+  const configured = !!config && isLineConfigured(config)
   if (isProxyViewPending && !proxyView) return <BaseLoading />
   const available =
     !isProxyViewError &&

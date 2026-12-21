@@ -28,9 +28,10 @@
 .layout {
   --nav-selection:color-mix(in srgb,var(--primary-main) 9%,var(--panel));
   .layout-content__left {
-    background: var(--background-color);
-    flex: 0 0 178px;
-    width: 178px;
+    background: var(--v2-sidebar-bg, var(--background-color));
+    border-right: 1px solid var(--v2-border, var(--divider-color));
+    flex: 0 0 206px;
+    width: 206px;
     .the-menu {
       display: flex;
       flex-direction: column;
@@ -44,12 +45,9 @@
       flex-shrink: 0;
     }
 
-    .the-menu .MuiListItem-root:nth-last-child(2) {
-      margin-top: auto;
-    }
-
     .the-menu .MuiListItemButton-root {
-      border-radius: 8px;
+      border-radius: 9px;
+      transition: background-color .15s, color .15s;
     }
 
     .the-menu::-webkit-scrollbar {
@@ -119,29 +117,36 @@
   .base-page > header {
     min-height: 60px;
     flex: 0 0 auto;
-    gap: 6px;
+    gap: 10px;
     flex-wrap: wrap;
-    padding: 3px 20px;
-    background: var(--panel);
+    padding: 6px var(--page-gutter, 22px);
+    background: var(--v2-surface, var(--panel));
+    border-bottom: 1px solid var(--v2-border, var(--divider-color));
   }
 
   .work-tabs {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--v2-surface-subtle, var(--background-color));
+    border: 1px solid var(--v2-border, var(--divider-color));
     overflow: auto;
     scrollbar-width: none;
   }
 
   .work-tabs a {
     color: var(--subtle);
-    font-size: 14px;
+    font-size: 13px;
     text-decoration: none;
-    font-weight: 500;
+    font-weight: 550;
     white-space: nowrap;
-    line-height: 44px;
+    line-height: 30px;
     padding: 0 12px;
-    border-bottom: 2px solid transparent;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    transition: background-color .15s, color .15s, box-shadow .15s;
   }
 
   .work-tabs a:hover {
@@ -150,14 +155,16 @@
 
   .work-tabs a[aria-current] {
     color: var(--primary-main);
-    font-weight: 600;
-    border-color: currentColor;
+    font-weight: 700;
+    background: var(--v2-surface, var(--panel));
+    border-color: var(--v2-border, var(--divider-color));
+    box-shadow: var(--v2-shadow-sm);
   }
 
   .base-page .base-container {
     min-height: 0;
     flex: 1 1 0;
-    background: var(--panel);
+    background: var(--v2-canvas, var(--background-color));
   }
 
   .base-page .base-container > section {
@@ -165,25 +172,27 @@
   }
 
   .base-page .MuiCard-root {
-    border-radius: 10px;
-    box-shadow: none;
+    border-radius: 12px;
+    border: 1px solid var(--v2-border, var(--divider-color));
+    background: var(--v2-surface, var(--panel));
+    box-shadow: var(--v2-shadow-sm);
   }
 
   .base-page .MuiButton-root {
     font-size: 13px;
-    font-weight: 500;
-    border-radius: 7px;
+    font-weight: 600;
+    border-radius: 8px;
   }
 
   .line-editor .MuiCard-root {
-    border: 0;
-    border-radius: 0;
-    border-bottom: 1px solid var(--divider-color);
-    background: transparent;
+    border: 1px solid var(--v2-border, var(--divider-color));
+    border-radius: 12px;
+    background: var(--v2-surface, var(--panel));
+    box-shadow: var(--v2-shadow-sm);
   }
 
   .line-editor .MuiCardContent-root:last-child {
-    padding: 12px 14px 18px;
+    padding: 16px 18px;
   }
 
   .line-editor .MuiTypography-subtitle1 {
@@ -330,23 +339,33 @@
 
 .layout .anchor-settings {
   .preference-columns {
-    margin: 0 9px;
-    width: calc(100% - 18px);
+    margin: 0;
+    width: 100%;
+  }
+
+  .v2-settings-card {
+    background: var(--v2-surface, var(--panel));
+    border: 1px solid var(--v2-border, var(--divider-color));
+    border-radius: 12px;
+    box-shadow: var(--v2-shadow-sm);
+    overflow: hidden;
+    margin-bottom: 14px;
   }
 
   .MuiListSubheader-root {
-    padding: 0 12px;
+    padding: 0 16px;
     color: var(--ink);
-    font-size: 15px;
-    font-weight: 600;
-    background: var(--sky);
-    border-radius: 8px;
-    line-height: 39px;
-    margin-bottom: 6px;
+    font-size: 14.5px;
+    font-weight: 700;
+    background: var(--v2-surface-subtle, var(--sky));
+    border-bottom: 1px solid var(--v2-border, var(--divider-color));
+    border-radius: 0;
+    line-height: 44px;
+    margin-bottom: 4px;
   }
 
   .MuiListItem-root:not(.MuiListItem-disablePadding), .MuiListItemButton-root {
-    padding-inline: 12px;
+    padding-inline: 16px;
   }
 
   .MuiSwitch-root {
@@ -537,5 +556,250 @@
   .layout .the-menu .MuiListItemButton-root {
     min-height: 30px;
     padding-block: 1px;
+  }
+}
+
+/* ===== V2.0 Unified Semantic Badge Palette & Shared Surfaces ===== */
+.v2-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 17px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  font-variant-numeric: tabular-nums;
+}
+
+.v2-badge-emerald {
+  color: light-dark(#047857, #34d399);
+  background: light-dark(#ecfdf5, rgba(16, 185, 129, 0.16));
+  border-color: light-dark(#a7f3d0, rgba(16, 185, 129, 0.36));
+}
+
+.v2-badge-cobalt {
+  color: light-dark(#1d4ed8, #60a5fa);
+  background: light-dark(#eff6ff, rgba(59, 130, 246, 0.18));
+  border-color: light-dark(#bfdbfe, rgba(59, 130, 246, 0.38));
+}
+
+.v2-badge-violet {
+  color: light-dark(#6d28d9, #c4b5fd);
+  background: light-dark(#f5f3ff, rgba(139, 92, 246, 0.18));
+  border-color: light-dark(#ddd6fe, rgba(139, 92, 246, 0.38));
+}
+
+.v2-badge-amber {
+  color: light-dark(#b45309, #fbbf24);
+  background: light-dark(#fffbeb, rgba(245, 158, 11, 0.16));
+  border-color: light-dark(#fde68a, rgba(245, 158, 11, 0.36));
+}
+
+.v2-badge-cyan {
+  color: light-dark(#0e7490, #22d3ee);
+  background: light-dark(#ecfeff, rgba(6, 182, 212, 0.16));
+  border-color: light-dark(#a5f3fc, rgba(6, 182, 212, 0.36));
+}
+
+.v2-badge-rose {
+  color: light-dark(#be123c, #fb7185);
+  background: light-dark(#fff1f2, rgba(244, 63, 94, 0.16));
+  border-color: light-dark(#fecdd3, rgba(244, 63, 94, 0.36));
+}
+
+.v2-surface-card {
+  background: var(--v2-surface, var(--panel));
+  border: 1px solid var(--v2-border, var(--divider-color));
+  border-radius: 12px;
+  box-shadow: var(--v2-shadow-sm);
+}
+
+.v2-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 780px) {
+  .v2-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.v2-kpi-card {
+  background: var(--v2-surface, var(--panel));
+  border: 1px solid var(--v2-border, var(--divider-color));
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: var(--v2-shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.v2-kpi-label {
+  font-size: 12px;
+  color: var(--subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.v2-kpi-value {
+  font: 700 22px/1.2 'Consolas', 'Cascadia Code', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.v2-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--v2-surface-subtle, var(--background-color));
+  border: 1px solid var(--v2-border, var(--divider-color));
+}
+
+.v2-segmented > button {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--subtle);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color .15s, color .15s, box-shadow .15s;
+}
+
+.v2-segmented > button:hover {
+  color: var(--ink);
+}
+
+.v2-segmented > button[aria-pressed='true'] {
+  background: var(--v2-surface, var(--panel));
+  color: var(--primary-main);
+  border-color: var(--v2-border, var(--divider-color));
+  box-shadow: var(--v2-shadow-sm);
+}
+
+/* Sticky floating unsaved-changes bar shared across Fixed IP workspace tabs */
+.v2-dirty-bar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 1px solid light-dark(rgba(36, 87, 203, 0.28), rgba(96, 165, 250, 0.35));
+  background: light-dark(rgba(255, 255, 255, 0.94), rgba(19, 30, 48, 0.94));
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.48));
+}
+
+/* Global footer bar (moved from flight.scss so it never depends on HomePage mount) */
+.layout {
+  .flight-footer {
+    background: var(--v2-surface, var(--panel));
+    font-size: 12px;
+    --gutter: var(--page-gutter, clamp(18px, 2.4vw, 32px));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 var(--gutter);
+    min-height: 46px;
+    border-top: 1px solid var(--v2-border, var(--divider-color));
+    color: var(--subtle);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .flight-footer > div {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .flight-footer > div > div:not(.MuiBox-root) {
+    width: 92px !important;
+    height: 22px !important;
+    order: 1;
+    margin: 0 !important;
+  }
+
+  .flight-footer > div > div.MuiBox-root {
+    flex-direction: row;
+    gap: 18px;
+  }
+
+  .flight-footer .MuiTypography-root {
+    font-size: 12px;
+    flex: auto;
+    color: inherit;
+    margin-right: 3px;
+  }
+
+  .flight-footer .MuiSvgIcon-root {
+    color: inherit;
+    margin-right: 4px;
+  }
+
+  .flight-footer > span {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .flight-footer button {
+    border: none;
+    background: none;
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 0;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .flight-footer button:hover {
+    color: var(--primary-main);
+  }
+
+  @media (max-width: 880px) {
+    .flight-footer > div > div:not(.MuiBox-root) {
+      display: none;
+    }
+  }
+
+  @media (max-height: 665px) {
+    .flight-footer {
+      min-height: 38px;
+    }
+  }
+
+  @media (max-width: 765px) {
+    .flight-footer {
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-block: 4px;
+    }
+
+    .flight-footer > div > div.MuiBox-root {
+      gap: 8px;
+    }
   }
 }

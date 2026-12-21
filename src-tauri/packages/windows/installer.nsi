@@ -396,23 +396,30 @@ Var BackupRoot
 Var Snapshot
 Var RoboCopy
 
-!define COPY_CONFIG '"$RoboCopy" "$ConfigSource" "$Snapshot.partial" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NP /NFL /NDL /NJH /NJS /XD "$ConfigSource\logs" "$ConfigSource\service-logs" "$ConfigSource\anchor-ip-backup"'
+!define COPY_CONFIG '"$RoboCopy" "$ConfigSource" "$Snapshot.partial" /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NP /NFL /NDL /NJH /NJS /XD "$ConfigSource\logs" "$ConfigSource\service-logs" "$ConfigSource\anchor-ip-backup" "$ConfigSource\update_cache" /XF "cache.db" "singleton-instance.lock"'
 
 Function BackupConfiguration
-  ; Over-the-shoulder elevation changes $APPDATA. Resolve the interactive shell's
-  ; roaming folder and abort if it cannot be identified, before replacing any files.
+  ; Over-the-shoulder elevation changes $APPDATA. Prefer the interactive shell's
+  ; roaming folder, falling back to $APPDATA if Explorer is not running (e.g. headless install).
+  StrCpy $5 ""
   System::Call 'user32::GetShellWindow() p .r0'
-  StrCmp $0 0 backupFailed
+  StrCmp $0 0 resolveFallback
   System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i .r2'
-  StrCmp $2 0 backupFailed
+  StrCmp $2 0 resolveFallback
   System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r1) p .r2'
-  StrCmp $2 0 backupFailed
+  StrCmp $2 0 resolveFallback
   System::Call 'advapi32::OpenProcessToken(p r2, i 0xE, *p .r3) i .r4'
   System::Call 'kernel32::CloseHandle(p r2)'
-  StrCmp $4 0 backupFailed
+  StrCmp $4 0 resolveFallback
   System::Call 'shell32::SHGetFolderPathW(p 0, i 0x1A, p r3, i 0, w .r5) i .r4'
   System::Call 'kernel32::CloseHandle(p r3)'
-  StrCmp $4 0 0 backupFailed
+  StrCmp $4 0 +2 0
+    StrCpy $5 ""
+resolveFallback:
+  ${If} $5 == ""
+    SetShellVarContext current
+    StrCpy $5 "$APPDATA"
+  ${EndIf}
   StrCmp $5 "" backupFailed
   StrCpy $ConfigSource "$5\${BUNDLEID}"
   StrCpy $BackupRoot "$5\${BUNDLEID}.upgrade-backups"
@@ -461,6 +468,9 @@ noConfig:
   Return
 
 backupFailed:
+  ${If} $Snapshot != ""
+    RmDir /r "$Snapshot.partial"
+  ${EndIf}
   SetErrorLevel 1
   ${If} $LANGUAGE = ${LANG_SIMPCHINESE}
     MessageBox MB_ICONSTOP|MB_OK "无法备份或校验 AnchorIP 配置，升级已停止。请检查磁盘空间和目录权限后重试。$\r$\n$BackupRoot" /SD IDOK
@@ -779,6 +789,31 @@ Section Uninstall
     SetShellVarContext current
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ; Also remove the interactive shell user's AppData when elevated over-the-shoulder.
+    System::Call 'user32::GetShellWindow() p .r0'
+    ${If} $0 <> 0
+      System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i .r2'
+      ${If} $2 <> 0
+        System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r1) p .r2'
+        ${If} $2 <> 0
+          System::Call 'advapi32::OpenProcessToken(p r2, i 0xE, *p .r3) i .r4'
+          System::Call 'kernel32::CloseHandle(p r2)'
+          ${If} $4 <> 0
+            System::Call 'shell32::SHGetFolderPathW(p 0, i 0x1A, p r3, i 0, w .r5) i .r4'
+            ${If} $4 = 0
+            ${AndIf} $5 != ""
+              RmDir /r "$5\${BUNDLEID}"
+            ${EndIf}
+            System::Call 'shell32::SHGetFolderPathW(p 0, i 0x1C, p r3, i 0, w .r5) i .r4'
+            ${If} $4 = 0
+            ${AndIf} $5 != ""
+              RmDir /r "$5\${BUNDLEID}"
+            ${EndIf}
+            System::Call 'kernel32::CloseHandle(p r3)'
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

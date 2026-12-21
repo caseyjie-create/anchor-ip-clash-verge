@@ -74,9 +74,16 @@ export const createEventBus = (deps: BusHandlerDeps) => {
         'getRuntimeConfig',
         'getRules',
         'getRuleProviders',
+        'getExitRoutes',
+        'getFixedIpDiagnostics',
       ]),
     'verge://refresh-verge-config': () =>
-      deps.revalidateKeys(['getVergeConfig', 'getSystemProxy', 'getAutoProxy']),
+      deps.revalidateKeys([
+        'getVergeConfig',
+        'getSystemProxy',
+        'getAutoProxy',
+        'getFixedIpDiagnostics',
+      ]),
     'verge://refresh-profiles': () => deps.revalidateKeys(['getProfiles']),
     'verge://refresh-proxy-config': () => deps.revalidateKeys(['getProxyView']),
     'verge://notice-message': (payload) => deps.handleNotice(payload),

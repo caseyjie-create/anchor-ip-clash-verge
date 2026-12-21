@@ -322,7 +322,10 @@ impl Config {
             let _profile_write = super::profiles::PROFILE_WRITE_LOCK.lock().await;
             let profiles = Self::profiles().await;
             profiles.apply();
-            logging_error!(Type::Config, save_profiles(&profiles.data_arc()).await);
+            let snapshot = profiles.data_arc();
+            if snapshot.items.is_some() {
+                logging_error!(Type::Config, save_profiles(&snapshot).await);
+            }
         });
 
         let _ = tokio::join!(save_clash_task, save_verge_task, save_profiles_task);

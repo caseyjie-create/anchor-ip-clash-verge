@@ -6,21 +6,18 @@
   > header {
     flex: 0 0 58px;
     width: 100%;
-    // max-width: 850px;
     margin: 0 auto;
-    padding: 0 20px;
+    padding: 0 var(--page-gutter, 22px);
     box-sizing: border-box;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    border-bottom: 1px solid var(--divider-color);
+    border-bottom: 1px solid var(--v2-border, var(--divider-color));
   }
 
   .base-container {
     height: 100%;
     overflow: hidden;
-    // border-radius: 10px;
-    // border-top-left-radius: var(--border-radius);
 
     > section {
       position: relative;
@@ -28,11 +25,12 @@
       width: 100%;
       height: 100%;
       overflow: auto;
-      padding: 10px 0;
+      padding: 16px var(--page-gutter, 22px) 32px;
       box-sizing: border-box;
       scrollbar-gutter: stable;
       .base-content {
-        width: calc(100% - 10px * 2);
+        width: 100%;
+        max-width: 1360px;
         margin: 0 auto;
       }
     }
@@ -43,6 +41,7 @@
         overflow: visible;
         .base-content {
           width: 100%;
+          max-width: none;
         }
       }
     }

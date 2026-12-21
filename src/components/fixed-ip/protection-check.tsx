@@ -21,6 +21,7 @@ import {
 
 import { protectionLabel } from './line-evidence'
 import {
+  entryDialerTarget,
   probeFor,
   useExitTarget,
   useSampleExpired,
@@ -106,8 +107,7 @@ export function ProtectionCheck({
     blocked ||
     !key ||
     !routes ||
-    (line.useThreeHop &&
-      !routes.dialers[routes.dialers[verdict.outbound ?? '']])
+    (line.useThreeHop && !entryDialerTarget(verdict.outbound, routes))
   const run = async () => {
     if (busy) return
     if (open) void refresh().catch(() => {})
@@ -241,26 +241,30 @@ export function ProtectionCheck({
             <CheckRow
               title="跳板 VPS"
               tone={
-                jump?.status === 'failed'
-                  ? 'bad'
-                  : !expired &&
-                      (jump?.status === 'ok' || (line.useThreeHop && intel))
-                    ? 'ok'
-                    : 'neutral'
+                line.skipVpsHop
+                  ? 'neutral'
+                  : jump?.status === 'failed'
+                    ? 'bad'
+                    : !expired &&
+                        (jump?.status === 'ok' || (line.useThreeHop && intel))
+                      ? 'ok'
+                      : 'neutral'
               }
               detail={
-                line.useThreeHop && intel
-                  ? '整条专线可达，未单独直连跳板'
-                  : jump?.status === 'ok'
-                    ? '连接成功'
-                    : jump?.status === 'failed'
-                      ? '未能连接跳板'
-                      : report
-                        ? '未能验证整条路径'
-                        : pending
+                line.skipVpsHop
+                  ? '已跳过（免 VPS 极简两跳）'
+                  : line.useThreeHop && intel
+                    ? '整条专线可达，未单独直连跳板'
+                    : jump?.status === 'ok'
+                      ? '连接成功'
+                      : jump?.status === 'failed'
+                        ? '未能连接跳板'
+                        : report
+                          ? '未能验证整条路径'
+                          : pending
               }
-              action="检查配置"
-              go={() => setup('vps')}
+              action={line.skipVpsHop ? '切回三跳' : '检查配置'}
+              go={() => setup(line.skipVpsHop ? 'airport' : 'vps')}
             />
             <CheckRow
               title="住宅出口"

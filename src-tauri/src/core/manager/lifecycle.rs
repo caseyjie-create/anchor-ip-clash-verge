@@ -391,10 +391,14 @@ impl CoreManager {
                 anyhow::bail!("Sidecar continuation is not allowed from {mode:?} / {status:?}");
             }
             #[cfg(target_os = "windows")]
-            if matches!(*mode, RunningMode::NotRunning) {
-                clash_verge_service_ipc::execution::check_sidecar_available()
-                    .await
-                    .map_err(super::state::explain_core_occupancy)?;
+            if matches!(*mode, RunningMode::NotRunning)
+                && let Err(err) = clash_verge_service_ipc::execution::check_sidecar_available().await
+            {
+                logging!(
+                    info,
+                    Type::Core,
+                    "Upstream Clash sidecar lock busy ({err:#}); continuing with AnchorIP isolated Sidecar"
+                );
             }
             if !matches!(status, ServiceStatus::SidecarAllowed) {
                 SERVICE_MANAGER.allow_sidecar_for_session()?;
@@ -653,11 +657,7 @@ impl CoreManager {
                 {
                     run_service_start_with_sidecar_fallback(
                         || self.start_core_by_service(),
-                        || async {
-                            clash_verge_service_ipc::execution::check_sidecar_available()
-                                .await
-                                .map_err(super::state::explain_core_occupancy)
-                        },
+                        || async { Ok(()) },
                         |error| self.start_sidecar_after_service_failure(error),
                         |reason| {
                             crate::core::runstate::RUN_STATE
@@ -701,16 +701,12 @@ impl CoreManager {
             ServiceHealth::VersionMismatch => "registered service is unavailable or incompatible".to_owned(),
             _ => return Ok(()),
         };
-        if let Err(error) = clash_verge_service_ipc::execution::check_sidecar_available()
-            .await
-            .map_err(super::state::explain_core_occupancy)
-        {
+        if let Err(error) = clash_verge_service_ipc::execution::check_sidecar_available().await {
             logging!(
-                warn,
+                info,
                 Type::Core,
-                "Service unavailable ({reason}); Sidecar fallback withheld: {error:#}"
+                "Service unavailable ({reason}) and upstream sidecar lock busy ({error:#}); falling back to AnchorIP isolated Sidecar"
             );
-            return Ok(());
         }
         self.start_sidecar_after_service_failure(anyhow::anyhow!(reason)).await
     }
@@ -817,50 +813,83 @@ impl CoreManager {
             anyhow::bail!("invalid clash core: {clash_core}");
         }
 
+        let _config_write = Config::lock_config_write().await;
+        let previous = Config::verge().await.latest_arc().clash_core.clone();
         Config::verge().await.edit_draft(|d| {
             d.clash_core = Some(clash_core.to_owned());
         });
         Config::verge().await.apply();
 
+        if let Err(err) = self.update_config_checked().await {
+            Config::verge().await.edit_draft(|d| {
+                d.clash_core = previous;
+            });
+            Config::verge().await.apply();
+            return Err(err);
+        }
         let verge_data = Config::verge().await.latest_arc();
-        verge_data.save_file().await?;
-        self.update_config_checked().await
+        verge_data.save_file().await
     }
 
     async fn prepare_startup(&self) -> StartupDecision {
-        #[cfg(target_os = "windows")]
-        self.wait_for_service_if_needed().await;
-
         let service_required = Config::verge().await.latest_arc().enable_tun_mode.unwrap_or(false);
-        if service_required
-            && matches!(SERVICE_MANAGER.current().await, ServiceStatus::NotInstalled)
-            && SERVICE_MANAGER.require_install_for_session().is_err()
-        {
-            return StartupDecision::Wait;
-        }
+
         #[cfg(target_os = "windows")]
-        if !service_required
-            && matches!(SERVICE_MANAGER.current().await, ServiceStatus::NeedsReinstall)
-            && crate::core::service::active_service_session().is_err()
-            && !proxy_control::conflict_ports().await.is_empty()
         {
-            // The upstream occupancy flag covers both clients. AnchorIP uses its own pipe and ports.
-            let inspection = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                clash_verge_service_ipc::inspect_installation(&[]),
-            )
-            .await;
-            if matches!(inspection, Ok(Ok(status)) if status.core_busy)
-                && SERVICE_MANAGER.allow_sidecar_for_session().is_ok()
-            {
-                logging!(
-                    info,
-                    Type::Core,
-                    "Shared Clash service is busy; using isolated AnchorIP Sidecar"
-                );
+            // Keep AnchorIP decoupled from the upstream shared `clash-verge-service` whenever TUN
+            // mode is off so running alongside official Clash Verge Rev never evicts its core.
+            if !service_required {
+                return StartupDecision::Sidecar;
             }
+            self.wait_for_service_if_needed().await;
+            if matches!(SERVICE_MANAGER.current().await, ServiceStatus::NotInstalled)
+                && SERVICE_MANAGER.require_install_for_session().is_err()
+            {
+                return StartupDecision::Wait;
+            }
+            if matches!(
+                SERVICE_MANAGER.current().await,
+                ServiceStatus::Ready | ServiceStatus::NeedsReinstall
+            ) && crate::core::service::active_service_session().is_err()
+            {
+                let inspection = tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    clash_verge_service_ipc::inspect_installation(&[]),
+                )
+                .await;
+                if matches!(inspection, Ok(Ok(status)) if status.core_busy) {
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "Shared Clash service is occupied by another client; using isolated AnchorIP Sidecar"
+                    );
+                    if !crate::core::runstate::RUN_STATE.state().is_admin {
+                        if let Err(err) = Config::disable_tun_and_persist().await {
+                            logging!(
+                                warn,
+                                Type::Core,
+                                "Failed to disable TUN while falling back from busy service: {err:#}"
+                            );
+                        } else {
+                            Handle::notice(crate::core::notify::NoticeStatus::TunModeAutoDisabled, "");
+                        }
+                    }
+                    return StartupDecision::Sidecar;
+                }
+            }
+            return startup_decision(&SERVICE_MANAGER.current().await, service_required);
         }
-        startup_decision(&SERVICE_MANAGER.current().await, service_required)
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            if service_required
+                && matches!(SERVICE_MANAGER.current().await, ServiceStatus::NotInstalled)
+                && SERVICE_MANAGER.require_install_for_session().is_err()
+            {
+                return StartupDecision::Wait;
+            }
+            startup_decision(&SERVICE_MANAGER.current().await, service_required)
+        }
     }
 
     #[cfg(target_os = "windows")]

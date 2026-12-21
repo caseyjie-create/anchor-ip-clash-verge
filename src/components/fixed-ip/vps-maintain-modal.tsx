@@ -89,6 +89,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
   const [username, setUsername] = useState('root')
   const [authMethod, setAuthMethod] = useState<VpsAuthMethod>('password')
   const [secret, setSecret] = useState('')
+  const [keyPassphrase, setKeyPassphrase] = useState('')
   const [showSecret, setShowSecret] = useState(false)
   const [viaLocalProxy, setViaLocalProxy] = useState(true)
   const [newPort, setNewPort] = useState(
@@ -104,6 +105,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
   const handleClose = () => {
     if (busy) return
     setSecret('')
+    setKeyPassphrase('')
     setHostKeyChallenge(null)
     onClose()
   }
@@ -126,12 +128,16 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
         username: username.trim() || 'root',
         authMethod,
         secret,
-        keyPassphrase: null,
+        keyPassphrase:
+          authMethod === 'privateKey' && keyPassphrase.trim()
+            ? keyPassphrase
+            : null,
         viaLocalProxy,
         expectedHostFingerprint: confirmedFingerprint ?? null,
         action,
       })
       setSecret('')
+      setKeyPassphrase('')
       setHostKeyChallenge(null)
       setOutput(`${res.summary}\n\n${res.output}`)
       if (res.rotatedEndpoint) {
@@ -238,6 +244,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                 onChange={(e) => {
                   setAuthMethod(e.target.value as VpsAuthMethod)
                   setSecret('')
+                  setKeyPassphrase('')
                 }}
                 disabled={busy}
               >
@@ -303,6 +310,20 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                 label={`经本地代理 (:${mixedPort})`}
               />
             </Grid>
+
+            {authMethod === 'privateKey' && (
+              <Grid size={{ xs: 12 }}>
+                <TextField
+                  size="small"
+                  fullWidth
+                  type="password"
+                  label="私钥口令（未加密私钥可留空）"
+                  value={keyPassphrase}
+                  onChange={(e) => setKeyPassphrase(e.target.value)}
+                  disabled={busy}
+                />
+              </Grid>
+            )}
           </Grid>
 
           <Stack

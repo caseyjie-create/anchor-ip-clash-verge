@@ -1,0 +1,1521 @@
+import {
+  AddRounded,
+  CloseRounded,
+  ContentCopyRounded,
+  ContentPasteGoRounded,
+  DeleteOutlineRounded,
+  DownloadRounded,
+  EditRounded,
+  LanRounded,
+  LockOutlined,
+  PlayArrowRounded,
+  PlaylistAddRounded,
+  QrCode2Rounded,
+  SearchRounded,
+  TerminalRounded,
+} from '@mui/icons-material'
+import {
+  Autocomplete,
+  Box,
+  Button,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Grid,
+  IconButton,
+  InputAdornment,
+  MenuItem,
+  Stack,
+  Switch,
+  Tab,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  Tabs,
+  TextField,
+  Tooltip,
+  Typography,
+  alpha,
+} from '@mui/material'
+import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { writeTextFile } from '@tauri-apps/plugin-fs'
+import { QRCodeSVG } from 'qrcode.react'
+import { useMemo, useState } from 'react'
+import useSWR from 'swr'
+
+import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
+import { LocalPortField } from '@/components/fixed-ip/local-ports'
+import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
+import { RouteLocationEditor } from '@/components/home/route-locations'
+import {
+  getLocalLanIps,
+  type FixedIpConfig,
+  type FixedIpRouteProfile,
+  type HopProxyType,
+  type PresetCategory,
+} from '@/services/cmds'
+import { errorDetail, showNotice } from '@/services/notice-service'
+import type { ProxyViewV1 } from '@/types/proxy-view'
+import { configuredLines, isLineConfigured } from '@/utils/connection-route'
+import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
+import { processKey } from '@/utils/process-bindings'
+
+import { getExitDriftSummary } from './exit-drift-history'
+import { ListField } from './extra-profiles-panel'
+import { useAllCachedPurities } from './purity-cache'
+
+interface PortPoolWorkspaceProps {
+  config: FixedIpConfig
+  view?: ProxyViewV1
+  safeGroups?: readonly string[]
+  presets: PresetCategory[]
+  processPresets: string[]
+  updateProcesses: (id: string, names: string[], editing?: boolean) => void
+  onUpdateConfig: (updater: (prev: FixedIpConfig) => FixedIpConfig) => void
+  onOpenVps: (id: string, activity: 'deploy' | 'maintain') => void
+  onOpenBatchImport: () => void
+  onOpenBatchExport: () => void
+  onOpenCliGuard: (line: FixedIpRouteProfile) => void
+  onOpenMultiDevice: (line: FixedIpRouteProfile) => void
+  onEditMainLine: () => void
+  onTestLine?: (lineId: string) => void
+  testingLineId?: string | null
+  canApply?: boolean
+  onSaveAndApply?: () => void
+}
+
+const toBase64Utf8 = (input: string) => {
+  const bytes = new TextEncoder().encode(input)
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+
+const buildShadowrocketUri = (
+  scheme: 'socks' | 'http',
+  server: string,
+  port: number,
+  username: string | undefined,
+  password: string | undefined,
+  remark: string,
+) => {
+  const auth = username?.trim() ? `${username.trim()}:${password ?? ''}@` : ''
+  return `${scheme}://${toBase64Utf8(`${auth}${server.trim()}:${port}`)}?remarks=${encodeURIComponent(remark)}`
+}
+
+const createProfile = (
+  config: FixedIpConfig,
+): FixedIpRouteProfile => {
+  const usedNames = new Set(config.extraProfiles.map((p) => p.name.trim()))
+  let num = config.extraProfiles.length + 1
+  while (usedNames.has(`住宅端口 #${num}`)) num++
+  const usedPorts = new Set<number>([
+    config.localPort ?? 18100,
+    ...config.extraProfiles.map((p) => p.localPort ?? 0),
+  ])
+  let port = Math.max(18101, ...usedPorts) + 1
+  while (usedPorts.has(port) && port < 65535) port++
+  return {
+    id: `region-${Date.now().toString(36).slice(-4)}-${num}`,
+    name: `住宅端口 #${num}`,
+    enabled: true,
+    localPort: port,
+    localPortAllowLan: false,
+    useThreeHop: true,
+    skipVpsHop: true,
+    firstHopTarget:
+      config.firstHopRegion || config.firstHopPool
+        ? ''
+        : config.firstHopTarget || 'PROXY',
+    firstHopRegion: config.firstHopRegion,
+    firstHopPool: config.firstHopPool,
+    vps: {
+      proxyType: 'socks5',
+      server: '',
+      port: 20880,
+      username: '',
+      password: '',
+      udp: true,
+    },
+    residential: {
+      proxyType: 'socks5',
+      server: '',
+      port: 8443,
+      username: '',
+      password: '',
+      udp: true,
+    },
+    failClosed: true,
+    presetIds: [],
+    customDomains: [],
+    processNames: [],
+  }
+}
+
+function lineChainMode(
+  profile: Pick<FixedIpRouteProfile, 'useThreeHop' | 'skipVpsHop'>,
+): 'novps' | 'three' | 'direct_vps' {
+  if (profile.useThreeHop && profile.skipVpsHop) return 'novps'
+  if (profile.useThreeHop) return 'three'
+  return 'direct_vps'
+}
+
+export const PortPoolWorkspace = ({
+  config,
+  view,
+  safeGroups,
+  presets,
+  processPresets,
+  updateProcesses,
+  onUpdateConfig,
+  onOpenVps,
+  onOpenBatchImport,
+  onOpenBatchExport,
+  onOpenCliGuard,
+  onOpenMultiDevice,
+  onEditMainLine,
+  onTestLine,
+  testingLineId,
+  canApply,
+  onSaveAndApply,
+}: PortPoolWorkspaceProps) => {
+  const [search, setSearch] = useState('')
+  const [selectedId, setSelectedId] = useState<string>('main')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editTab, setEditTab] = useState<'chain' | 'port' | 'binding'>('chain')
+  const [qrMode, setQrMode] = useState<'lan' | 'residential'>('lan')
+
+  const { data: lanIps } = useSWR('getLocalLanIps', getLocalLanIps, {
+    revalidateOnFocus: false,
+  })
+  const { data: purities } = useAllCachedPurities()
+
+  const allLines = useMemo(() => configuredLines(config), [config])
+  const filteredLines = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return allLines
+    return allLines.filter((line) => {
+      const purity = purities?.[line.id]
+      return [
+        line.name,
+        line.localPort ? String(line.localPort) : '',
+        line.residential.server,
+        purity?.exitIp,
+        purity?.location,
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    })
+  }, [allLines, purities, search])
+
+  const selectedLine =
+    allLines.find((l) => l.id === selectedId) ?? allLines[0]
+  const editingProfile = editingId
+    ? config.extraProfiles.find((p) => p.id === editingId)
+    : undefined
+  const editingMode = editingProfile ? lineChainMode(editingProfile) : 'novps'
+
+  const sites = useMemo(
+    () =>
+      new Map(
+        presets.flatMap((c) =>
+          c.items.map((item) => [item.id, { ...item, category: c.title }] as const),
+        ),
+      ),
+    [presets],
+  )
+
+  const activePortsCount = config.enabled
+    ? allLines.filter((l) => l.enabled && l.localPort && isLineConfigured(l))
+        .length
+    : 0
+  const lanPortsCount = config.enabled
+    ? allLines.filter(
+        (l) =>
+          l.enabled &&
+          l.localPort &&
+          l.localPortAllowLan &&
+          isLineConfigured(l),
+      ).length
+    : 0
+  const stableLinesCount = allLines.filter((l) => {
+    const d = getExitDriftSummary(l.id)
+    return d.uniqueIps <= 1
+  }).length
+  const primaryLanIp = lanIps?.[0]
+
+  const exportableLines = useMemo(
+    () =>
+      allLines.filter(
+        (line) => line.enabled && line.localPort && isLineConfigured(line),
+      ),
+    [allLines],
+  )
+
+  const quickFingerprintPreview = useMemo(() => {
+    return exportableLines
+      .map((line) => {
+        const user = line.localPortUsername?.trim() ?? ''
+        const pass = line.localPortPassword ?? ''
+        return user && pass
+          ? `127.0.0.1:${line.localPort}:${user}:${pass}`
+          : `127.0.0.1:${line.localPort}`
+      })
+      .join('\n')
+  }, [exportableLines])
+
+  const handleToggleLine = (line: FixedIpRouteProfile, checked: boolean) => {
+    if (line.id === 'main') {
+      onUpdateConfig((prev) => ({ ...prev, enabled: checked }))
+    } else {
+      onUpdateConfig((prev) => ({
+        ...prev,
+        extraProfiles: prev.extraProfiles.map((p) =>
+          p.id === line.id ? { ...p, enabled: checked } : p,
+        ),
+      }))
+    }
+  }
+
+  const handleUpdateExtra = (
+    id: string,
+    updater: (prev: FixedIpRouteProfile) => FixedIpRouteProfile,
+  ) => {
+    onUpdateConfig((prev) => ({
+      ...prev,
+      extraProfiles: prev.extraProfiles.map((p) =>
+        p.id === id ? updater(p) : p,
+      ),
+    }))
+  }
+
+  const handleDeleteExtra = (id: string) => {
+    onUpdateConfig((prev) => ({
+      ...prev,
+      extraProfiles: prev.extraProfiles.filter((p) => p.id !== id),
+    }))
+    if (selectedId === id) setSelectedId('main')
+    if (editingId === id) setEditingId(null)
+  }
+
+  const handleAddSingle = () => {
+    const created = createProfile(config)
+    onUpdateConfig((prev) => ({
+      ...prev,
+      extraProfiles: [...prev.extraProfiles, created],
+    }))
+    setSelectedId(created.id)
+    setEditingId(created.id)
+  }
+
+  const copyLineEndpoint = (line: FixedIpRouteProfile) => {
+    const auth =
+      line.localPortUsername?.trim() && line.localPortPassword
+        ? `${encodeURIComponent(line.localPortUsername.trim())}:${encodeURIComponent(line.localPortPassword)}@`
+        : ''
+    if (line.localPort) {
+      const host =
+        line.localPortAllowLan && primaryLanIp ? primaryLanIp : '127.0.0.1'
+      const uri = `socks5://${auth}${host}:${line.localPort}`
+      void writeText(uri).then(() => showNotice.success(`已复制 ${uri}`))
+      return
+    }
+    if (line.residential.server.trim()) {
+      const resAuth = line.residential.username?.trim()
+        ? `${encodeURIComponent(line.residential.username.trim())}:${encodeURIComponent(line.residential.password ?? '')}@`
+        : ''
+      const uri = `${line.residential.proxyType}://${resAuth}${line.residential.server.trim()}:${line.residential.port}`
+      void writeText(uri).then(() => showNotice.success('已复制住宅代理地址'))
+    }
+  }
+
+  const handleQuickCsvExport = async () => {
+    if (!exportableLines.length) {
+      showNotice.warning('暂无可导出的独立端口')
+      return
+    }
+    const header =
+      'name,protocol,host,port,username,password,residential_server'
+    const esc = (v: string) =>
+      /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+    const csv = [
+      header,
+      ...exportableLines.map((line) =>
+        [
+          line.name,
+          'socks5',
+          '127.0.0.1',
+          String(line.localPort),
+          line.localPortUsername?.trim() ?? '',
+          line.localPortPassword ?? '',
+          `${line.residential.server}:${line.residential.port}`,
+        ]
+          .map(esc)
+          .join(','),
+      ),
+    ].join('\n')
+    try {
+      const path = await saveDialog({
+        defaultPath: 'anchor-ip-port-pool.csv',
+        filters: [{ name: 'CSV File', extensions: ['csv'] }],
+      })
+      if (path) {
+        await writeTextFile(path, csv)
+        showNotice.success(`已导出 ${exportableLines.length} 条端口到 CSV`)
+      }
+    } catch (err) {
+      showNotice.error(`导出 CSV 失败：${errorDetail(err)}`)
+    }
+  }
+
+  const handlePasteExtraResidential = async (id: string) => {
+    try {
+      const text = await readText()
+      const parsed = parseProxyEndpointString(text)
+      if (!parsed) {
+        showNotice.error('未能识别剪贴板内容，支持 IP:端口:用户:密码 或 socks5:// 链接')
+        return
+      }
+      handleUpdateExtra(id, (prev) => ({
+        ...prev,
+        residential: {
+          ...prev.residential,
+          proxyType: parsed.proxyType ?? prev.residential.proxyType,
+          server: parsed.server,
+          port: parsed.port,
+          username: parsed.username ?? '',
+          password: parsed.password ?? '',
+        },
+      }))
+      showNotice.success(`已解析并填充住宅代理：${parsed.server}:${parsed.port}`)
+    } catch {
+      showNotice.error('读取剪贴板失败')
+    }
+  }
+
+  const canLanQr = !!(
+    selectedLine?.localPort &&
+    selectedLine.localPortAllowLan &&
+    primaryLanIp
+  )
+  const effectiveQrMode =
+    qrMode === 'lan' && canLanQr ? 'lan' : 'residential'
+  const selectedQrUri = useMemo(() => {
+    if (!selectedLine) return ''
+    if (effectiveQrMode === 'lan' && primaryLanIp && selectedLine.localPort) {
+      return buildShadowrocketUri(
+        'socks',
+        primaryLanIp,
+        selectedLine.localPort,
+        selectedLine.localPortUsername,
+        selectedLine.localPortPassword,
+        `AnchorIP LAN · ${selectedLine.name}`,
+      )
+    }
+    if (!selectedLine.residential.server.trim()) return ''
+    return buildShadowrocketUri(
+      selectedLine.residential.proxyType === 'http' ? 'http' : 'socks',
+      selectedLine.residential.server,
+      selectedLine.residential.port,
+      selectedLine.residential.username,
+      selectedLine.residential.password,
+      `AnchorIP · ${selectedLine.name}`,
+    )
+  }, [effectiveQrMode, primaryLanIp, selectedLine])
+
+  const selectedEndpointText = useMemo(() => {
+    if (!selectedLine) return ''
+    if (selectedLine.localPort) {
+      const auth =
+        selectedLine.localPortUsername?.trim() && selectedLine.localPortPassword
+          ? `${selectedLine.localPortUsername.trim()}:••••@`
+          : ''
+      const host =
+        selectedLine.localPortAllowLan && primaryLanIp
+          ? primaryLanIp
+          : '127.0.0.1'
+      return `socks5://${auth}${host}:${selectedLine.localPort}`
+    }
+    return selectedLine.residential.server.trim()
+      ? `${selectedLine.residential.proxyType}://${selectedLine.residential.server.trim()}:${selectedLine.residential.port}`
+      : '尚未配置代理地址'
+  }, [primaryLanIp, selectedLine])
+
+  return (
+    <Stack spacing={1.75}>
+      {/* Top 3-Card V2 KPI Strip */}
+      <div className="v2-kpi-grid">
+        <div className="v2-kpi-card">
+          <div className="v2-kpi-label">
+            <span>运行中独立端口</span>
+            <span
+              className={
+                activePortsCount > 0
+                  ? 'v2-badge v2-badge-emerald'
+                  : 'v2-badge v2-badge-amber'
+              }
+            >
+              {config.enabled ? '总控已启' : '待启用总控'}
+            </span>
+          </div>
+          <div className="v2-kpi-value">{activePortsCount}</div>
+        </div>
+
+        <div
+          className="v2-kpi-card"
+          style={{ cursor: primaryLanIp ? 'pointer' : 'default' }}
+          onClick={() => {
+            if (primaryLanIp) {
+              void writeText(primaryLanIp).then(() =>
+                showNotice.success(`已复制本机局域网 IP：${primaryLanIp}`),
+              )
+            }
+          }}
+        >
+          <div className="v2-kpi-label">
+            <span>局域网共享（ProxyCat）</span>
+            <span className="v2-badge v2-badge-cyan">
+              <LanRounded sx={{ fontSize: 12 }} />
+              {primaryLanIp ? '点击复制 IP' : '本机仅回环'}
+            </span>
+          </div>
+          <div className="v2-kpi-value" style={{ fontSize: 18 }}>
+            {lanPortsCount} 端口{primaryLanIp ? ` · ${primaryLanIp}` : ''}
+          </div>
+        </div>
+
+        <div className="v2-kpi-card">
+          <div className="v2-kpi-label">
+            <span>30 天零漂移稳定度</span>
+            <span
+              className={
+                stableLinesCount === allLines.length
+                  ? 'v2-badge v2-badge-emerald'
+                  : 'v2-badge v2-badge-amber'
+              }
+            >
+              {stableLinesCount === allLines.length ? '全部稳定' : '有漂移记录'}
+            </span>
+          </div>
+          <div className="v2-kpi-value">
+            {stableLinesCount} / {allLines.length}
+          </div>
+        </div>
+      </div>
+
+      {/* Primary Actions Bar */}
+      <Stack
+        direction="row"
+        spacing={1}
+        useFlexGap
+        sx={{
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+        }}
+      >
+        <Typography variant="body2" color="text.secondary">
+          为 AdsPower / 比特浏览器 / 手机局域网分配一账号一端口，每行可独立实测纯净度与导出配置。
+        </Typography>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button
+            size="small"
+            variant="contained"
+            startIcon={<PlaylistAddRounded />}
+            onClick={onOpenBatchImport}
+          >
+            + 批量粘贴住宅 IP
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<DownloadRounded fontSize="small" />}
+            onClick={onOpenBatchExport}
+          >
+            导出 AdsPower / 比特浏览器清单
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<AddRounded />}
+            onClick={handleAddSingle}
+          >
+            + 添加单条
+          </Button>
+        </Stack>
+      </Stack>
+
+      {/* Main Split Workspace: Left 70% Matrix Table + Right 30% Quick QR & Export Panel */}
+      <Grid container spacing={1.75} sx={{ alignItems: 'flex-start' }}>
+        <Grid size={{ xs: 12, lg: 8.2 }}>
+          <Box
+            sx={{
+              borderRadius: 2.5,
+              border: '1px solid',
+              borderColor: 'divider',
+              bgcolor: 'background.paper',
+              overflow: 'hidden',
+            }}
+          >
+            <Box sx={{ p: 1.25, borderBottom: '1px solid', borderColor: 'divider' }}>
+              <TextField
+                size="small"
+                fullWidth
+                placeholder="搜索端口、专线名称、地区或出口 IP…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                slotProps={{
+                  input: {
+                    startAdornment: (
+                      <InputAdornment position="start">
+                        <SearchRounded fontSize="small" />
+                      </InputAdornment>
+                    ),
+                  },
+                }}
+              />
+            </Box>
+
+            <TableContainer sx={{ maxHeight: 540 }}>
+              <Table size="small" stickyHeader>
+                <TableHead>
+                  <TableRow>
+                    <TableCell sx={{ fontWeight: 700, width: 64 }}>启用</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>专线名称 & 架构</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>本地 / 局域网端口</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>实测出口 IP & 纯净度</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>30天漂移</TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700 }}>
+                      快捷操作
+                    </TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {filteredLines.map((line) => {
+                    const isMain = line.id === 'main'
+                    const isSelected = selectedLine?.id === line.id
+                    const purity = purities?.[line.id]
+                    const drift = getExitDriftSummary(line.id)
+                    const hasAuth =
+                      !!line.localPortUsername?.trim() && !!line.localPortPassword
+                    return (
+                      <TableRow
+                        key={line.id}
+                        hover
+                        selected={isSelected}
+                        onClick={() => setSelectedId(line.id)}
+                        sx={{
+                          cursor: 'pointer',
+                          '&.Mui-selected': {
+                            bgcolor: 'var(--v2-surface-tint)',
+                            boxShadow: 'inset 3px 0 0 var(--primary-main)',
+                          },
+                        }}
+                      >
+                        <TableCell
+                          onClick={(e) => e.stopPropagation()}
+                          sx={{ py: 1 }}
+                        >
+                          {isMain ? (
+                            <Tooltip title="主专线跟随顶栏总开关；点击右侧编辑可修改主专线">
+                              <Chip
+                                size="small"
+                                label={
+                                  config.enabled && isLineConfigured(line)
+                                    ? '总控开'
+                                    : isLineConfigured(line)
+                                      ? '总控关'
+                                      : '未配置'
+                                }
+                                color={
+                                  config.enabled && isLineConfigured(line)
+                                    ? 'success'
+                                    : 'default'
+                                }
+                                variant={
+                                  config.enabled && isLineConfigured(line)
+                                    ? 'filled'
+                                    : 'outlined'
+                                }
+                                sx={{ height: 22, fontSize: 10.5, fontWeight: 700 }}
+                              />
+                            </Tooltip>
+                          ) : (
+                            <Switch
+                              size="small"
+                              checked={line.enabled}
+                              onChange={(e) =>
+                                handleToggleLine(line, e.target.checked)
+                              }
+                            />
+                          )}
+                        </TableCell>
+
+                        <TableCell sx={{ py: 1 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                            {line.name}
+                          </Typography>
+                          <Stack direction="row" spacing={0.5} sx={{ mt: 0.4 }}>
+                            <span
+                              className={
+                                line.skipVpsHop
+                                  ? 'v2-badge v2-badge-emerald'
+                                  : line.useThreeHop
+                                    ? 'v2-badge v2-badge-cobalt'
+                                    : 'v2-badge v2-badge-violet'
+                              }
+                            >
+                              {line.skipVpsHop
+                                ? '免VPS'
+                                : line.useThreeHop
+                                  ? '三跳'
+                                  : '直连VPS'}
+                            </span>
+                            {isMain && (
+                              <span className="v2-badge v2-badge-amber">
+                                主专线
+                              </span>
+                            )}
+                          </Stack>
+                        </TableCell>
+
+                        <TableCell sx={{ py: 1 }}>
+                          {line.localPort ? (
+                            <Stack spacing={0.25}>
+                              <Typography
+                                variant="body2"
+                                sx={{
+                                  fontFamily: 'Consolas, monospace',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                :{line.localPort}
+                              </Typography>
+                              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                                <Chip
+                                  size="small"
+                                  color={line.localPortAllowLan ? 'primary' : 'default'}
+                                  variant="outlined"
+                                  label={line.localPortAllowLan ? 'LAN' : '本机'}
+                                  sx={{ height: 17, fontSize: 10 }}
+                                />
+                                {hasAuth && (
+                                  <Tooltip title="已启用端口账密认证">
+                                    <LockOutlined
+                                      sx={{ fontSize: 13, color: 'text.secondary' }}
+                                    />
+                                  </Tooltip>
+                                )}
+                              </Stack>
+                            </Stack>
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">
+                              仅规则分流
+                            </Typography>
+                          )}
+                        </TableCell>
+
+                        <TableCell sx={{ py: 1 }}>
+                          {purity ? (
+                            <Stack spacing={0.25}>
+                              <Typography
+                                variant="caption"
+                                sx={{
+                                  fontFamily: 'Consolas, monospace',
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {purity.exitIp}
+                                {purity.location ? ` · ${purity.location}` : ''}
+                              </Typography>
+                              <Chip
+                                size="small"
+                                color={
+                                  purity.purityLetter === 'A+' ||
+                                  purity.purityLetter === 'A'
+                                    ? 'success'
+                                    : purity.purityLetter === 'B'
+                                      ? 'info'
+                                      : 'warning'
+                                }
+                                label={`${purity.purityLetter} ${purity.purityScore}`}
+                                sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
+                              />
+                            </Stack>
+                          ) : line.residential.server.trim() ? (
+                            <Stack spacing={0.25}>
+                              <Typography
+                                variant="caption"
+                                sx={{ fontFamily: 'Consolas, monospace' }}
+                              >
+                                {line.residential.server}:{line.residential.port}
+                              </Typography>
+                              <Chip
+                                size="small"
+                                variant="outlined"
+                                label="待实测"
+                                sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
+                              />
+                            </Stack>
+                          ) : (
+                            <Typography variant="caption" color="warning.main">
+                              待配置住宅 IP
+                            </Typography>
+                          )}
+                        </TableCell>
+
+                        <TableCell sx={{ py: 1 }}>
+                          <Typography
+                            variant="caption"
+                            color={
+                              drift.level === 'ok'
+                                ? 'success.main'
+                                : drift.level === 'notice'
+                                  ? 'info.main'
+                                  : drift.level === 'warn'
+                                    ? 'warning.main'
+                                    : 'error.main'
+                            }
+                            sx={{ fontWeight: 600 }}
+                          >
+                            {drift.uniqueIps === 0
+                              ? '暂无记录'
+                              : `${drift.uniqueIps} IP · ${drift.level === 'ok' ? '稳定' : drift.level === 'notice' ? '注意' : drift.level === 'warn' ? '警告' : '高危'}`}
+                          </Typography>
+                        </TableCell>
+
+                        <TableCell
+                          align="right"
+                          onClick={(e) => e.stopPropagation()}
+                          sx={{ py: 1, whiteSpace: 'nowrap' }}
+                        >
+                          {onTestLine && (
+                            <Tooltip
+                              title={
+                                config.enabled && isLineConfigured(line)
+                                  ? '实测出口 IP 与五项纯净度'
+                                  : '保存并启用后可实测'
+                              }
+                            >
+                              <span>
+                                <IconButton
+                                  size="small"
+                                  color="primary"
+                                  disabled={
+                                    !config.enabled ||
+                                    !line.enabled ||
+                                    !isLineConfigured(line) ||
+                                    testingLineId !== null
+                                  }
+                                  onClick={() => onTestLine(line.id)}
+                                >
+                                  {testingLineId === line.id ? (
+                                    <CircularProgress size={14} />
+                                  ) : (
+                                    <PlayArrowRounded fontSize="inherit" />
+                                  )}
+                                </IconButton>
+                              </span>
+                            </Tooltip>
+                          )}
+                          <Tooltip title="复制代理地址">
+                            <IconButton
+                              size="small"
+                              onClick={() => copyLineEndpoint(line)}
+                            >
+                              <ContentCopyRounded fontSize="inherit" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip title="终端 / Claude 防封套件">
+                            <IconButton
+                              size="small"
+                              onClick={() => onOpenCliGuard(line)}
+                            >
+                              <TerminalRounded fontSize="inherit" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip title="多设备扫码与覆写导出">
+                            <IconButton
+                              size="small"
+                              onClick={() => onOpenMultiDevice(line)}
+                            >
+                              <QrCode2Rounded fontSize="inherit" />
+                            </IconButton>
+                          </Tooltip>
+                          <Tooltip title="编辑专线详情">
+                            <IconButton
+                              size="small"
+                              onClick={() => {
+                                if (isMain) {
+                                  onEditMainLine()
+                                } else {
+                                  setEditTab('chain')
+                                  setEditingId(line.id)
+                                }
+                              }}
+                            >
+                              <EditRounded fontSize="inherit" />
+                            </IconButton>
+                          </Tooltip>
+                          {!isMain && (
+                            <Tooltip title="删除此附加专线">
+                              <IconButton
+                                size="small"
+                                color="error"
+                                onClick={() => handleDeleteExtra(line.id)}
+                              >
+                                <DeleteOutlineRounded fontSize="inherit" />
+                              </IconButton>
+                            </Tooltip>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Box>
+        </Grid>
+
+        {/* Right 30%: Instant QR Code & Fingerprint Browser Export Preview */}
+        <Grid size={{ xs: 12, lg: 3.8 }}>
+          <Box
+            sx={{
+              p: 1.75,
+              borderRadius: 2.5,
+              border: '1px solid',
+              borderColor: 'divider',
+              bgcolor: 'background.paper',
+            }}
+          >
+            {selectedLine ? (
+              <Stack spacing={1.5}>
+                <Stack
+                  direction="row"
+                  sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1 }}
+                >
+                  <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
+                    快捷接入 · {selectedLine.name}
+                  </Typography>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label="Shadowrocket / iOS"
+                    sx={{ height: 20, fontSize: 10.5 }}
+                  />
+                </Stack>
+
+                <Stack direction="row" spacing={0.75}>
+                  <Chip
+                    size="small"
+                    color={effectiveQrMode === 'lan' ? 'primary' : 'default'}
+                    variant={effectiveQrMode === 'lan' ? 'filled' : 'outlined'}
+                    disabled={!canLanQr}
+                    label="同 Wi-Fi 局域网端口"
+                    onClick={() => setQrMode('lan')}
+                    sx={{ flex: 1 }}
+                  />
+                  <Chip
+                    size="small"
+                    color={effectiveQrMode === 'residential' ? 'primary' : 'default'}
+                    variant={
+                      effectiveQrMode === 'residential' ? 'filled' : 'outlined'
+                    }
+                    label="直连住宅节点"
+                    onClick={() => setQrMode('residential')}
+                    sx={{ flex: 1 }}
+                  />
+                </Stack>
+
+                <Box
+                  sx={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    py: 1.5,
+                    px: 1,
+                    borderRadius: 2,
+                    bgcolor: (theme) =>
+                      theme.palette.mode === 'dark'
+                        ? alpha('#ffffff', 0.04)
+                        : '#f8fafc',
+                    border: '1px solid',
+                    borderColor: 'divider',
+                  }}
+                >
+                  {selectedQrUri ? (
+                    <>
+                      <Box
+                        sx={{
+                          p: 1.25,
+                          borderRadius: 1.5,
+                          bgcolor: '#ffffff',
+                          border: '1px solid rgba(0,0,0,0.08)',
+                        }}
+                      >
+                        <QRCodeSVG value={selectedQrUri} size={142} level="M" />
+                      </Box>
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ mt: 1 }}
+                      >
+                        iPhone 小火箭扫码即可接入同出口
+                      </Typography>
+                    </>
+                  ) : (
+                    <Typography variant="caption" color="text.secondary" sx={{ py: 4 }}>
+                      填写住宅代理地址后自动生成扫码二维码
+                    </Typography>
+                  )}
+                </Box>
+
+                <Stack
+                  direction="row"
+                  spacing={0.5}
+                  sx={{
+                    alignItems: 'center',
+                    px: 1.25,
+                    py: 0.75,
+                    borderRadius: 1.5,
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    bgcolor: (theme) => alpha(theme.palette.primary.main, 0.04),
+                  }}
+                >
+                  <Typography
+                    variant="caption"
+                    noWrap
+                    sx={{
+                      flex: 1,
+                      fontFamily: 'Consolas, monospace',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {selectedEndpointText}
+                  </Typography>
+                  <IconButton
+                    size="small"
+                    onClick={() => copyLineEndpoint(selectedLine)}
+                  >
+                    <ContentCopyRounded fontSize="inherit" />
+                  </IconButton>
+                </Stack>
+
+                <Box>
+                  <Typography
+                    variant="caption"
+                    sx={{ fontWeight: 700, display: 'block', mb: 0.5 }}
+                  >
+                    指纹浏览器批量导出预览（AdsPower / 比特）
+                  </Typography>
+                  <Box
+                    component="pre"
+                    sx={(theme) => ({
+                      m: 0,
+                      p: 1.25,
+                      borderRadius: 1.5,
+                      maxHeight: 110,
+                      overflow: 'auto',
+                      fontFamily: 'Consolas, monospace',
+                      fontSize: 11.5,
+                      lineHeight: 1.55,
+                      bgcolor:
+                        theme.palette.mode === 'dark'
+                          ? alpha('#000000', 0.3)
+                          : '#f8fafc',
+                      border: `1px solid ${theme.palette.divider}`,
+                    })}
+                  >
+                    {quickFingerprintPreview ||
+                      '暂无已配置独立端口的专线，请先在上方点击「+ 批量粘贴住宅 IP」。'}
+                  </Box>
+                </Box>
+
+                <Stack direction="row" spacing={1}>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    fullWidth
+                    disabled={!exportableLines.length}
+                    onClick={() =>
+                      void writeText(quickFingerprintPreview).then(() =>
+                        showNotice.success(
+                          `已一键复制全部 ${exportableLines.length} 条指纹浏览器代理`,
+                        ),
+                      )
+                    }
+                  >
+                    一键复制全部 {exportableLines.length} 条
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    disabled={!exportableLines.length}
+                    onClick={() => void handleQuickCsvExport()}
+                  >
+                    导出 .CSV
+                  </Button>
+                </Stack>
+              </Stack>
+            ) : null}
+          </Box>
+        </Grid>
+      </Grid>
+
+      {/* Profile Detail Editor Dialog */}
+      <Dialog
+        open={!!editingProfile}
+        onClose={() => setEditingId(null)}
+        maxWidth="md"
+        fullWidth
+        slotProps={{ paper: { sx: { borderRadius: 2.5 } } }}
+      >
+        {editingProfile && (
+          <>
+            <DialogTitle sx={{ pb: 0 }}>
+              <Stack
+                direction="row"
+                sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
+              >
+                <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                  编辑附加专线 · {editingProfile.name}
+                </Typography>
+                <IconButton size="small" onClick={() => setEditingId(null)}>
+                  <CloseRounded fontSize="small" />
+                </IconButton>
+              </Stack>
+              <Tabs
+                value={editTab}
+                onChange={(_, v) => setEditTab(v)}
+                sx={{ minHeight: 36 }}
+              >
+                <Tab value="chain" label="1. 链路与代理" />
+                <Tab value="port" label="2. 端口与安全" />
+                <Tab value="binding" label="3. 网站与进程绑定" />
+              </Tabs>
+            </DialogTitle>
+            <DialogContent dividers>
+              <Stack spacing={2}>
+                {editTab === 'chain' && (
+                  <>
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  <TextField
+                    size="small"
+                    label="专线名称"
+                    value={editingProfile.name}
+                    onChange={(e) =>
+                      handleUpdateExtra(editingProfile.id, (prev) => ({
+                        ...prev,
+                        name: e.target.value,
+                      }))
+                    }
+                    sx={{ minWidth: 220 }}
+                  />
+                  <TextField
+                    select
+                    size="small"
+                    label="链路模式"
+                    value={editingMode}
+                    onChange={(e) => {
+                      const mode = e.target.value
+                      handleUpdateExtra(editingProfile.id, (prev) => ({
+                        ...prev,
+                        useThreeHop: mode !== 'direct_vps',
+                        skipVpsHop: mode === 'novps',
+                      }))
+                    }}
+                    sx={{ minWidth: 230 }}
+                  >
+                    <MenuItem value="novps">免 VPS 极简两跳（订阅 → 住宅 IP）</MenuItem>
+                    <MenuItem value="three">三跳白名单（订阅 → VPS → 住宅 IP）</MenuItem>
+                    <MenuItem value="direct_vps">直连跳板两跳（本机 → VPS → 住宅 IP）</MenuItem>
+                  </TextField>
+                  <RouteLocationEditor route={editingProfile} />
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<ContentPasteGoRounded fontSize="small" />}
+                    onClick={() =>
+                      void handlePasteExtraResidential(editingProfile.id)
+                    }
+                  >
+                    粘贴解析住宅 IP
+                  </Button>
+                </Stack>
+
+                {editingMode !== 'direct_vps' && (
+                  <FirstHopPicker
+                    view={view}
+                    safeGroups={safeGroups}
+                    selection={editingProfile}
+                    onChange={(choice) =>
+                      handleUpdateExtra(editingProfile.id, (prev) => ({
+                        ...prev,
+                        ...choice,
+                      }))
+                    }
+                  />
+                )}
+
+                {!editingProfile.skipVpsHop && (
+                  <Stack spacing={1}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                        跳板 VPS
+                      </Typography>
+                      <Button
+                        size="small"
+                        onClick={() => onOpenVps(editingProfile.id, 'deploy')}
+                      >
+                        一键部署 VPS
+                      </Button>
+                      <Button
+                        size="small"
+                        onClick={() => onOpenVps(editingProfile.id, 'maintain')}
+                      >
+                        VPS 运维
+                      </Button>
+                    </Stack>
+                    <Grid container spacing={1.25}>
+                      <Grid size={{ xs: 4, sm: 2 }}>
+                        <TextField
+                          select
+                          size="small"
+                          fullWidth
+                          label="协议"
+                          value={editingProfile.vps.proxyType}
+                          onChange={(e) =>
+                            handleUpdateExtra(editingProfile.id, (prev) => ({
+                              ...prev,
+                              vps: {
+                                ...prev.vps,
+                                proxyType: e.target.value as HopProxyType,
+                              },
+                            }))
+                          }
+                        >
+                          <MenuItem value="socks5">SOCKS5</MenuItem>
+                          <MenuItem value="http">HTTP</MenuItem>
+                        </TextField>
+                      </Grid>
+                      <Grid size={{ xs: 8, sm: 4 }}>
+                        <TextField
+                          size="small"
+                          fullWidth
+                          label="跳板地址"
+                          value={editingProfile.vps.server}
+                          onChange={(e) =>
+                            handleUpdateExtra(editingProfile.id, (prev) => ({
+                              ...prev,
+                              vps: { ...prev.vps, server: e.target.value },
+                            }))
+                          }
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 4, sm: 2 }}>
+                        <TextField
+                          size="small"
+                          fullWidth
+                          type="number"
+                          label="端口"
+                          value={editingProfile.vps.port || ''}
+                          onChange={(e) =>
+                            handleUpdateExtra(editingProfile.id, (prev) => ({
+                              ...prev,
+                              vps: {
+                                ...prev.vps,
+                                port: Number.parseInt(e.target.value, 10) || 0,
+                              },
+                            }))
+                          }
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 4, sm: 2 }}>
+                        <TextField
+                          size="small"
+                          fullWidth
+                          label="用户"
+                          value={editingProfile.vps.username ?? ''}
+                          onChange={(e) =>
+                            handleUpdateExtra(editingProfile.id, (prev) => ({
+                              ...prev,
+                              vps: { ...prev.vps, username: e.target.value },
+                            }))
+                          }
+                        />
+                      </Grid>
+                      <Grid size={{ xs: 4, sm: 2 }}>
+                        <TextField
+                          size="small"
+                          fullWidth
+                          type="password"
+                          label="密码"
+                          value={editingProfile.vps.password ?? ''}
+                          onChange={(e) =>
+                            handleUpdateExtra(editingProfile.id, (prev) => ({
+                              ...prev,
+                              vps: { ...prev.vps, password: e.target.value },
+                            }))
+                          }
+                        />
+                      </Grid>
+                    </Grid>
+                  </Stack>
+                )}
+
+                <Grid container spacing={1.25}>
+                  <Grid size={{ xs: 4, sm: 2 }}>
+                    <TextField
+                      select
+                      size="small"
+                      fullWidth
+                      label="住宅协议"
+                      value={editingProfile.residential.proxyType}
+                      onChange={(e) =>
+                        handleUpdateExtra(editingProfile.id, (prev) => ({
+                          ...prev,
+                          residential: {
+                            ...prev.residential,
+                            proxyType: e.target.value as HopProxyType,
+                          },
+                        }))
+                      }
+                    >
+                      <MenuItem value="socks5">SOCKS5</MenuItem>
+                      <MenuItem value="http">HTTP</MenuItem>
+                    </TextField>
+                  </Grid>
+                  <Grid size={{ xs: 8, sm: 4 }}>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      label="静态住宅 IP"
+                      value={editingProfile.residential.server}
+                      onChange={(e) =>
+                        handleUpdateExtra(editingProfile.id, (prev) => ({
+                          ...prev,
+                          residential: {
+                            ...prev.residential,
+                            server: e.target.value,
+                          },
+                        }))
+                      }
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 4, sm: 2 }}>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      type="number"
+                      label="住宅端口"
+                      value={editingProfile.residential.port || ''}
+                      onChange={(e) =>
+                        handleUpdateExtra(editingProfile.id, (prev) => ({
+                          ...prev,
+                          residential: {
+                            ...prev.residential,
+                            port: Number.parseInt(e.target.value, 10) || 0,
+                          },
+                        }))
+                      }
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 4, sm: 2 }}>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      label="住宅用户"
+                      value={editingProfile.residential.username ?? ''}
+                      onChange={(e) =>
+                        handleUpdateExtra(editingProfile.id, (prev) => ({
+                          ...prev,
+                          residential: {
+                            ...prev.residential,
+                            username: e.target.value,
+                          },
+                        }))
+                      }
+                    />
+                  </Grid>
+                  <Grid size={{ xs: 4, sm: 2 }}>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      type="password"
+                      label="住宅密码"
+                      value={editingProfile.residential.password ?? ''}
+                      onChange={(e) =>
+                        handleUpdateExtra(editingProfile.id, (prev) => ({
+                          ...prev,
+                          residential: {
+                            ...prev.residential,
+                            password: e.target.value,
+                          },
+                        }))
+                      }
+                    />
+                  </Grid>
+                </Grid>
+                  </>
+                )}
+
+                {editTab === 'port' && (
+                  <>
+                <LocalPortField
+                  profileId={editingProfile.id}
+                  port={editingProfile.localPort}
+                  allowLan={editingProfile.localPortAllowLan}
+                  username={editingProfile.localPortUsername ?? ''}
+                  password={editingProfile.localPortPassword ?? ''}
+                  onChange={(localPort) =>
+                    handleUpdateExtra(editingProfile.id, (prev) => ({
+                      ...prev,
+                      localPort,
+                    }))
+                  }
+                  onChangeSettings={(patch) =>
+                    handleUpdateExtra(editingProfile.id, (prev) => ({
+                      ...prev,
+                      ...patch,
+                    }))
+                  }
+                  onOpenCliGuard={() => onOpenCliGuard(editingProfile)}
+                />
+
+                <ProtectionChoice
+                  line={editingProfile}
+                  profiles={config.extraProfiles}
+                  view={view}
+                  safeGroups={safeGroups}
+                  onChange={(patch) =>
+                    handleUpdateExtra(editingProfile.id, (prev) => ({
+                      ...prev,
+                      ...patch,
+                    }))
+                  }
+                />
+                  </>
+                )}
+
+                {editTab === 'binding' && (
+                  <>
+                <Autocomplete
+                  multiple
+                  size="small"
+                  disableCloseOnSelect
+                  options={[...sites.keys()]}
+                  value={editingProfile.presetIds}
+                  groupBy={(id) => sites.get(id)?.category ?? ''}
+                  getOptionLabel={(id) => sites.get(id)?.name ?? id}
+                  onChange={(_, presetIds) =>
+                    handleUpdateExtra(editingProfile.id, (prev) => ({
+                      ...prev,
+                      presetIds,
+                    }))
+                  }
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      label="使用此出口的网站服务"
+                      placeholder="搜索并勾选网站…"
+                    />
+                  )}
+                />
+
+                <ListField
+                  label="附加自定义域名（逗号或换行分隔）"
+                  placeholder="例如：shop.uk.tiktok.com, amazon.co.uk"
+                  values={editingProfile.customDomains}
+                  update={(customDomains) =>
+                    handleUpdateExtra(editingProfile.id, (prev) => ({
+                      ...prev,
+                      customDomains,
+                    }))
+                  }
+                />
+
+                <TextField
+                  select
+                  size="small"
+                  value=""
+                  label="快捷绑定进程"
+                  onChange={(event) =>
+                    updateProcesses(editingProfile.id, [
+                      ...editingProfile.processNames,
+                      event.target.value,
+                    ])
+                  }
+                >
+                  {processPresets.map((name) => (
+                    <MenuItem
+                      key={name}
+                      value={name}
+                      disabled={editingProfile.processNames.some(
+                        (p) => processKey(p) === processKey(name),
+                      )}
+                    >
+                      {name}
+                    </MenuItem>
+                  ))}
+                </TextField>
+
+                <ListField
+                  label="绑定进程 / 指纹浏览器（逗号分隔）"
+                  placeholder="例如：BitBrowser.exe, AdsPower Global.exe"
+                  values={editingProfile.processNames}
+                  update={(names) =>
+                    updateProcesses(editingProfile.id, names, true)
+                  }
+                  commit={() =>
+                    updateProcesses(
+                      editingProfile.id,
+                      editingProfile.processNames,
+                    )
+                  }
+                />
+                  </>
+                )}
+              </Stack>
+            </DialogContent>
+            <DialogActions sx={{ px: 3, py: 1.5 }}>
+              <Button color="inherit" onClick={() => setEditingId(null)}>
+                仅暂存
+              </Button>
+              {onSaveAndApply ? (
+                <Button
+                  variant="contained"
+                  disabled={!canApply}
+                  onClick={() => {
+                    setEditingId(null)
+                    onSaveAndApply()
+                  }}
+                >
+                  完成并应用
+                </Button>
+              ) : (
+                <Button variant="contained" onClick={() => setEditingId(null)}>
+                  完成
+                </Button>
+              )}
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+    </Stack>
+  )
+}

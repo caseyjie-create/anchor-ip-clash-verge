@@ -175,16 +175,16 @@ fn load_known_hosts() -> BTreeMap<String, KnownHostEntry> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-fn save_known_hosts(hosts: &BTreeMap<String, KnownHostEntry>) {
-    let Ok(path) = dirs::vps_known_hosts_path() else {
-        return;
-    };
+fn save_known_hosts(hosts: &BTreeMap<String, KnownHostEntry>) -> Result<()> {
+    let path = dirs::vps_known_hosts_path()?;
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(hosts) {
-        let _ = std::fs::write(path, json);
-    }
+    let json = serde_json::to_string_pretty(hosts)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
 }
 
 fn verify_or_pin_host_key(
@@ -264,8 +264,14 @@ impl client::Handler for DeploySshHandler {
             &mut hosts,
         ) {
             Ok(updated) => {
-                if updated {
-                    save_known_hosts(&hosts);
+                if updated && let Err(err) = save_known_hosts(&hosts) {
+                    *self.rejection.lock() = Some(HostKeyRejection::Mismatch {
+                        host_key_id: self.host_key_id.clone(),
+                        algorithm,
+                        expected: format!("persist-failed: {err}"),
+                        presented: fingerprint,
+                    });
+                    return Ok(false);
                 }
                 Ok(true)
             }
@@ -440,11 +446,19 @@ fn map_arch(uname_m: &str) -> Result<&'static str> {
     }
 }
 
-fn build_install_gost_script(arch: &str) -> String {
+fn gost_expected_sha256(arch: &str) -> Result<&'static str> {
+    match arch {
+        "amd64" => Ok("7b74e679872d1431da152d5df4b3192f660af54c0930bb8de296d10d5603863d"),
+        "arm64" => Ok("cbfc8ab9b5253beaf52f93f92d6aca095b6e8b271bffa95f308c854a38297ae4"),
+        other => bail!("unsupported gost architecture: {other}"),
+    }
+}
+
+fn build_install_gost_script(arch: &str) -> Result<String> {
+    let expected_sha256 = gost_expected_sha256(arch)?;
     let archive = format!("gost_{GOST_VERSION}_linux_{arch}.tar.gz");
     let primary = format!("https://github.com/go-gost/gost/releases/download/v{GOST_VERSION}/{archive}");
-    let mirror = format!("https://gh-proxy.org/{primary}");
-    format!(
+    Ok(format!(
         r#"set -e
 if command -v gost >/dev/null 2>&1 && gost -V 2>&1 | grep -q 'gost 3\.'; then
   echo "gost v3 already installed: $(gost -V 2>&1 | head -n1)"
@@ -453,23 +467,48 @@ fi
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
 if command -v curl >/dev/null 2>&1; then
-  curl -fL --connect-timeout 15 --max-time 60 "{primary}" -o "$TMPDIR/gost.tgz" || curl -fL --connect-timeout 15 --max-time 60 "{mirror}" -o "$TMPDIR/gost.tgz"
+  curl -fL --connect-timeout 15 --max-time 90 "{primary}" -o "$TMPDIR/gost.tgz"
 elif command -v wget >/dev/null 2>&1; then
-  wget -q --timeout=30 "{primary}" -O "$TMPDIR/gost.tgz" || wget -q --timeout=30 "{mirror}" -O "$TMPDIR/gost.tgz"
+  wget -q --timeout=30 "{primary}" -O "$TMPDIR/gost.tgz"
 else
   echo "Neither curl nor wget is available on the VPS" >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+  echo "{expected_sha256}  $TMPDIR/gost.tgz" | sha256sum -c -
+elif command -v shasum >/dev/null 2>&1; then
+  echo "{expected_sha256}  $TMPDIR/gost.tgz" | shasum -a 256 -c -
+else
+  echo "Neither sha256sum nor shasum is available to verify gost archive" >&2
   exit 1
 fi
 tar -xzf "$TMPDIR/gost.tgz" -C "$TMPDIR"
 install -m 0755 "$TMPDIR/gost" /usr/local/bin/gost
 /usr/local/bin/gost -V
 "#
-    )
+    ))
 }
 
 fn build_systemd_script(socks_port: u16, socks_user: &str, socks_pass: &str) -> String {
     format!(
-        r"set -e
+        r#"set -e
+umask 077
+install -d -m 700 /etc/gost
+cat <<'EOF' > /etc/gost/config.yaml
+services:
+  - name: anchorip-socks5
+    addr: ":{socks_port}"
+    handler:
+      type: socks5
+      auth:
+        username: "{socks_user}"
+        password: "{socks_pass}"
+      metadata:
+        udp: true
+    listener:
+      type: tcp
+EOF
+chmod 600 /etc/gost/config.yaml
 cat <<'EOF' > /etc/systemd/system/gost.service
 [Unit]
 Description=AnchorIP GOST SOCKS5 Jump Proxy
@@ -478,7 +517,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/gost -L socks5://{socks_user}:{socks_pass}@:{socks_port}?udp=true
+ExecStart=/usr/local/bin/gost -C /etc/gost/config.yaml
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
@@ -492,7 +531,7 @@ systemctl enable gost
 systemctl restart gost
 sleep 1
 systemctl is-active --quiet gost
-"
+"#
     )
 }
 
@@ -680,7 +719,7 @@ async fn run_deploy_steps(
         None,
     );
 
-    let install_cmd = build_install_gost_script(arch);
+    let install_cmd = build_install_gost_script(arch)?;
     let (code, out, err) = exec_remote(&session, &install_cmd).await?;
     if code != 0 {
         bail!("Failed to install gost v{GOST_VERSION}: {err} {out}");
@@ -790,8 +829,14 @@ pub async fn maintain_vps_gost(
     let ssh_port = request.ssh_port;
     let proxy_port = request.via_local_proxy.then_some(local_mixed_port);
 
-    if host.is_empty() || secret.is_empty() {
-        bail!("请填写 VPS 地址与 SSH 凭据");
+    if host.is_empty()
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || username.is_empty()
+        || username.chars().any(char::is_control)
+        || ssh_port == 0
+        || secret.is_empty()
+    {
+        bail!("请填写合法的 VPS 地址、SSH 端口、用户名与凭据");
     }
 
     emit_log(
@@ -892,18 +937,32 @@ pub async fn maintain_vps_gost(
             if new_port < 1024 {
                 bail!("新端口需为 1024-65535 之间的高位端口");
             }
+            let _ = exec_remote(
+                &session,
+                "umask 077; [ -f /etc/systemd/system/gost.service ] && cp -p /etc/systemd/system/gost.service /etc/systemd/system/gost.service.anchorip.bak || true; [ -f /etc/gost/config.yaml ] && cp -p /etc/gost/config.yaml /etc/gost/config.yaml.anchorip.bak || true",
+            )
+            .await;
+            let rollback_cmd = "[ -f /etc/systemd/system/gost.service.anchorip.bak ] && mv -f /etc/systemd/system/gost.service.anchorip.bak /etc/systemd/system/gost.service || true; [ -f /etc/gost/config.yaml.anchorip.bak ] && mv -f /etc/gost/config.yaml.anchorip.bak /etc/gost/config.yaml || true; systemctl daemon-reload && systemctl restart gost || true";
+
             let socks_user = format!("fip_{}", random_alnum(6)?.to_ascii_lowercase());
             let socks_pass = random_alnum(16)?;
             let systemd_cmd = build_systemd_script(new_port, &socks_user, &socks_pass);
             let (code, out, err) = exec_remote(&session, &systemd_cmd).await?;
             if code != 0 {
-                bail!("切换端口失败：{err} {out}");
+                let _ = exec_remote(&session, rollback_cmd).await;
+                bail!("切换端口失败（已自动回滚旧配置）：{err} {out}");
             }
             let verify_cmd = build_firewall_verify_script(new_port);
             let (code, out, err) = exec_remote(&session, &verify_cmd).await?;
             if code != 0 {
-                bail!("新端口 {new_port} 校验失败：{err} {out}");
+                let _ = exec_remote(&session, rollback_cmd).await;
+                bail!("新端口 {new_port} 校验失败（已自动回滚旧配置）：{err} {out}");
             }
+            let _ = exec_remote(
+                &session,
+                "rm -f /etc/systemd/system/gost.service.anchorip.bak /etc/gost/config.yaml.anchorip.bak",
+            )
+            .await;
             VpsMaintainResult {
                 ok: true,
                 summary: format!("已切换至新端口 {new_port} 并轮换 16 位强密码"),

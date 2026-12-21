@@ -307,7 +307,7 @@ export function UpdateViewer({ ref }: { ref?: Ref<UpdateViewerRef> }) {
   }, [activeLanguage, t, updateInfo])
 
   const onUpdate = useLockFn(async () => {
-    if (!updateInfo?.body) return
+    if (!updateInfo) return
     if (updateState) return
     setUpdateState(true)
     setDownload({ downloaded: 0, total: 0 })

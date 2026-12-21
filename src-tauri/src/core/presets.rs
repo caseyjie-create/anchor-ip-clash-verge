@@ -119,16 +119,17 @@ async fn fetch_remote_presets(etag: Option<&str>) -> Option<FetchOutcome> {
 
     let custom_url = std::env::var("ANCHOR_IP_PRESETS_URL").ok();
     let api_url = crate::core::telemetry::control_plane_base_url().map(|base| format!("{base}/api/v1/presets.json"));
-    let urls: Vec<&str> = custom_url
+    let urls: Vec<(&str, bool)> = custom_url
         .as_deref()
+        .map(|u| (u, true))
         .into_iter()
-        .chain(api_url.as_deref())
-        .chain(REMOTE_PRESET_URLS.iter().copied().filter(|_| etag.is_none()))
+        .chain(api_url.as_deref().map(|u| (u, true)))
+        .chain(REMOTE_PRESET_URLS.iter().copied().map(|u| (u, false)))
         .collect();
 
-    for url in urls {
-        let mut req = client.get(url);
-        if let Some(tag) = etag.filter(|t| !t.is_empty()) {
+    for (url, use_etag) in urls {
+        let mut req = client.get(url).header(reqwest::header::CACHE_CONTROL, "no-cache");
+        if use_etag && let Some(tag) = etag.filter(|t| !t.is_empty()) {
             req = req.header(reqwest::header::IF_NONE_MATCH, tag);
         }
 
@@ -250,7 +251,7 @@ pub async fn get_preset_catalog(force_refresh: bool) -> anyhow::Result<(PresetCa
             entry.payload = payload;
             write_cache(&entry).await?;
         }
-        return Ok((entry.response(source, checked), true));
+        return Ok((entry.response(source, checked), applied));
     }
     Ok((entry.response(source, checked), was_pending))
 }

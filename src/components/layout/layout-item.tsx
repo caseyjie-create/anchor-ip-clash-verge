@@ -34,10 +34,7 @@ export const LayoutItem = (props: Props) => {
   const { group } = workspaceFor(pathname, search)
   const inDemo =
     pathname === '/' && new URLSearchParams(search).get('demo') === '1'
-  const selected =
-    (pathname === '/' && new URLSearchParams(search).get('view') === 'apps'
-      ? '/?view=apps'
-      : (group?.root ?? pathname)) === to
+  const selected = (group?.root ?? pathname) === to
   const navigate = useNavigate()
 
   const effectiveMenuIcon =
@@ -72,11 +69,7 @@ export const LayoutItem = (props: Props) => {
               ? to === '/'
                 ? '/?demo=1'
                 : '/?view=apps&demo=1'
-              : pathname === '/fixed-ip' &&
-                  to === '/proxies' &&
-                  group?.root !== to
-                ? '/fixed-ip'
-                : to,
+              : to,
           )
         }
       >

@@ -93,10 +93,10 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
       <SettingItem
         data-setting-target="settings.components.verge.advanced.fields.backupSetting"
         onClick={() => backupRef.current?.open()}
-        label={t('settings.components.verge.advanced.fields.backupSetting')}
+        label="传统 Clash 备份（ZIP / WebDAV，不含固定专线）"
         extra={
           <TooltipIcon
-            title={t('settings.components.verge.advanced.tooltips.backupInfo')}
+            title="仅备份原版 Clash 订阅与偏好；如需含固定专线的加密整机迁移，请使用顶部「恢复中心」。"
             sx={{ opacity: '0.7' }}
           />
         }

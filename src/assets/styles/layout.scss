@@ -288,7 +288,7 @@
         display: none !important;
       }
 
-      > .MuiBox-root {
+      > .MuiBox-root:not(.coexist-nav-pill) {
         display: none !important;
       }
 
@@ -308,7 +308,7 @@
         justify-content: center !important;
       }
 
-      .the-logo > div > svg:last-child {
+      .the-logo > div > svg:not(:first-child) {
         display: none !important;
       }
 

@@ -7,6 +7,7 @@ import {
   connectionOutbound,
   connectionPort,
   indexLines,
+  isExitCheck,
   isResidentialProxy,
 } from './connection-route'
 import { processKey } from './process-bindings'
@@ -326,7 +327,7 @@ export const auditSensitiveConnections = (
 ): SensitiveAuditItem[] => {
   const merged = new Map<string, SensitiveAuditItem>()
   for (const conn of connections) {
-    if (conn.metadata?.type === 'Inner') continue
+    if (conn.metadata?.type === 'Inner' || isExitCheck(conn.metadata)) continue
     const match = expected?.(conn)
     const host = (conn.metadata?.host || conn.metadata?.destinationIP || '')
       .trim()

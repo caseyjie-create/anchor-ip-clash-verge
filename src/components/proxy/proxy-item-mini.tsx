@@ -1,4 +1,7 @@
-import { CheckCircleOutlineRounded } from '@mui/icons-material'
+import {
+  CheckCircleOutlineRounded,
+  PushPinRounded,
+} from '@mui/icons-material'
 import { alpha, Box, ListItemButton, styled, Typography } from '@mui/material'
 import { useTranslation } from 'react-i18next'
 
@@ -44,37 +47,44 @@ export const ProxyItemMini = (props: Props) => {
       onClick={unresolved ? undefined : () => onClick?.(member)}
       sx={[
         {
-          height: 56,
-          borderRadius: 1.5,
+          height: 58,
+          borderRadius: 2.5,
           pl: 1.5,
-          pr: 1,
+          pr: 1.25,
           justifyContent: 'space-between',
           alignItems: 'center',
+          border: '1px solid var(--v2-border, var(--divider-color))',
+          transition: 'border-color .15s, background-color .15s, box-shadow .15s',
         },
         ({ palette: { mode, primary } }) => {
-          const bgcolor = mode === 'light' ? '#ffffff' : '#24252f'
+          const bgcolor = mode === 'light' ? '#ffffff' : '#131e30'
           const showDelay = delayValue > 0
           const selectColor = mode === 'light' ? primary.main : primary.light
 
           return {
+            '&:hover': {
+              borderColor: 'var(--v2-border-strong, var(--primary-main))',
+              boxShadow: 'var(--v2-shadow-sm)',
+            },
             '&:hover .the-check': { display: !showDelay ? 'block' : 'none' },
             '&:hover .the-delay': { display: showDelay ? 'block' : 'none' },
             '&:hover .the-icon': { display: 'none' },
             '& .the-pin, & .the-unpin': {
               position: 'absolute',
-              fontSize: '12px',
-              top: '-5px',
-              right: '-5px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              top: '4px',
+              right: '4px',
+              color: selectColor,
             },
-            '& .the-unpin': { filter: 'grayscale(1)' },
+            '& .the-unpin': { opacity: 0.45 },
             '&.Mui-selected': {
-              width: `calc(100% + 3px)`,
-              marginLeft: `-3px`,
-              borderLeft: `3px solid ${selectColor}`,
+              borderColor: selectColor,
+              boxShadow: `inset 3px 0 0 ${selectColor}`,
               bgcolor:
                 mode === 'light'
-                  ? alpha(primary.main, 0.15)
-                  : alpha(primary.main, 0.35),
+                  ? alpha(primary.main, 0.08)
+                  : alpha(primary.main, 0.22),
             },
             backgroundColor: bgcolor,
           }
@@ -221,7 +231,7 @@ export const ProxyItemMini = (props: Props) => {
               : ''
           }
         >
-          📌
+          <PushPinRounded sx={{ fontSize: 13 }} />
         </span>
       )}
     </ListItemButton>

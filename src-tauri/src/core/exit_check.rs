@@ -124,11 +124,16 @@ pub(crate) async fn measure(
                 .await
                 .ok_or_else(|| anyhow::anyhow!("独立端口未取得有效公网 IP"))?,
         };
+        // Always cross-check through the authenticated witness route so a hijacked local port
+        // cannot pass unchecked even when the primary client fell back to IPV4.
         let second = match second {
-            None if first.source != IPV4 => read(&other, IPV4, None).await,
-            value => value,
+            Some(value) => value,
+            None => read(&other, IPV4, None)
+                .await
+                .or(read(&other, INFO, None).await)
+                .ok_or_else(|| anyhow::anyhow!("无法通过认证路由核实独立端口，请检查本地端口是否被其他程序占用"))?,
         };
-        let confirmed = agree(first.ip, second.map(|v| v.ip))?;
+        let confirmed = agree(first.ip, Some(second.ip))?;
         return Ok((first, confirmed));
     }
     let (first, second) = tokio::join!(read(&client, INFO, None), read(&client, SECOND, None));

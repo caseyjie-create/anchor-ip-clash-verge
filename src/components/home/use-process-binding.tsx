@@ -17,7 +17,7 @@ import {
   saveFixedIpConfig,
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
-import { showNotice } from '@/services/notice-service'
+import { errorDetail, showNotice } from '@/services/notice-service'
 import { configuredLines, indexLines } from '@/utils/connection-route'
 import { editProcessBindings, processBasename } from '@/utils/process-bindings'
 
@@ -86,9 +86,8 @@ export function useProcessBinding(
       setPending(undefined)
       showNotice.success(name + ' 已绑定到' + line.name + '，新连接生效')
     } catch (e) {
-      showNotice.error(
-        e instanceof Error ? e.message : '未能保存绑定，请检查线路后重试',
-      )
+      const detail = errorDetail(e)
+      showNotice.error(detail || '未能保存绑定，请检查线路后重试')
     } finally {
       setBusy(false)
     }

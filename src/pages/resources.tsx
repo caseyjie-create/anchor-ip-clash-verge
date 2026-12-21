@@ -1,5 +1,6 @@
 import {
   ArrowBackRounded,
+  ChevronRightRounded,
   ContentCopyRounded,
   LocalOfferRounded,
   OpenInNewRounded,
@@ -23,11 +24,10 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { BasePage } from '@/components/base'
 import {
   inSetupOrder,
-  setupSteps,
   useResourceCatalog,
 } from '@/hooks/use-resource-catalog'
 import { trackResourceEvent } from '@/services/cmds'
-import { showNotice } from '@/services/notice-service'
+import { errorDetail, showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
 
 import './resources.scss'
@@ -116,7 +116,7 @@ const ResourcesPage = ({
         `服务商目录已更新（版本 ${fresh.catalog.version} · ${SOURCE_LABELS[fresh.source]}）`,
       )
     } catch (err) {
-      showNotice.error(`刷新失败：${String(err)}`)
+      showNotice.error(`刷新失败：${errorDetail(err)}`)
     } finally {
       setRefreshing(false)
     }
@@ -138,7 +138,7 @@ const ResourcesPage = ({
       ).catch(() => {})
     }
     void openExternalUrl(url).catch((err) => {
-      showNotice.error(`无法打开外部链接：${String(err)}`)
+      showNotice.error(`无法打开外部链接：${errorDetail(err)}`)
     })
   }
 
@@ -212,7 +212,8 @@ const ResourcesPage = ({
           <Button
             size="small"
             variant="contained"
-            startIcon={<ArrowBackRounded fontSize="small" />}
+            startIcon={onReturn ? <ArrowBackRounded fontSize="small" /> : undefined}
+            endIcon={onReturn ? undefined : <ChevronRightRounded fontSize="small" />}
             onClick={() =>
               onReturn
                 ? onReturn()
@@ -231,67 +232,84 @@ const ResourcesPage = ({
                   airport: '导入订阅',
                   vps: '填写跳板',
                   residential: '填写住宅 IP',
-                  all: '配置固定专线',
+                  all: '去配置固定专线',
                 }[activeFilter]}
           </Button>
         </Stack>
       }
     >
       <Stack className="provider-directory" spacing={2} sx={{ pb: 3 }}>
-        <div className="provider-guide">
-          <nav aria-label="搭建线路">
-            <Button
-              size="small"
-              aria-pressed={activeFilter === 'all'}
-              onClick={() => handleFilterChange('all')}
-            >
-              全部服务
-            </Button>
-            {setupSteps.map((category, i) => (
-              <Button
-                key={category}
-                aria-pressed={activeFilter === category}
-                size="small"
-                onClick={() => handleFilterChange(category)}
+        <div className="provider-guide v2-surface-card">
+          <div className="provider-guide-top">
+            <div className="v2-segmented" role="group" aria-label="按服务类型筛选">
+              <button
+                type="button"
+                aria-pressed={activeFilter === 'all'}
+                onClick={() => handleFilterChange('all')}
               >
-                {i + 1} · {['机场订阅', '跳板 VPS', '住宅 IP'][i]}
-              </Button>
-            ))}
-          </nav>
-          <Typography variant="body2" color="text.secondary">
+                全部服务
+              </button>
+              {(
+                [
+                  ['residential', '住宅 IP（免VPS必备）'],
+                  ['airport', '机场订阅（第一跳）'],
+                  ['vps', '跳板 VPS（三跳按需）'],
+                ] as const
+              ).map(([category, label]) => (
+                <button
+                  key={category}
+                  type="button"
+                  aria-pressed={activeFilter === category}
+                  onClick={() => handleFilterChange(category)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {(tagged || preference) && (
+              <div className="provider-filters" role="group" aria-label="按服务商标签筛选">
+                {['', ...recommendationTags].map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={
+                      tag === '稳定'
+                        ? 'v2-badge v2-badge-emerald'
+                        : tag === '便宜'
+                          ? 'v2-badge v2-badge-amber'
+                          : tag === '国内友好'
+                            ? 'v2-badge v2-badge-cyan'
+                            : 'v2-badge v2-badge-cobalt'
+                    }
+                    aria-pressed={preference === tag}
+                    onClick={() => setPreference(tag)}
+                  >
+                    {tag || '全部标签'}
+                  </button>
+                ))}
+                <span>
+                  {filteredCategories.reduce(
+                    (count, c) => count + c.providers.length,
+                    0,
+                  )}{' '}
+                  家
+                </span>
+              </div>
+            )}
+          </div>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             {
               {
-                airport:
-                  '已有订阅可以直接导入。只使用两跳专线时，可跳过这一步。',
-                vps: '选择稳定的跳板主机。取得主机地址和登录方式后，返回专线设置部署跳板。',
                 residential:
-                  '选择住宅代理后，将跳板公网 IP 加入白名单，再填写代理地址和端口。',
-                all: '按需选择机场、跳板和出口。已有服务可直接使用，两跳专线可以跳过机场订阅。',
+                  'V2.0 支持「免 VPS 极简两跳」：直接购买账密型静态住宅 IP，粘贴进固定专线 1 分钟即用；白名单型可配合跳板 VPS。',
+                airport:
+                  '已有订阅可直接导入作为固定专线第一跳入口；国内访问海外住宅代理时优先选稳定低延迟节点。',
+                vps: '仅「三跳白名单架构」或需要自建固定跳板 IP 时按需选购，小白推荐的免 VPS 模式可跳过。',
+                all: 'V2.0 推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；需要 IP 白名单免密住宅时再按需加购跳板 VPS。',
               }[activeFilter]
             }
           </Typography>
         </div>
-        {(tagged || preference) && (
-          <nav className="provider-filters" aria-label="按服务商标签筛选">
-            {['', ...recommendationTags].map((tag) => (
-              <Button
-                key={tag}
-                size="small"
-                aria-pressed={preference === tag}
-                onClick={() => setPreference(tag)}
-              >
-                {tag || '全部'}
-              </Button>
-            ))}
-            <span>
-              {filteredCategories.reduce(
-                (count, c) => count + c.providers.length,
-                0,
-              )}{' '}
-              家服务商
-            </span>
-          </nav>
-        )}
         <div className="provider-meta">
           <span>
             {catalog?.disclosure ||
@@ -314,10 +332,10 @@ const ResourcesPage = ({
           <Card
             variant="outlined"
             sx={{
-              borderRadius: 1,
-              boxShadow: 'none',
-              backgroundColor: 'action.hover',
-              '& .MuiCardContent-root:last-child': { p: 1.5 },
+              borderRadius: '12px',
+              borderColor: 'primary.main',
+              backgroundColor: 'var(--v2-surface-tint)',
+              '& .MuiCardContent-root:last-child': { p: 1.75 },
             }}
           >
             <CardContent>
@@ -429,7 +447,18 @@ const ResourcesPage = ({
                       <strong className="provider-pick">推荐</strong>
                     )}
                     {provider.tags.map((tag) => (
-                      <span key={tag} className="provider-tag" data-tag={tag}>
+                      <span
+                        key={tag}
+                        className={
+                          tag === '稳定'
+                            ? 'v2-badge v2-badge-emerald'
+                            : tag === '便宜'
+                              ? 'v2-badge v2-badge-amber'
+                              : tag === '国内友好'
+                                ? 'v2-badge v2-badge-cyan'
+                                : 'v2-badge v2-badge-cobalt'
+                        }
+                      >
                         {tag}
                       </span>
                     ))}
@@ -481,7 +510,11 @@ const ResourcesPage = ({
                     )}
                   </strong>
                   <Button
-                    variant="outlined"
+                    variant={
+                      isFeatured(category.id, provider.id)
+                        ? 'contained'
+                        : 'outlined'
+                    }
                     size="small"
                     endIcon={<OpenInNewRounded fontSize="small" />}
                     onClick={() =>

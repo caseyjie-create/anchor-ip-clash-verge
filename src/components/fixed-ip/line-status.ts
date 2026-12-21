@@ -42,7 +42,13 @@ export function useLineVerdict(
   const { state, now } = policy
   const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
   const byLeaf = indexLines(configuredLines(config))
-  const evidence = lineEvidence(line, outbound, data.activeConnections, byLeaf)
+  const evidence = lineEvidence(
+    line,
+    outbound,
+    data.activeConnections,
+    byLeaf,
+    config?.excludedDomains,
+  )
   const selected =
     now &&
     (state === 'backup'
@@ -95,6 +101,7 @@ type Route = Pick<
   | 'vps'
   | 'residential'
   | 'useThreeHop'
+  | 'skipVpsHop'
   | 'firstHopTarget'
   | 'firstHopRegion'
   | 'firstHopPool'
@@ -114,7 +121,7 @@ export const configuredPath = (route: Route) => [
         ],
       ]
     : []),
-  ['跳板 VPS', endpointAddress(route.vps)],
+  ...(route.skipVpsHop ? [] : [['跳板 VPS', endpointAddress(route.vps)]]),
   ['住宅代理', endpointAddress(route.residential)],
 ]
 
@@ -160,13 +167,35 @@ export function useExitRoutes(poll = false) {
 const blockedMember = (name: string) =>
   /^(DIRECT|REJECT(-DROP)?|PASS|COMPATIBLE)$/i.test(name)
 
+const isAnchorVpsName = (name?: string) =>
+  name === 'US_VPS_Jump' || !!name?.startsWith('AnchorIP_VPS_')
+
+export function entryDialerTarget(outbound?: string, routes?: ExitRoutes) {
+  const first = outbound && routes?.dialers[outbound]
+  if (!first) return undefined
+  return isAnchorVpsName(first) ? routes?.dialers[first] : first
+}
+
+export function entryMatchesTarget(
+  recorded: string | undefined,
+  currentTarget: string | undefined,
+  view: ProxyViewV1 | undefined,
+) {
+  if (!recorded || !currentTarget) return true
+  if (recorded === currentTarget) return true
+  const group = view?.groups.find((g) => g.name === currentTarget)
+  if (group?.type === 'LoadBalance') {
+    return group.members.some((m) => m.name === recorded)
+  }
+  return false
+}
+
 export function blockedRoute(
   routes?: ExitRoutes,
   outbound?: string,
   view?: ProxyViewV1,
 ) {
-  const jump = outbound && routes?.dialers[outbound]
-  const entry = jump && routes?.dialers[jump]
+  const entry = entryDialerTarget(outbound, routes)
   return !!entry && blockedMember(memberName(view, entry))
 }
 
@@ -189,7 +218,7 @@ export function resolveEntry(
 ) {
   if (!line.useThreeHop) return undefined
   const jump = outbound && routes?.dialers[outbound]
-  const actual = jump && routes?.dialers[jump]
+  const actual = entryDialerTarget(outbound, routes)
   const target =
     actual ||
     (line.firstHopPool?.length
@@ -276,8 +305,7 @@ export function sampleEntry(
   routes?: ExitRoutes,
   view?: ProxyViewV1,
 ) {
-  const jump = outbound && routes?.dialers[outbound]
-  const target = jump && routes?.dialers[jump]
+  const target = entryDialerTarget(outbound, routes)
   return target ? memberName(view, target) : undefined
 }
 
@@ -287,10 +315,17 @@ export function useSampleExpired(time?: number) {
   )
   useEffect(() => {
     if (!time) return
+    const check = () => {
+      if (Date.now() - time >= 300_000) setExpired(time)
+    }
     const now = Date.now()
     const delay = time > now ? 0 : Math.max(0, time + 300_000 - now)
-    const timer = window.setTimeout(() => setExpired(time), delay)
-    return () => window.clearTimeout(timer)
+    const timer = window.setTimeout(check, delay)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
   }, [time])
   return !!time && expired === time
 }

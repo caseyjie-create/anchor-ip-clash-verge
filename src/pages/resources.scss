@@ -22,28 +22,19 @@
   overflow-wrap: anywhere;
 
   .provider-guide {
-    background: var(--sky, var(--background-color));
+    background: var(--v2-surface, var(--panel));
+    border: 1px solid var(--v2-border, var(--divider-color));
     border-radius: 12px;
     padding: 14px 18px;
+    box-shadow: var(--v2-shadow-sm);
+  }
 
-    nav {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      margin-bottom: 8px;
-    }
-
-    button {
-      padding-inline: 12px;
-      color: var(--subtle);
-
-      &[aria-pressed='true'] {
-        background: var(--panel);
-        color: var(--primary-main);
-        box-shadow: 0 1px 3px rgb(20 45 85 / 9%);
-        font-weight: 600;
-      }
-    }
+  .provider-guide-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
   }
 
   .provider-meta,
@@ -75,22 +66,22 @@
 
   .provider-filters {
     button {
-      color: var(--subtle);
-      padding: 3px 12px;
-      border: 1px solid var(--divider-color);
-      border-radius: 15px;
-      min-width: 0;
+      cursor: pointer;
+      opacity: 0.72;
+      transition: opacity .15s, transform .12s, box-shadow .15s;
+    }
+
+    button:hover {
+      opacity: 1;
     }
 
     button[aria-pressed='true'] {
-      border-color: var(--primary-main);
-      color: var(--primary-main);
-      background: var(--sky);
-      font-weight: 600;
+      opacity: 1;
+      box-shadow: 0 0 0 1.5px currentColor;
     }
 
     > span {
-      margin-inline-start: auto;
+      margin-inline-start: 4px;
       color: var(--subtle);
       font-size: 12px;
     }
@@ -176,13 +167,11 @@
     gap: 12px 20px;
     box-sizing: border-box;
     width: 100%;
-    padding: 14px 16px;
-    background: var(--panel);
-    border: 1px solid color-mix(in srgb, var(--divider-color) 94%, var(--ink));
-    border-radius: 10px;
-    box-shadow:
-      0 1px 2px rgb(10 24 45 / 6%),
-      0 3px 8px rgb(10 24 45 / 5%);
+    padding: 15px 18px;
+    background: var(--v2-surface, var(--panel));
+    border: 1px solid var(--v2-border, var(--divider-color));
+    border-radius: 12px;
+    box-shadow: var(--v2-shadow-sm);
 
     &:focus-within {
       border-color: var(--primary-main);
@@ -190,19 +179,19 @@
   }
 
   article[data-pick] {
-    --pick: #285ac4;
-    &[data-pick="residential"] { --pick: #067b6f; }
-    &[data-pick="airport"] { --pick: #7750bd; }
-    border-color: color-mix(in srgb, var(--pick) 76%, var(--panel));
-    background: color-mix(in srgb, var(--pick) 4%, var(--panel));
-    box-shadow: inset 3px 0 var(--pick), 0 3px 9px color-mix(in srgb, var(--pick) 11%, transparent);
+    --pick: #0284c7;
+    &[data-pick="residential"] { --pick: #059669; }
+    &[data-pick="airport"] { --pick: #2457cb; }
+    border-color: color-mix(in srgb, var(--pick) 68%, var(--v2-border, var(--divider-color)));
+    background: color-mix(in srgb, var(--pick) 4%, var(--v2-surface, var(--panel)));
+    box-shadow: inset 3px 0 var(--pick), var(--v2-shadow-sm);
     .provider-pick {
       background: var(--pick);
       color: white;
-      font-size: 12px;
-      line-height: 20px;
-      padding: 0 7px;
-      border-radius: 5px;
+      font-size: 11px;
+      line-height: 19px;
+      padding: 1px 8px;
+      border-radius: 999px;
     }
   }
 

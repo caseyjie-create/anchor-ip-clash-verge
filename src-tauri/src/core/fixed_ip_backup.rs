@@ -45,7 +45,7 @@ pub fn export_encrypted_bundle(config: &FixedIpConfig, passphrase: &str) -> Resu
 }
 
 pub(super) fn encrypt(config: &impl Serialize, passphrase: &str, format: &str) -> Result<String> {
-    if passphrase.len() < 4 {
+    if passphrase.chars().count() < 4 {
         bail!("加密口令长度至少为 4 个字符");
     }
     let plaintext = Zeroizing::new(serde_json::to_vec(config).context("failed to serialize backup")?);

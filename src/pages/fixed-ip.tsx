@@ -7,6 +7,7 @@ import {
   CloseRounded,
   ContentCopyRounded,
   ContentPasteGoRounded,
+  DevicesRounded,
   ImportExportRounded,
   OpenInNewRounded,
   PlayArrowRounded,
@@ -14,6 +15,7 @@ import {
   SaveRounded,
   SearchRounded,
   SecurityRounded,
+  TerminalRounded,
   VisibilityOffRounded,
   VisibilityRounded,
   WarningAmberRounded,
@@ -54,12 +56,15 @@ import useSWR, { useSWRConfig } from 'swr'
 
 import { BasePage } from '@/components/base'
 import { BackupBundleModal } from '@/components/fixed-ip/backup-bundle-modal'
+import { BatchResidentialModal } from '@/components/fixed-ip/batch-residential-modal'
 import { ChainDiagnosticPanel } from '@/components/fixed-ip/chain-diagnostic-panel'
-import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import { CliGuardModal } from '@/components/fixed-ip/cli-guard-modal'
 import {
-  ExtraProfilesPanel,
-  ListField,
-} from '@/components/fixed-ip/extra-profiles-panel'
+  recordExitIpObservation,
+  useExitDriftSummary,
+} from '@/components/fixed-ip/exit-drift-history'
+import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import { ListField } from '@/components/fixed-ip/extra-profiles-panel'
 import { useEntryGeneration } from '@/components/fixed-ip/first-hop-history'
 import {
   autoHopNode,
@@ -86,8 +91,14 @@ import {
   LocalPortField,
   MonitorToggle,
 } from '@/components/fixed-ip/local-ports'
+import { MultiDeviceExportModal } from '@/components/fixed-ip/multi-device-export-modal'
 import { NodeQuality } from '@/components/fixed-ip/node-quality'
+import { PortPoolWorkspace } from '@/components/fixed-ip/port-pool-workspace'
 import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
+import {
+  saveCachedPurity,
+  useCachedPurity,
+} from '@/components/fixed-ip/purity-cache'
 import { RoutingScenes } from '@/components/fixed-ip/routing-scenes'
 import { RuleCatalog } from '@/components/fixed-ip/rule-catalog'
 import { VpsDeployModal } from '@/components/fixed-ip/vps-deploy-modal'
@@ -112,13 +123,14 @@ import {
   type FixedIpChainReport,
   type FixedIpConfig,
   type FixedIpDiagnostics,
+  type FixedIpRouteProfile,
   type HopProxyType,
   type PresetCatalogResponse,
   type VpsDeployResult,
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { errorDetail, showNotice } from '@/services/notice-service'
-import { configuredLines } from '@/utils/connection-route'
+import { configuredLines, isLineConfigured } from '@/utils/connection-route'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import {
   editProcessBindings,
@@ -139,8 +151,10 @@ const GUIDE = [
 ] as const
 
 const DEFAULT_CONFIG: FixedIpConfig = {
+  localPortAllowLan: false,
   enabled: false,
   useThreeHop: true,
+  skipVpsHop: false,
   firstHopTarget: 'PROXY',
   vps: {
     proxyType: 'socks5',
@@ -159,6 +173,8 @@ const DEFAULT_CONFIG: FixedIpConfig = {
     udp: true,
   },
   failClosed: true,
+  blockQuic: true,
+  blockAnthropicIpv6: true,
   presetIds: [
     'openai',
     'claude',
@@ -168,6 +184,7 @@ const DEFAULT_CONFIG: FixedIpConfig = {
     'facebook',
     'tiktok',
     'cf',
+    'risk_guard',
     'ipcheck',
   ],
   customDomains: [],
@@ -274,12 +291,38 @@ const FixedIpPage = () => {
   const [vpsProfileId, setVpsProfileId] = useState<string>()
   const [deployModalOpen, setDeployModalOpen] = useState(false)
   const [maintainModalOpen, setMaintainModalOpen] = useState(false)
-  const [backupModalOpen, setBackupModalOpen] = useState(
-    searchParams.get('restore') === '1',
+  const [backupModalOpen, setBackupModalOpen] = useState(false)
+  const [cliGuardLine, setCliGuardLine] = useState<FixedIpRouteProfile | null>(
+    null,
+  )
+  const [multiDeviceLine, setMultiDeviceLine] =
+    useState<FixedIpRouteProfile | null>(null)
+  const [batchModalOpen, setBatchModalOpen] = useState(false)
+  const [batchInitialTab, setBatchInitialTab] = useState<'import' | 'export'>(
+    'import',
   )
   const [quickSubUrl, setQuickSubUrl] = useState('')
   const [importingSub, setImportingSub] = useState(false)
   const autoDiagTriggeredRef = useRef(false)
+  const effectiveBackupOpen =
+    backupModalOpen || searchParams.get('restore') === '1'
+  const effectiveBatchOpen = batchModalOpen || searchParams.get('batch') === '1'
+  const closeBackupModal = () => {
+    setBackupModalOpen(false)
+    if (searchParams.has('restore')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('restore')
+      setSearchParams(next, { replace: true })
+    }
+  }
+  const closeBatchModal = () => {
+    setBatchModalOpen(false)
+    if (searchParams.has('batch')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('batch')
+      setSearchParams(next, { replace: true })
+    }
+  }
 
   const {
     data: savedConfig,
@@ -344,22 +387,40 @@ const FixedIpPage = () => {
     autoHopNode,
   )
 
+  const requestedMode = searchParams.get('mode')
   const baseline = useMemo(() => {
     const resolved = resolveProcessBindings(savedConfig ?? DEFAULT_CONFIG)
-    return entryDraft
+    const withEntry = entryDraft
       ? { ...resolved, ...entryDraft, useThreeHop: true }
       : resolved
-  }, [savedConfig, entryDraft])
+    if (requestedMode === 'novps' || requestedMode === 'three') {
+      return {
+        ...withEntry,
+        useThreeHop: true,
+        skipVpsHop: requestedMode === 'novps',
+      }
+    }
+    return withEntry
+  }, [savedConfig, entryDraft, requestedMode])
   const draft = localDraft ?? baseline
-  const configured = !!(
-    savedConfig?.vps.server && savedConfig.residential.server
+  const configured = !!savedConfig && isLineConfigured(savedConfig)
+  const activeGuide = useMemo(
+    () => (draft.skipVpsHop ? GUIDE.filter((g) => g.id !== 'vps') : [...GUIDE]),
+    [draft.skipVpsHop],
   )
-  const step =
-    GUIDE.find(({ id }) => id === requestedStep)?.id ??
-    (requestedStep === 'all' ? 'all' : configured ? 'review' : 'airport')
-  const index = GUIDE.findIndex(({ id }) => id === step)
-  const goToStep = (id: string) =>
+  const step = requestedStep
+    ? (activeGuide.find(({ id }) => id === requestedStep)?.id ?? 'all')
+    : 'all'
+  const index = activeGuide.findIndex(({ id }) => id === step)
+  const goToStep = (id: string) => {
+    if (
+      (requestedMode === 'novps' || requestedMode === 'three') &&
+      localDraft === null
+    ) {
+      setLocalDraft(baseline)
+    }
     setSearchParams({ step: id }, { replace: true })
+  }
   const customDomainsText =
     localCustomDomainsText ?? draft.customDomains.join('\n')
   const dirty =
@@ -408,8 +469,12 @@ const FixedIpPage = () => {
         const target = configuredLines(subject).find((l) => l.id === id)
         const outbound = lineTarget(subject, id)
         if (!target || !outbound) throw new Error('请先保存并启用所选专线')
-        const routes = await getExitRoutes()
+        const [routes, freshView] = await Promise.all([
+          getExitRoutes(),
+          mutateProxyView().catch(() => proxyView),
+        ])
         await publishSample('getExitRoutes', routes, { revalidate: false })
+        const effectiveView = freshView ?? proxyView
         key = exitSampleKey(
           subject,
           {
@@ -418,10 +483,9 @@ const FixedIpPage = () => {
             outbound,
           },
           routes.revision,
-          sampleEntry(outbound, routes, proxyView),
+          sampleEntry(outbound, routes, effectiveView),
         )
         const report = await diagnoseFixedIpChain(id, routes.revision)
-        await mutateProxyView().catch(() => {})
         setLastReport({
           id,
           report,
@@ -430,6 +494,17 @@ const FixedIpPage = () => {
           revision: routes.revision,
         })
         const intel = report.exitIntel
+        if (intel) {
+          saveCachedPurity(id, intel)
+          if (intel.confirmed) {
+            recordExitIpObservation(
+              id,
+              intel.exitIp,
+              [intel.country, intel.city].filter(Boolean).join(' · ') ||
+                undefined,
+            )
+          }
+        }
         if (key) {
           await publishSample(
             key,
@@ -453,10 +528,7 @@ const FixedIpPage = () => {
         }
         showNotice.info(target.name + ' · ' + report.summary)
       } catch (err) {
-        const detail =
-          typeof err === 'object' && err !== null && 'detail' in err
-            ? String((err as { detail: unknown }).detail)
-            : String(err)
+        const detail = errorDetail(err)
         if (key) {
           await publishSample(
             key,
@@ -472,16 +544,20 @@ const FixedIpPage = () => {
     [publishSample, savedConfig, mutateProxyView, proxyView],
   )
 
-  // Support deep-link `/fixed-ip?diag=1` from Home cockpit card.
+  // Support deep-link `/fixed-ip?diag=1` from Home Cockpit (repeatable while mounted).
   useEffect(() => {
-    if (
-      searchParams.get('diag') === '1' &&
-      savedConfig &&
-      !autoDiagTriggeredRef.current
-    ) {
+    if (searchParams.get('diag') !== '1') {
+      autoDiagTriggeredRef.current = false
+      return
+    }
+    if (savedConfig && !autoDiagTriggeredRef.current) {
       autoDiagTriggeredRef.current = true
-      setSearchParams({ step: 'review' }, { replace: true })
       const id = searchParams.get('line') ?? 'main'
+      const next = new URLSearchParams(searchParams)
+      next.delete('diag')
+      next.delete('line')
+      if (!next.has('step')) next.set('step', 'all')
+      setSearchParams(next, { replace: true })
       setSelectedCheck(id)
       if (savedConfig.enabled) void handleRunDiagnostics(savedConfig, id)
     }
@@ -540,6 +616,8 @@ const FixedIpPage = () => {
     scopedLines[0] ??
     checkLines[0]
   const checkId = checkLine.id === 'main' ? undefined : checkLine.id
+  const { data: cachedPurity } = useCachedPurity(checkLine.id)
+  const { data: checkLineDrift } = useExitDriftSummary(checkLine.id)
   const generation = useEntryGeneration(lineTarget(savedConfig, checkLine.id))
   const reportExpired = useSampleExpired(lastReport?.checkedAt)
   const chainReport =
@@ -560,7 +638,9 @@ const FixedIpPage = () => {
         exitRoutes,
         proxyView,
       )
-    : '本机直连 VPS'
+    : checkLine.skipVpsHop
+      ? '本机直连住宅代理'
+      : '本机直连 VPS'
   const verdict = useLineVerdict(
     {
       ...checkLine,
@@ -590,6 +670,8 @@ const FixedIpPage = () => {
     try {
       const payload: FixedIpConfig = scene ?? {
         ...draft,
+        localPortUsername: draft.localPortUsername?.trim() || undefined,
+        localPortPassword: draft.localPortPassword || undefined,
         enabled:
           action === 'store' ? false : action === 'verify' || draft.enabled,
         vps: {
@@ -618,14 +700,19 @@ const FixedIpPage = () => {
           mutateProxyView(getProxyView(), false),
           refreshExitRoutes(getExitRoutes(), false),
         ])
-        const issue = firstHopIssue(
-          {
-            ...payload,
-            useThreeHop: payload.useThreeHop || !payload.failClosed,
-          },
-          view,
-          routes?.safeGroups,
-        )
+        const mainShouldValidate =
+          isLineConfigured(payload) ||
+          !payload.extraProfiles.some((p) => p.enabled && isLineConfigured(p))
+        const issue = mainShouldValidate
+          ? firstHopIssue(
+              {
+                ...payload,
+                useThreeHop: payload.useThreeHop || !payload.failClosed,
+              },
+              view,
+              routes?.safeGroups,
+            )
+          : undefined
         if (issue) {
           showNotice.warning(issue)
           goToStep(payload.useThreeHop ? 'airport' : 'residential')
@@ -661,12 +748,18 @@ const FixedIpPage = () => {
       setLocalDraft(null)
       setLocalCustomDomainsText(null)
       setLastReport(null)
+      if (searchParams.has('mode')) {
+        const next = new URLSearchParams(searchParams)
+        next.delete('mode')
+        setSearchParams(next, { replace: true })
+      }
       await mutateConfig(persisted, false)
-      void mutateProxyView().catch(() => {})
       void mutateDiagnostics().catch(() => {})
       if (action === 'verify') {
+        await mutateProxyView().catch(() => {})
         await handleRunDiagnostics(persisted, checkLine.id)
       } else {
+        void mutateProxyView().catch(() => {})
         void refreshExitRoutes().catch(() => {})
         showNotice.success(
           persisted.enabled
@@ -675,11 +768,7 @@ const FixedIpPage = () => {
         )
       }
     } catch (err) {
-      const detail =
-        typeof err === 'object' && err !== null && 'detail' in err
-          ? String((err as { detail: unknown }).detail)
-          : String(err)
-      showNotice.error(`保存失败：${detail}`)
+      showNotice.error(`保存失败：${errorDetail(err)}`)
     } finally {
       setSaving(false)
     }
@@ -753,12 +842,14 @@ const FixedIpPage = () => {
         errorNotice: false,
       })
       await mutateDiagnostics(updated, false)
-      await mutateConfig()
+      const refreshedConfig = await mutateConfig()
       setLocalDraft(
         (prev) =>
           prev && {
             ...prev,
             failClosed: true,
+            blockQuic: true,
+            blockAnthropicIpv6: true,
             backupProfileId: undefined,
             extraProfiles: prev.extraProfiles.map((p) =>
               p.enabled
@@ -773,9 +864,9 @@ const FixedIpPage = () => {
           : '已修复分流与防泄漏设置，请在启用后验证专线。',
       )
       if (canVerify)
-        await handleRunDiagnostics(await getFixedIpConfig(), checkLine.id)
+        await handleRunDiagnostics(refreshedConfig ?? savedConfig, checkLine.id)
     } catch (err) {
-      showNotice.error(`修复防泄漏配置失败：${String(err)}`)
+      showNotice.error(`修复防泄漏配置失败：${errorDetail(err)}`)
     } finally {
       setFixingLeak(false)
     }
@@ -870,11 +961,20 @@ const FixedIpPage = () => {
     })
   }
 
-  const missing =
-    !draft.vps.server.trim() ||
-    !Number.isInteger(draft.vps.port) ||
-    draft.vps.port < 1 ||
-    draft.vps.port > 65535
+  const mainHasAnyInput =
+    !!draft.residential.server.trim() ||
+    (!draft.skipVpsHop && !!draft.vps.server.trim())
+  const hasReadyExtra = draft.extraProfiles.some(
+    (p) => p.enabled && isLineConfigured(p),
+  )
+  const mainRequired = mainHasAnyInput || !hasReadyExtra
+  const missing = !mainRequired
+    ? undefined
+    : !draft.skipVpsHop &&
+        (!draft.vps.server.trim() ||
+          !Number.isInteger(draft.vps.port) ||
+          draft.vps.port < 1 ||
+          draft.vps.port > 65535)
       ? GUIDE[1]
       : !draft.residential.server.trim() ||
           !Number.isInteger(draft.residential.port) ||
@@ -900,9 +1000,12 @@ const FixedIpPage = () => {
     (!dirty && (runningEntry === '已阻止直连' || runningEntry === '未接入订阅')
       ? '当前中转未接入有效的订阅节点，请重选入口并重新应用。'
       : undefined)
-  const needsEntrance = !!entryProblem
+  const needsEntrance = mainRequired && !!entryProblem
   const blockedExtra = draft.extraProfiles.find(
-    (p) => p.enabled && firstHopIssue(p, proxyView, exitRoutes?.safeGroups),
+    (p) =>
+      p.enabled &&
+      (!isLineConfigured(p) ||
+        !!firstHopIssue(p, proxyView, exitRoutes?.safeGroups)),
   )
   const hopIncomplete =
     step === 'airport' ? needsEntrance : missing?.id === step
@@ -930,11 +1033,6 @@ const FixedIpPage = () => {
     !!missing || invalidPort || needsEntrance || !!blockedExtra || !savedConfig
   const canVerify =
     configured && !!savedConfig?.enabled && !needsEntrance && !dirty
-  const scopeText =
-    activeRuleCount +
-    ' 条网站规则 · ' +
-    draft.processNames.length +
-    ' 个整应用绑定'
   const chosen = memberName(proxyView, draft.firstHopTarget)
   const regions = entryRegions(draft)
   const duplicateNames = useMemo(
@@ -946,9 +1044,11 @@ const FixedIpPage = () => {
     : []
   const quick = configured && savedConfig?.enabled
   const entry = !draft.useThreeHop
-    ? '两跳 · 本机直连 VPS'
+    ? draft.skipVpsHop
+      ? '直连住宅 · 仅经住宅代理'
+      : '两跳 · 本机直连 VPS'
     : needsEntrance
-      ? '三跳 · 请重选入口'
+      ? (draft.skipVpsHop ? '免 VPS 两跳' : '三跳') + ' · 请重选入口'
       : runningEntry
         ? '当前入口 · ' + runningEntry
         : regions.length
@@ -960,7 +1060,9 @@ const FixedIpPage = () => {
     diagnostics &&
       (!diagnostics.ipv6Disabled ||
         !diagnostics.ruleMode ||
-        !diagnostics.failClosed),
+        !diagnostics.failClosed ||
+        !draft.blockQuic ||
+        !draft.blockAnthropicIpv6),
   )
 
   if (!savedConfig)
@@ -994,7 +1096,20 @@ const FixedIpPage = () => {
     )
   return (
     <BasePage
-      title={<WorkspaceTabs />}
+      title={
+        subTab === 'multi' ? (
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <Typography sx={{ fontSize: 16, fontWeight: 750 }}>
+              端口池 · 指纹浏览器
+            </Typography>
+            <span className="v2-badge v2-badge-violet">
+              ProxyCat 独立端口矩阵
+            </span>
+          </Stack>
+        ) : (
+          <WorkspaceTabs />
+        )
+      }
       header={
         <Stack
           direction="row"
@@ -1165,11 +1280,12 @@ const FixedIpPage = () => {
           <DialogTitle>要应用以下防泄漏设置吗？</DialogTitle>
           <DialogContent>
             <ul>
-              <li>关闭内核 IPv6，可能影响仅支持 IPv6 的服务。</li>
+              <li>关闭内核与 DNS IPv6，防止双栈出口泄漏或 502。</li>
               <li>将代理模式切换为规则模式。</li>
               <li>
                 将全部已启用线路改为严格保护，取消备用专线和普通代理回退。
               </li>
+              <li>开启阻断 HTTP/3 QUIC（UDP/443）与拦截 Anthropic IPv6。</li>
             </ul>
             TUN 虚拟网卡和系统代理开关保持原样。
             {canVerify &&
@@ -1206,7 +1322,7 @@ const FixedIpPage = () => {
             ) : (
               <nav aria-label={quick ? '快速修改' : '固定 IP 设置步骤'}>
                 {quick && <strong>快速修改</strong>}
-                {GUIDE.map(({ id, title }, n) => (
+                {activeGuide.map(({ id, title }, n) => (
                   <button
                     key={id}
                     type="button"
@@ -1237,35 +1353,74 @@ const FixedIpPage = () => {
             </Button>
           </div>
         )}
-        {subTab === 'nodes' && step === 'airport' && (
-          <section className="setup-brief">
-            <h2>如何连接跳板 VPS？</h2>
-            <p>入口决定本机如何连接跳板，最后的住宅代理决定公网出口 IP。</p>
-            <div className="entry-choices">
-              {[true, false].map((useThreeHop) => (
+        {subTab === 'nodes' && (step === 'airport' || step === 'all') && (
+          <div className="v2-mode-grid" role="group" aria-label="选择固定 IP 链路架构">
+            {(
+              [
+                {
+                  key: 'novps',
+                  tone: 'emerald',
+                  badgeClass: 'v2-badge v2-badge-emerald',
+                  useThreeHop: true,
+                  skipVpsHop: true,
+                  title: '免 VPS 极简两跳',
+                  badge: '小白推荐 · 零成本',
+                  flow: '本机 → 订阅节点 → 账密静态住宅 IP',
+                  desc: '无需购买和维护跳板 VPS，粘贴住宅代理 1 分钟可用',
+                },
+                {
+                  key: 'three',
+                  tone: 'cobalt',
+                  badgeClass: 'v2-badge v2-badge-cobalt',
+                  useThreeHop: true,
+                  skipVpsHop: false,
+                  title: '三跳白名单架构',
+                  badge: '高阶稳固',
+                  flow: '本机 → 订阅节点 → 跳板 VPS → 固定 IP',
+                  desc: '支持 IP 白名单免密住宅与一键 SSH 部署跳板',
+                },
+                {
+                  key: 'direct_vps',
+                  tone: 'violet',
+                  badgeClass: 'v2-badge v2-badge-violet',
+                  useThreeHop: false,
+                  skipVpsHop: false,
+                  title: '直连跳板两跳',
+                  badge: '海外直连',
+                  flow: '本机 → 跳板 VPS → 固定 IP',
+                  desc: '适合海外直连环境，跳过机场订阅节点',
+                },
+              ] as const
+            ).map((option) => {
+              const pressed =
+                draft.useThreeHop === option.useThreeHop &&
+                draft.skipVpsHop === option.skipVpsHop
+              return (
                 <button
                   type="button"
-                  key={String(useThreeHop)}
-                  aria-pressed={draft.useThreeHop === useThreeHop}
+                  key={option.key}
+                  className="v2-mode-card"
+                  data-tone={option.tone}
+                  aria-pressed={pressed}
                   onClick={() => {
-                    if (draft.useThreeHop !== useThreeHop)
-                      updateDraft((prev) => ({ ...prev, useThreeHop }))
+                    if (!pressed)
+                      updateDraft((prev) => ({
+                        ...prev,
+                        useThreeHop: option.useThreeHop,
+                        skipVpsHop: option.skipVpsHop,
+                      }))
                   }}
                 >
-                  <b>
-                    {useThreeHop
-                      ? '三跳 · 经订阅节点中转'
-                      : '两跳 · 本机直连 VPS'}
-                  </b>
-                  <small>
-                    {useThreeHop
-                      ? '本机 → 订阅节点 → VPS → 固定 IP'
-                      : '本机 → VPS → 固定 IP，跳过订阅节点'}
-                  </small>
+                  <div className="v2-mode-head">
+                    <b>{option.title}</b>
+                    <span className={option.badgeClass}>{option.badge}</span>
+                  </div>
+                  <span className="v2-mode-flow">{option.flow}</span>
+                  <small>{option.desc}</small>
                 </button>
-              ))}
-            </div>
-          </section>
+              )
+            })}
+          </div>
         )}
         {subTab === 'nodes' && step === 'scope' && (
           <section className="setup-brief">
@@ -1315,11 +1470,33 @@ const FixedIpPage = () => {
               <CardContent>
                 <div className="line-actions">
                   <span>
-                    {checkId ? checkEntry : entry} →{' '}
-                    {checkLine.vps.server || '跳板 VPS'} →{' '}
-                    {checkLine.residential.server || '住宅 IP'}
+                    {checkId ? checkEntry : entry}
+                    {checkLine.skipVpsHop
+                      ? ''
+                      : ` → ${checkLine.vps.server || '跳板 VPS'}`}{' '}
+                    → {checkLine.residential.server || '住宅 IP'}
                   </span>
                   <RouteLocationEditor route={checkLine} />
+                  {checkLine.residential.server.trim() && (
+                    <>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<TerminalRounded fontSize="small" />}
+                        onClick={() => setCliGuardLine(checkLine)}
+                      >
+                        终端 / Claude 防封
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<DevicesRounded fontSize="small" />}
+                        onClick={() => setMultiDeviceLine(checkLine)}
+                      >
+                        多设备导出
+                      </Button>
+                    </>
+                  )}
                   {step === 'all' && (
                     <Button
                       size="small"
@@ -1542,9 +1719,16 @@ const FixedIpPage = () => {
                         {draft.localPort !== undefined && (
                           <LocalPortField
                             port={draft.localPort}
+                            allowLan={draft.localPortAllowLan}
+                            username={draft.localPortUsername ?? ''}
+                            password={draft.localPortPassword ?? ''}
                             onChange={(localPort) =>
                               updateDraft((p) => ({ ...p, localPort }))
                             }
+                            onChangeSettings={(patch) =>
+                              updateDraft((p) => ({ ...p, ...patch }))
+                            }
+                            onOpenCliGuard={() => setCliGuardLine(checkLine)}
                           />
                         )}
                       </>
@@ -1641,8 +1825,7 @@ const FixedIpPage = () => {
                       sx={{ mt: 1.5, scrollMarginBottom: 120 }}
                       severity={
                         !savedConfig?.enabled ||
-                        !savedConfig.vps.server ||
-                        !savedConfig.residential.server ||
+                        !isLineConfigured(savedConfig) ||
                         verdict.policy.state !== 'primary' ||
                         !verdict.evidence.hits ||
                         verdict.evidence.misses ||
@@ -1654,9 +1837,7 @@ const FixedIpPage = () => {
                           : 'success'
                       }
                     >
-                      {!savedConfig?.enabled ||
-                      !savedConfig.vps.server ||
-                      !savedConfig.residential.server
+                      {!savedConfig?.enabled || !isLineConfigured(savedConfig)
                         ? '主专线未就绪，本次未进行检测。'
                         : !chainReport.exitIntel
                           ? '已启用，暂时无法确认公网出口。请查看下方诊断。'
@@ -1689,19 +1870,26 @@ const FixedIpPage = () => {
                         </Button>
                       </Stack>
                     )}
-                    <details
-                      className="network-details"
-                      open={
-                        !!verdict.warning ||
-                        !chainReport.overallOk ||
-                        !chainReport.exitIntel?.confirmed ||
-                        !chainReport.exitIntel.ipMatched
-                      }
-                    >
-                      <summary>分段诊断与出口信息</summary>
-                      <ChainDiagnosticPanel report={chainReport} />
-                    </details>
+                    <Box sx={{ mt: 1.5 }}>
+                      <ChainDiagnosticPanel
+                        report={chainReport}
+                        lineName={checkLine.name}
+                      />
+                    </Box>
                   </>
+                )}
+                {!chainReport && !dirty && cachedPurity?.intel && (
+                  <Box sx={{ mt: 1.5 }}>
+                    <ChainDiagnosticPanel
+                      report={{
+                        stages: [],
+                        exitIntel: cachedPurity.intel,
+                        overallOk: cachedPurity.confirmed,
+                        summary: '上次五项纯净度体检缓存结果',
+                      }}
+                      lineName={checkLine.name}
+                    />
+                  </Box>
                 )}
                 {chainReport?.stages.some(
                   (stage) =>
@@ -1726,115 +1914,176 @@ const FixedIpPage = () => {
               </CardContent>
             </Card>
 
-            <details
-              className="network-details"
-              open={step === 'review' && needsLeakFix}
-            >
-              <summary>运行环境与断线保护</summary>
-              <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
-                <CardContent
-                  sx={{ py: 1.25, px: 2, '&:last-child': { pb: 1.25 } }}
+            <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
+              <CardContent
+                sx={{ py: 1.5, px: 2, '&:last-child': { pb: 1.5 } }}
+              >
+                <Stack
+                  direction={{ xs: 'column', sm: 'row' }}
+                  spacing={1}
+                  sx={{
+                    justifyContent: 'space-between',
+                    alignItems: { xs: 'flex-start', sm: 'center' },
+                  }}
                 >
                   <Stack
-                    direction={{ xs: 'column', sm: 'row' }}
+                    direction="row"
                     spacing={1}
-                    sx={{
-                      justifyContent: 'space-between',
-                      alignItems: { xs: 'flex-start', sm: 'center' },
-                    }}
+                    useFlexGap
+                    sx={{ alignItems: 'center', flexWrap: 'wrap' }}
                   >
-                    <Stack
-                      direction="row"
-                      spacing={1}
-                      useFlexGap
-                      sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-                    >
-                      <SecurityRounded fontSize="small" color="primary" />
-                      <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                        防泄漏体检
-                      </Typography>
-                      <Chip
-                        size="small"
-                        icon={
-                          diagnostics?.tunEnabled ? (
-                            <CheckCircleOutlineRounded />
-                          ) : (
-                            <WarningAmberRounded />
-                          )
-                        }
-                        color={diagnostics?.tunEnabled ? 'success' : 'default'}
-                        variant="outlined"
-                        label={
-                          diagnostics?.tunEnabled
-                            ? 'TUN 模式已开'
-                            : 'TUN 未开启'
-                        }
-                      />
-                      <Chip
-                        size="small"
-                        icon={
-                          diagnostics?.ipv6Disabled ? (
-                            <CheckCircleOutlineRounded />
-                          ) : (
-                            <WarningAmberRounded />
-                          )
-                        }
-                        color={
-                          diagnostics?.ipv6Disabled ? 'success' : 'warning'
-                        }
-                        variant="outlined"
-                        label={
-                          diagnostics?.ipv6Disabled
-                            ? 'IPv6 已关闭'
-                            : 'IPv6 已开，需核对双栈出口'
-                        }
-                      />
-                      <Chip
-                        size="small"
-                        icon={
-                          diagnostics?.ruleMode ? (
-                            <CheckCircleOutlineRounded />
-                          ) : (
-                            <WarningAmberRounded />
-                          )
-                        }
-                        color={diagnostics?.ruleMode ? 'success' : 'warning'}
-                        variant="outlined"
-                        label={
-                          diagnostics?.ruleMode
-                            ? '规则模式'
-                            : `当前模式：${diagnostics?.currentMode ?? 'unknown'}`
-                        }
-                      />
-                      <Chip
-                        size="small"
-                        icon={
-                          draft.failClosed ? (
-                            <CheckCircleOutlineRounded />
-                          ) : (
-                            <WarningAmberRounded />
-                          )
-                        }
-                        color={draft.failClosed ? 'success' : 'warning'}
-                        variant="outlined"
-                        label={protectionLabel(draft)}
-                      />
-                    </Stack>
-
-                    <Button
+                    <SecurityRounded fontSize="small" color="primary" />
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      防泄漏四盾策略
+                    </Typography>
+                    <Chip
                       size="small"
-                      variant={needsLeakFix ? 'contained' : 'outlined'}
-                      color={needsLeakFix ? 'warning' : 'primary'}
-                      startIcon={<AutoFixHighRounded />}
-                      disabled={fixingLeak || diagnosing || saving}
-                      onClick={() => setConfirmRepair(true)}
-                    >
-                      {fixingLeak ? '修复中…' : '查看修复选项'}
-                    </Button>
+                      icon={
+                        diagnostics?.tunEnabled ? (
+                          <CheckCircleOutlineRounded />
+                        ) : (
+                          <WarningAmberRounded />
+                        )
+                      }
+                      color={diagnostics?.tunEnabled ? 'success' : 'default'}
+                      variant="outlined"
+                      label={
+                        diagnostics?.tunEnabled ? 'TUN 模式已开' : 'TUN 未开启'
+                      }
+                    />
+                    <Chip
+                      size="small"
+                      icon={
+                        diagnostics?.ipv6Disabled ? (
+                          <CheckCircleOutlineRounded />
+                        ) : (
+                          <WarningAmberRounded />
+                        )
+                      }
+                      color={diagnostics?.ipv6Disabled ? 'success' : 'warning'}
+                      variant="outlined"
+                      label={
+                        diagnostics?.ipv6Disabled
+                          ? 'IPv6 已关闭'
+                          : 'IPv6 已开，需核对双栈出口'
+                      }
+                    />
+                    <Chip
+                      size="small"
+                      icon={
+                        diagnostics?.ruleMode ? (
+                          <CheckCircleOutlineRounded />
+                        ) : (
+                          <WarningAmberRounded />
+                        )
+                      }
+                      color={diagnostics?.ruleMode ? 'success' : 'warning'}
+                      variant="outlined"
+                      label={
+                        diagnostics?.ruleMode
+                          ? '规则模式'
+                          : `当前模式：${diagnostics?.currentMode ?? 'unknown'}`
+                      }
+                    />
+                    <Chip
+                      size="small"
+                      icon={
+                        draft.failClosed ? (
+                          <CheckCircleOutlineRounded />
+                        ) : (
+                          <WarningAmberRounded />
+                        )
+                      }
+                      color={draft.failClosed ? 'success' : 'warning'}
+                      variant="outlined"
+                      label={protectionLabel(draft)}
+                    />
+                    {checkLineDrift && checkLineDrift.uniqueIps > 0 && (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        color={
+                          checkLineDrift.level === 'ok'
+                            ? 'success'
+                            : checkLineDrift.level === 'notice'
+                              ? 'info'
+                              : checkLineDrift.level === 'warn'
+                                ? 'warning'
+                                : 'error'
+                        }
+                        label={checkLineDrift.label}
+                        onClick={() => setCliGuardLine(checkLine)}
+                      />
+                    )}
                   </Stack>
-                </CardContent>
-              </Card>
-            </details>
+
+                  <Button
+                    size="small"
+                    variant={needsLeakFix ? 'contained' : 'outlined'}
+                    color={needsLeakFix ? 'warning' : 'primary'}
+                    startIcon={<AutoFixHighRounded />}
+                    disabled={fixingLeak || diagnosing || saving}
+                    onClick={() => setConfirmRepair(true)}
+                  >
+                    {fixingLeak ? '修复中…' : '一键防泄漏加固'}
+                  </Button>
+                </Stack>
+
+                <Stack
+                  direction={{ xs: 'column', sm: 'row' }}
+                  spacing={2}
+                  sx={{
+                    mt: 1.25,
+                    pt: 1,
+                    borderTop: 1,
+                    borderColor: 'divider',
+                  }}
+                >
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={draft.blockQuic}
+                        onChange={(e) =>
+                          updateDraft((prev) => ({
+                            ...prev,
+                            blockQuic: e.target.checked,
+                          }))
+                        }
+                      />
+                    }
+                    label={
+                      <Typography variant="caption">
+                        <strong>阻断 HTTP/3 QUIC (UDP/443)</strong>
+                        （强制浏览器回退 TCP，防止绕过域名分流泄漏）
+                      </Typography>
+                    }
+                  />
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={draft.blockAnthropicIpv6}
+                        onChange={(e) =>
+                          updateDraft((prev) => ({
+                            ...prev,
+                            blockAnthropicIpv6: e.target.checked,
+                          }))
+                        }
+                      />
+                    }
+                    label={
+                      <Typography variant="caption">
+                        <strong>拦截 Anthropic IPv6 (2607:6bc0::/32)</strong>
+                        （防止纯 IPv4 住宅代理访问 Claude 报 502）
+                      </Typography>
+                    }
+                  />
+                </Stack>
+              </CardContent>
+            </Card>
           </>
         )}
         {subTab === 'nodes' && (
@@ -1880,39 +2129,6 @@ const FixedIpPage = () => {
                 </Stack>
 
                 <Grid container spacing={2} sx={{ alignItems: 'flex-start' }}>
-                  {step === 'all' && (
-                    <Grid size={{ xs: 12 }}>
-                      <FormControlLabel
-                        control={
-                          <Switch
-                            checked={draft.useThreeHop}
-                            onChange={(e) =>
-                              updateDraft((prev) => ({
-                                ...prev,
-                                useThreeHop: e.target.checked,
-                              }))
-                            }
-                          />
-                        }
-                        label={
-                          <Box>
-                            <Typography
-                              variant="body2"
-                              sx={{ fontWeight: 600 }}
-                            >
-                              三跳 · 经订阅节点中转
-                            </Typography>
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                            >
-                              关闭后改为两跳，本机直连 VPS
-                            </Typography>
-                          </Box>
-                        }
-                      />
-                    </Grid>
-                  )}
                   {draft.useThreeHop && (hasAirportNodes || currentProfile) && (
                     <Grid size={{ xs: 12 }}>
                       <FirstHopPicker
@@ -1925,23 +2141,6 @@ const FixedIpPage = () => {
                           updateDraft((prev) => ({ ...prev, ...choice }))
                         }
                       />
-                    </Grid>
-                  )}
-
-                  {(step === 'airport' || step === 'all') && (
-                    <Grid size={{ xs: 12 }} sx={{ order: 1 }}>
-                      <details className="setup-advanced">
-                        <summary>
-                          高级设置 · 独立端口和出口监控
-                          {draft.localPort ? ' · ' + draft.localPort : ''}
-                        </summary>
-                        <LocalPortField
-                          port={draft.localPort}
-                          onChange={(localPort) =>
-                            updateDraft((prev) => ({ ...prev, localPort }))
-                          }
-                        />
-                      </details>
                     </Grid>
                   )}
                   {draft.useThreeHop && proxyView && hasAirportNodes && (
@@ -2025,12 +2224,45 @@ const FixedIpPage = () => {
 
             {/* Hop 2: VPS */}
             <Card
-              hidden={step !== 'vps' && step !== 'all'}
+              hidden={(step !== 'vps' && step !== 'all') || (step === 'vps' && draft.skipVpsHop)}
               data-hop="vps"
               variant="outlined"
               sx={{ borderRadius: 2.5 }}
             >
               <CardContent>
+                {draft.skipVpsHop ? (
+                  <Stack
+                    direction={{ xs: 'column', sm: 'row' }}
+                    spacing={1}
+                    sx={{
+                      alignItems: { xs: 'flex-start', sm: 'center' },
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <Box>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                        跳板 VPS（当前为免 VPS 极简两跳，已跳过）
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        订阅节点将直接链式连接你的账密静态住宅代理，无需购买或维护 VPS。
+                      </Typography>
+                    </Box>
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      onClick={() =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          useThreeHop: true,
+                          skipVpsHop: false,
+                        }))
+                      }
+                    >
+                      启用跳板 VPS（切换为三跳）
+                    </Button>
+                  </Stack>
+                ) : (
+                  <>
                 <Stack
                   direction={{ xs: 'column', lg: 'row' }}
                   spacing={1.5}
@@ -2224,6 +2456,8 @@ const FixedIpPage = () => {
                     />
                   </Grid>
                 </Grid>
+                  </>
+                )}
               </CardContent>
             </Card>
 
@@ -2256,7 +2490,11 @@ const FixedIpPage = () => {
                   <Stack direction="row" spacing={1}>
                     <Button
                       size="small"
-                      variant="outlined"
+                      variant={
+                        draft.residential.server.trim()
+                          ? 'outlined'
+                          : 'contained'
+                      }
                       startIcon={<ContentPasteGoRounded fontSize="small" />}
                       onClick={() => void handlePasteResidential()}
                     >
@@ -2431,6 +2669,52 @@ const FixedIpPage = () => {
                 </Grid>
               </CardContent>
             </Card>
+
+            {/* Standalone Card: Dedicated Local Port & LAN Sharing (ProxyCat Mode) */}
+            {(step === 'airport' || step === 'all') && (
+              <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
+                <CardContent>
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    sx={{
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      mb: 1.25,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                        独立端口 & 局域网共享
+                      </Typography>
+                      <span className="v2-badge v2-badge-violet">
+                        {draft.localPort ? `:${draft.localPort}` : 'ProxyCat 模式'}
+                      </span>
+                      {draft.localPortAllowLan && (
+                        <span className="v2-badge v2-badge-cyan">LAN 已开启</span>
+                      )}
+                    </Stack>
+                    <Typography variant="caption" color="text.secondary">
+                      供指纹浏览器、终端 CLI、同 Wi-Fi 手机或 iPad 直连此固定住宅出口
+                    </Typography>
+                  </Stack>
+                  <LocalPortField
+                    port={draft.localPort}
+                    allowLan={draft.localPortAllowLan}
+                    username={draft.localPortUsername ?? ''}
+                    password={draft.localPortPassword ?? ''}
+                    onChange={(localPort) =>
+                      updateDraft((prev) => ({ ...prev, localPort }))
+                    }
+                    onChangeSettings={(patch) =>
+                      updateDraft((prev) => ({ ...prev, ...patch }))
+                    }
+                    onOpenCliGuard={() => setCliGuardLine(checkLine)}
+                  />
+                </CardContent>
+              </Card>
+            )}
           </Stack>
         )}
 
@@ -2439,7 +2723,7 @@ const FixedIpPage = () => {
             {index > 0 && !quick && (
               <Button
                 size="small"
-                onClick={() => goToStep(GUIDE[index - 1].id)}
+                onClick={() => goToStep(activeGuide[index - 1].id)}
               >
                 上一步
               </Button>
@@ -2518,9 +2802,9 @@ const FixedIpPage = () => {
                 size="small"
                 variant="contained"
                 disabled={busy || hopIncomplete}
-                onClick={() => goToStep(GUIDE[index + 1].id)}
+                onClick={() => goToStep(activeGuide[index + 1].id)}
               >
-                下一步 · {GUIDE[index + 1].title}
+                下一步 · {activeGuide[index + 1].title}
               </Button>
             )}
           </div>
@@ -2671,6 +2955,91 @@ const FixedIpPage = () => {
                 toggle={togglePresets}
               />
             )}
+
+            {/* Excluded domains (routed to airport to save residential quota) */}
+            {draft.excludedDomains.length > 0 && (
+              <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
+                <CardContent>
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    sx={{ alignItems: 'center', mb: 1 }}
+                  >
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                      省流排除域名（优先走订阅，点击 × 恢复）
+                    </Typography>
+                    <span className="v2-badge v2-badge-amber">
+                      {draft.excludedDomains.length} 条省流
+                    </span>
+                  </Stack>
+                  <Stack
+                    direction="row"
+                    spacing={0.75}
+                    useFlexGap
+                    sx={{ flexWrap: 'wrap' }}
+                  >
+                    {draft.excludedDomains.map((domain) => (
+                      <Chip
+                        key={domain}
+                        size="small"
+                        color="warning"
+                        variant="outlined"
+                        label={domain}
+                        onDelete={() =>
+                          updateDraft((prev) => ({
+                            ...prev,
+                            excludedDomains: prev.excludedDomains.filter(
+                              (d) => d !== domain,
+                            ),
+                          }))
+                        }
+                      />
+                    ))}
+                  </Stack>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Custom domains (grouped with website rules) */}
+            <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
+              <CardContent>
+                <Stack
+                  direction="row"
+                  sx={{
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    mb: 1,
+                  }}
+                >
+                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+                    自定义锁定住宅 IP 域名（每行一个）
+                  </Typography>
+                  <span className="v2-badge v2-badge-cobalt">
+                    {parseCustomDomainLines(customDomainsText).length} 条自定义
+                  </span>
+                </Stack>
+                <TextField
+                  multiline
+                  minRows={3}
+                  maxRows={8}
+                  fullWidth
+                  size="small"
+                  placeholder={
+                    '例如：\nhttps://stripe.com/dashboard\n*.midjourney.com\nupwork.com'
+                  }
+                  helperText="自动去除 https://、路径与 *. 前缀，置顶注入为 DOMAIN-SUFFIX,<域名>,固定住宅IP"
+                  value={customDomainsText}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setLocalCustomDomainsText(val)
+                    updateDraft((prev) => ({
+                      ...prev,
+                      customDomains: parseCustomDomainLines(val),
+                    }))
+                  }}
+                />
+              </CardContent>
+            </Card>
           </Stack>
         )}
         {subTab === 'apps' && (
@@ -2704,18 +3073,15 @@ const FixedIpPage = () => {
                 >
                   <Box>
                     <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                      按进程名分流
+                      主专线快捷进程绑定
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      选择后应用改绑主专线，优先于普通网站规则。省流域名优先走订阅，缺少安全入口时阻断。
+                      一键勾选常用开发工具 / 指纹浏览器绑定主专线，优先于普通网站规则。
                     </Typography>
                   </Box>
-                  <Chip
-                    size="small"
-                    color="primary"
-                    variant="outlined"
-                    label={`${draft.processNames.length} 个进程`}
-                  />
+                  <span className="v2-badge v2-badge-cobalt">
+                    {draft.processNames.length} 个进程
+                  </span>
                 </Stack>
 
                 <Stack
@@ -2757,140 +3123,43 @@ const FixedIpPage = () => {
                 />
               </CardContent>
             </Card>
-
-            {/* Excluded domains (routed to airport to save residential quota) */}
-            {draft.excludedDomains.length > 0 && (
-              <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
-                <CardContent>
-                  <Typography
-                    variant="subtitle2"
-                    sx={{ fontWeight: 700, mb: 0.75 }}
-                  >
-                    省流域名（优先走订阅，无安全入口时阻断，点击 × 恢复）
-                  </Typography>
-                  <Stack
-                    direction="row"
-                    spacing={0.75}
-                    useFlexGap
-                    sx={{ flexWrap: 'wrap' }}
-                  >
-                    {draft.excludedDomains.map((domain) => (
-                      <Chip
-                        key={domain}
-                        size="small"
-                        color="warning"
-                        variant="outlined"
-                        label={domain}
-                        onDelete={() =>
-                          updateDraft((prev) => ({
-                            ...prev,
-                            excludedDomains: prev.excludedDomains.filter(
-                              (d) => d !== domain,
-                            ),
-                          }))
-                        }
-                      />
-                    ))}
-                  </Stack>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* Custom domains */}
-            <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
-              <CardContent>
-                <Stack
-                  direction="row"
-                  sx={{
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    mb: 1,
-                  }}
-                >
-                  <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                    自定义锁定住宅 IP 域名（每行一个）
-                  </Typography>
-                  <Chip
-                    size="small"
-                    label={`${parseCustomDomainLines(customDomainsText).length} 条自定义`}
-                  />
-                </Stack>
-                <TextField
-                  multiline
-                  minRows={3}
-                  maxRows={8}
-                  fullWidth
-                  size="small"
-                  placeholder={
-                    '例如：\nhttps://stripe.com/dashboard\n*.midjourney.com\nupwork.com'
-                  }
-                  helperText="自动去除 https://、路径与 *. 前缀，置顶注入为 DOMAIN-SUFFIX,<域名>,固定住宅IP"
-                  value={customDomainsText}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setLocalCustomDomainsText(val)
-                    updateDraft((prev) => ({
-                      ...prev,
-                      customDomains: parseCustomDomainLines(val),
-                    }))
-                  }}
-                />
-              </CardContent>
-            </Card>
           </Stack>
         )}
 
-        {/* TAB 3: V2 Multi-Region / Per-App Fixed IP Profiles */}
+        {/* TAB 3: V2 Port Pool & Fingerprint Browser Matrix (ProxyCat-style) */}
         {subTab === 'multi' && (
-          <>
-            <section className="setup-brief">
-              <h2>
-                主专线{' '}
-                <Button size="small" onClick={() => goToStep('review')}>
-                  {draft.enabled ? '查看与验证' : '继续设置'}
-                </Button>
-              </h2>
-              <p>
-                {entry} → {draft.vps.server || '待填写跳板'} →{' '}
-                {draft.residential.server || '待填写住宅代理'}
-              </p>
-              <p>
-                {scopeText} ·{' '}
-                {draft.localPort ? '本机端口 ' + draft.localPort : '按规则分流'}
-              </p>
-              {!draft.extraProfiles.length && (
-                <p>
-                  需要另一个出口？添加专线后，可让浏览器走第一条线路，让开发工具使用另一条线路。
-                </p>
-              )}
-            </section>
-            <ExtraProfilesPanel
-              view={proxyView}
-              safeGroups={exitRoutes?.safeGroups}
-              profiles={draft.extraProfiles}
-              openPrimary={
-                missing || !draft.enabled
-                  ? () => goToStep(missing ? 'airport' : 'review')
-                  : undefined
-              }
-              openVps={(id, activity) => {
-                setVpsProfileId(id)
-                if (activity === 'deploy') setDeployModalOpen(true)
-                else setMaintainModalOpen(true)
-              }}
-              presets={presets}
-              processPresets={processPresets}
-              updateProcesses={updateProcesses}
-              defaultFirstHop={draft.firstHopTarget}
-              defaultRegion={
-                draft.useThreeHop ? draft.firstHopRegion : undefined
-              }
-              defaultPool={draft.useThreeHop ? draft.firstHopPool : undefined}
-              onChange={(extraProfiles) =>
-                updateDraft((prev) => ({ ...prev, extraProfiles }))
-              }
-            />
-          </>
+          <PortPoolWorkspace
+            config={draft}
+            view={proxyView}
+            safeGroups={exitRoutes?.safeGroups}
+            presets={presets}
+            processPresets={processPresets}
+            updateProcesses={updateProcesses}
+            onUpdateConfig={updateDraft}
+            onOpenVps={(id, activity) => {
+              setVpsProfileId(id)
+              if (activity === 'deploy') setDeployModalOpen(true)
+              else setMaintainModalOpen(true)
+            }}
+            onOpenBatchImport={() => {
+              setBatchInitialTab('import')
+              setBatchModalOpen(true)
+            }}
+            onOpenBatchExport={() => {
+              setBatchInitialTab('export')
+              setBatchModalOpen(true)
+            }}
+            onOpenCliGuard={(line) => setCliGuardLine(line)}
+            onOpenMultiDevice={(line) => setMultiDeviceLine(line)}
+            onEditMainLine={() => setSearchParams({}, { replace: true })}
+            onTestLine={(id) => {
+              setSelectedCheck(id)
+              void handleRunDiagnostics(savedConfig, id)
+            }}
+            testingLineId={diagnosing ? selectedCheck : null}
+            canApply={!busy && (!draft.enabled || !incomplete)}
+            onSaveAndApply={() => void handleSave('apply')}
+          />
         )}
 
         {/* TAB 4: YAML Preview */}
@@ -2957,6 +3226,55 @@ const FixedIpPage = () => {
         )}
       </Stack>
 
+      {dirty && !guided && (
+        <div className="v2-dirty-bar" role="status">
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <span className="v2-badge v2-badge-amber">有未保存修改</span>
+            <Typography variant="body2" color="text.secondary">
+              {draft.enabled
+                ? incomplete
+                  ? '请先补全必填的住宅出口或入口节点后再应用'
+                  : '保存后将热重载内核，立即对新连接生效'
+                : '当前总开关未开启，保存将仅写入草稿'}
+            </Typography>
+          </Stack>
+          <Stack direction="row" spacing={1}>
+            <Button
+              size="small"
+              color="inherit"
+              disabled={busy}
+              onClick={() => {
+                setEntryDraft(undefined)
+                setLocalDraft(null)
+                setLocalCustomDomainsText(null)
+                setLastReport(null)
+              }}
+            >
+              放弃修改
+            </Button>
+            <Button
+              size="small"
+              variant="contained"
+              disabled={busy || (draft.enabled && incomplete)}
+              startIcon={
+                saving ? (
+                  <CircularProgress size={14} color="inherit" />
+                ) : (
+                  <SaveRounded fontSize="small" />
+                )
+              }
+              onClick={() => void handleSave('apply')}
+            >
+              {saving
+                ? '正在应用…'
+                : draft.enabled
+                  ? '保存并应用'
+                  : '仅保存草稿'}
+            </Button>
+          </Stack>
+        </div>
+      )}
+
       {deployModalOpen && (
         <VpsDeployModal
           open={deployModalOpen}
@@ -2986,10 +3304,10 @@ const FixedIpPage = () => {
         />
       )}
 
-      {backupModalOpen && (
+      {effectiveBackupOpen && (
         <BackupBundleModal
-          open={backupModalOpen}
-          onClose={() => setBackupModalOpen(false)}
+          open={effectiveBackupOpen}
+          onClose={closeBackupModal}
           onImported={(imported) => {
             setEntryDraft(undefined)
             setLocalDraft(null)
@@ -2998,6 +3316,47 @@ const FixedIpPage = () => {
             void mutateConfig(imported, false)
             void mutateDiagnostics()
           }}
+        />
+      )}
+
+      {cliGuardLine && (
+        <CliGuardModal
+          open={!!cliGuardLine}
+          line={cliGuardLine}
+          currentExitIp={
+            chainReport && lastReport?.id === cliGuardLine.id
+              ? chainReport.exitIntel?.exitIp
+              : undefined
+          }
+          onClose={() => setCliGuardLine(null)}
+        />
+      )}
+
+      {multiDeviceLine && (
+        <MultiDeviceExportModal
+          open={!!multiDeviceLine}
+          line={multiDeviceLine}
+          presets={presets}
+          blockQuic={draft.blockQuic}
+          blockAnthropicIpv6={draft.blockAnthropicIpv6}
+          onClose={() => setMultiDeviceLine(null)}
+        />
+      )}
+
+      {effectiveBatchOpen && (
+        <BatchResidentialModal
+          open={effectiveBatchOpen}
+          initialTab={batchInitialTab}
+          config={draft}
+          mixedPort={diagnostics?.mixedPort ?? 17897}
+          onClose={closeBatchModal}
+          onAppendProfiles={(created) =>
+            updateDraft((prev) => ({
+              ...prev,
+              enabled: true,
+              extraProfiles: [...prev.extraProfiles, ...created],
+            }))
+          }
         />
       )}
     </BasePage>

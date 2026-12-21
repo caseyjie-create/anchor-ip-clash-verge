@@ -19,6 +19,10 @@ it('omits subscription notices from daily groups even without a configured line'
 function configuredEntry(firstHopTarget: string): FixedIpConfig {
   return {
     enabled: true,
+    localPortAllowLan: false,
+    skipVpsHop: false,
+    blockQuic: true,
+    blockAnthropicIpv6: true,
     vps: { server: 'v.example', port: 443, proxyType: 'socks5', udp: true },
     residential: {
       server: 'r.example',

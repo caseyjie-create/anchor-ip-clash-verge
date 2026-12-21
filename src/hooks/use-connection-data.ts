@@ -428,9 +428,13 @@ const clearClosedConnectionData = () => {
 }
 
 export function useConnectionFeedFresh() {
-  const [now, setNow] = useState(Date.now)
+  const compute = () => lastFlushAt > 0 && Date.now() - lastFlushAt < 10000
+  const [fresh, setFresh] = useState(compute)
   useEffect(() => {
-    const tick = () => setNow(Date.now())
+    const tick = () => {
+      const next = compute()
+      setFresh((prev) => (prev === next ? prev : next))
+    }
     const timer = window.setInterval(tick, 2000)
     document.addEventListener('visibilitychange', tick)
     return () => {
@@ -438,7 +442,7 @@ export function useConnectionFeedFresh() {
       document.removeEventListener('visibilitychange', tick)
     }
   }, [])
-  return lastFlushAt > 0 && now - lastFlushAt < 10000
+  return fresh
 }
 
 export const useConnectionData = (options?: { enabled?: boolean }) => {

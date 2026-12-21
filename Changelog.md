@@ -21,6 +21,19 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v2.0.0
+
+- 新增「免 VPS 极简两跳」模式，粘贴账密静态住宅代理即可 1 分钟启用固定住宅 IP
+- 新增五项住宅 IP 纯净度体检卡与脱敏分享图，自动检测双 ISP、代理标记、黑名单与时区偏差
+- 新增「端口池 · 指纹浏览器」矩阵页，支持批量粘贴住宅 IP 生成连续端口及导出 AdsPower、比特浏览器与 CSV 清单
+- 新增独立端口局域网共享与账密认证，并支持生成小火箭二维码、规则模块、Clash Party 与 FlClash 覆写配置
+- 新增终端与 Claude Code 防封套件及 30 天出口 IP 漂移记录，支持一键带固定 IP 环境变量打开终端
+- 新增全站 V2.0 视觉升级，首页接入全宽实时全球 IP 地图与防泄漏四盾状态条，统一 8 项侧边栏与语义色标签
+- 新增 HTTP/3 QUIC 阻断与 Anthropic IPv6 拦截策略，减少浏览器绕过分流与纯 IPv4 住宅代理 502 报错
+- 优化流量账本、实时连接、内核规则、日常代理、订阅管理、网络测试、运行日志、服务商推荐与系统设置页面
+- 修复固定专线、批量导入、主题切换、域名代理体检与多设备导出中的多项边界问题
+- Windows 优化与原版 Clash Verge Rev 共存隔离，默认独立 Sidecar 运行并自动避让被占用的 `7897` 端口至 `17897`，不干扰原版核心与系统代理
+
 ## v1.1.3
 
 - Windows 修复点击主窗口「×」后托盘无响应、无法重新打开窗口或退出的问题

@@ -70,7 +70,7 @@ const ProxyGroupHeader = (props: RenderProps) => {
   const headerId = useId()
   const mode = useThemeMode()
   const isDark = mode === 'dark'
-  const itembackgroundcolor = isDark ? '#282A36' : '#ffffff'
+  const itembackgroundcolor = isDark ? '#131e30' : '#ffffff'
   const iconCachePath = useIconCache({
     icon: group.icon,
     cacheKey: group.name.replaceAll(' ', ''),

@@ -35,7 +35,7 @@ pub(super) fn explain_core_occupancy(error: anyhow::Error) -> anyhow::Error {
 }
 
 #[cfg(target_os = "windows")]
-fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
+pub(super) fn sidecar_config_without_tun(yaml: &str) -> Result<std::string::String> {
     use crate::config::mihomo_yaml;
     use serde_yaml_ng::{Mapping, Value};
 
@@ -196,10 +196,11 @@ impl CoreManager {
     #[tracing::instrument(skip_all, level = "info", fields(pid = tracing::field::Empty))]
     pub(super) async fn start_core_by_sidecar(&self) -> Result<()> {
         self.wait_for_sidecar_exit().await?;
-        // Upstream clash-verge-service-ipc shares a global Windows execution mutex with official
-        // Clash Verge Rev. Because AnchorIP isolates its own data directory, proxy ports, and
-        // sidecar IPC pipe, allow an independent sidecar when the upstream mutex is held by another
-        // Clash client rather than failing startup.
+        // On Windows, upstream clash-verge-service-ipc shares a global execution mutex with
+        // official Clash Verge Rev. Because AnchorIP isolates its own data directory, proxy ports
+        // (17897+), and sidecar named pipe, never acquire that upstream mutex on Windows so both
+        // apps coexist regardless of which one launches first.
+        #[cfg(not(target_os = "windows"))]
         let execution = match clash_verge_service_ipc::execution::reserve_sidecar().await {
             Ok(exec) => Some(exec),
             Err(err) => {
@@ -264,12 +265,17 @@ impl CoreManager {
             )
         })?;
         let (terminated, termination) = tokio::sync::oneshot::channel();
+        #[cfg(not(target_os = "windows"))]
         let exit = match execution {
             Some(exec) => exec.release_after_exit(child.pid(), termination),
             None => tokio::spawn(async move {
                 let _ = termination.await;
             }),
         };
+        #[cfg(target_os = "windows")]
+        let exit = tokio::spawn(async move {
+            let _ = termination.await;
+        });
         self.sidecar.lock().exit = Some(share_exit(exit));
         #[cfg(target_os = "windows")]
         let job = {

@@ -84,6 +84,11 @@ const resolveDayjsLocale = (language: string) => {
 
 const OS = getSystem()
 
+const TrafficLedgerCollector = () => {
+  useTrafficLedgerCollector()
+  return null
+}
+
 const Layout = () => {
   const mode = useThemeMode()
   const { theme } = useCustomTheme()
@@ -125,7 +130,6 @@ const Layout = () => {
 
   useEventBus(handleNotice)
   usePendingFailures()
-  useTrafficLedgerCollector()
 
   useEffect(() => {
     if (language) {
@@ -202,6 +206,7 @@ const Layout = () => {
             <div className="the-content">
               <EntryHistoryMonitor />
               <ExitMonitors />
+              <TrafficLedgerCollector />
               <LayoutNotices
                 checkProxy={OS === 'windows' && !!verge?.enable_system_proxy}
               />

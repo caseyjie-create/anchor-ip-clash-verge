@@ -42,7 +42,10 @@ conflict with official Clash Verge Rev installations:
 | Linux | `$XDG_DATA_HOME/io.github.caseyjie-create.anchor-ip` |
 
 This directory contains your local settings (`verge.yaml`), fixed-IP chain
-configuration, random anonymous `install_id`, cached catalog files, proxy
+configuration, local SSH host key pins (`vps_known_hosts.json`), local traffic
+ledger aggregates (`traffic_ledger.json`, including top residential domains and
+process names for the current day/month), local encryption key material
+(`.encryption_key`), random anonymous `install_id`, cached catalog files, proxy
 profiles, logs, and mihomo runtime files. Windows upgrades may also leave
 snapshots in `%APPDATA%\io.github.caseyjie-create.anchor-ip.upgrade-backups`.
 These can contain credentials and remain after uninstall. Protect backups
@@ -89,8 +92,8 @@ requests, installation statistics or provider click reports.
   Can be turned off anytime in *Settings → Miscellaneous*.
 - **Resource Center click count (opt-out)**: When you click a provider button,
   campaign banner, or copy a coupon in *Resource Center* (and anonymous stats
-  are enabled), AnchorIP records the target ID and event type (no user or
-  install ID is attached).
+  are enabled), AnchorIP records the target ID, category ID, event type, OS,
+  and app version (no user or install ID is attached).
 - **Provider and routing catalogs.** The client checks `resources.json` and
   `presets.json` shortly after startup and every 10 minutes in the background.
   Returning to the app can also trigger a check. While the provider list is
@@ -109,15 +112,18 @@ requests, installation statistics or provider click reports.
   address fields in the overview and application routing views. It does not
   change what the network or external services can see.
 - **IP information card & latency/link tests**: Queries third-party IP echo
-  endpoints (such as `api.ip.sb`, `ipapi.co`, `ipwho.is`) only to display or
-  verify your active exit IP. IPv4 and IPv6 checks query api.ipify.org and
-  api6.ipify.org through the selected route. An exit check can also obtain
+  endpoints (such as `api.ip.sb`, `ipapi.co`, `ipwho.is`, `ip.api.skk.moe`,
+  `get.geojs.io`) only to display or verify your active exit IP. AI/social
+  unlock probes contact the selected target services only when manually
+  triggered. Catalog fallback may read `raw.githubusercontent.com` when the
+  primary control plane is unreachable. IPv4 and IPv6 checks query api.ipify.org
+  and api6.ipify.org through the selected route. An exit check can also obtain
   the approximate city and country from ipinfo.io. Periodic checks require
   enabling monitoring for that line. While monitoring is enabled, the client
-  keeps the last successful IP for that line and port in local WebView storage
-  to compare across restarts. Checks run on enablement, on observed route
-  changes, periodically and on reconnection or focus. Only cross-checked
-  results update the stored value. Disabling monitoring clears that value.
+  keeps the last successful IP and recent 30-day exit IP history for that line
+  in local WebView storage to compare across restarts. Checks run on enablement,
+  on observed route changes, and periodically. Only cross-checked results update
+  the stored value. Disabling monitoring clears the baseline value.
 - **User-confirmed exit address** is stored separately in local WebView storage
   with the line ID, proxy host and port. It remains until you remove it using
   the reference dialog for that endpoint or clear local WebView storage.

@@ -132,6 +132,24 @@ pub async fn delete_webdav_backup(filename: String) -> Result<()> {
     })
 }
 
+fn validate_backup_filename(filename: &str) -> Result<&str> {
+    let trimmed = filename.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', ':', '\0'])
+        || trimmed.contains("..")
+    {
+        return Err(anyhow!("Invalid backup filename: {filename}"));
+    }
+    let path = std::path::Path::new(trimmed);
+    let mut comps = path.components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(trimmed),
+        _ => Err(anyhow!("Invalid backup filename: {filename}")),
+    }
+}
+
 /// Backup creation strips the WebDAV credentials, so the live ones are kept.
 async fn restore_backup_archive(path: PathBuf) -> Result<()> {
     let (webdav_url, webdav_username, webdav_password) = {
@@ -144,28 +162,72 @@ async fn restore_backup_archive(path: PathBuf) -> Result<()> {
         )
     };
 
+    let _profile_write = crate::config::profiles::PROFILE_WRITE_LOCK.lock().await;
     let home_dir = app_home_dir()?;
-    AsyncHandler::spawn_blocking(move || -> Result<()> {
+    let staging_dir = home_dir.join(format!(".restore-staging-{}", crate::utils::help::get_uid("r")));
+    let staging_clone = staging_dir.clone();
+    let extract_res = AsyncHandler::spawn_blocking(move || -> Result<()> {
+        std::fs::create_dir_all(&staging_clone)?;
         let file = std::fs::File::open(&path)?;
         let mut zip = zip::ZipArchive::new(file)?;
-        zip.extract(&home_dir)?;
+        zip.extract(&staging_clone)?;
         Ok(())
     })
     .await
-    .map_err(|join| anyhow!("backup extraction task failed: {join}"))??;
+    .map_err(|join| anyhow!("backup extraction task failed: {join}"))?;
 
-    let _profile_write = crate::config::profiles::PROFILE_WRITE_LOCK.lock().await;
+    if let Err(err) = extract_res {
+        let _ = fs::remove_dir_all(&staging_dir).await;
+        return Err(err);
+    }
+
+    // Copy validated files from staging into app_home_dir after complete extraction.
+    let copy_res = {
+        let src = staging_dir.clone();
+        let dst = home_dir.clone();
+        AsyncHandler::spawn_blocking(move || -> Result<()> {
+            fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> Result<()> {
+                std::fs::create_dir_all(to)?;
+                for entry in std::fs::read_dir(from)? {
+                    let entry = entry?;
+                    let src_path = entry.path();
+                    let dst_path = to.join(entry.file_name());
+                    if entry.file_type()?.is_dir() {
+                        copy_tree(&src_path, &dst_path)?;
+                    } else {
+                        std::fs::copy(&src_path, &dst_path)?;
+                    }
+                }
+                Ok(())
+            }
+            copy_tree(&src, &dst)
+        })
+        .await
+        .map_err(|join| anyhow!("backup copy task failed: {join}"))?
+    };
+    let _ = fs::remove_dir_all(&staging_dir).await;
+    copy_res?;
+
+    // Refresh in-memory FixedIpConfig if the archive included fixed_ip.yaml.
+    let reloaded = crate::config::fixed_ip::load_fixed_ip_config().await;
+    let fixed_draft = Config::fixed_ip().await;
+    fixed_draft.edit_draft(|current| *current = reloaded);
+    fixed_draft.apply();
+
     finalize_restored_verge_config(webdav_url, webdav_username, webdav_password).await
 }
 
 #[tracing::instrument(skip_all, level = "info", fields(filename = %filename))]
 pub async fn restore_webdav_backup(filename: String) -> Result<()> {
-    let backup_storage_path = app_home_dir()
-        .map_err(|e| anyhow::anyhow!("Failed to get app home dir: {e}"))?
-        .join(filename.as_str());
-    let name = filename.clone();
+    let safe_name = validate_backup_filename(&filename)?;
+    let backup_storage_path = local_backup_dir()?
+        .join(format!(".webdav-restore-{}-{}", crate::utils::help::get_uid("w"), safe_name));
+    if let Some(parent) = backup_storage_path.parent() {
+        fs::create_dir_all(parent).await?;
+    }
+    let name = safe_name.to_owned();
     backup::WebDavClient::global()
-        .download(filename, backup_storage_path.clone())
+        .download(name.clone().into(), backup_storage_path.clone())
         .await
         .map_err(|err| {
             logging!(
@@ -325,10 +387,11 @@ pub async fn list_local_backup() -> Result<Vec<LocalBackupFile>> {
 }
 
 pub async fn delete_local_backup(filename: String) -> Result<()> {
+    let safe_name = validate_backup_filename(&filename)?;
     let backup_dir = local_backup_dir()?;
-    let target_path = backup_dir.join(filename.as_str());
+    let target_path = backup_dir.join(safe_name);
     if !target_path.exists() {
-        logging!(debug, Type::Backup, "Local backup file not found: {}", filename);
+        logging!(debug, Type::Backup, "Local backup file not found: {}", safe_name);
         return Ok(());
     }
     target_path.remove_if_exists().await?;
@@ -337,10 +400,11 @@ pub async fn delete_local_backup(filename: String) -> Result<()> {
 
 #[tracing::instrument(skip_all, level = "info", fields(filename = %filename))]
 pub async fn restore_local_backup(filename: String) -> Result<()> {
+    let safe_name = validate_backup_filename(&filename)?;
     let backup_dir = local_backup_dir()?;
-    let target_path = backup_dir.join(filename.as_str());
+    let target_path = backup_dir.join(safe_name);
     if !target_path.exists() {
-        return Err(anyhow!("Backup file not found: {}", filename));
+        return Err(anyhow!("Backup file not found: {}", safe_name));
     }
 
     restore_backup_archive(target_path).await
@@ -348,10 +412,11 @@ pub async fn restore_local_backup(filename: String) -> Result<()> {
 
 #[tracing::instrument(skip_all, level = "info", fields(filename = %filename, destination = %destination))]
 pub async fn export_local_backup(filename: String, destination: String) -> Result<()> {
+    let safe_name = validate_backup_filename(&filename)?;
     let backup_dir = local_backup_dir()?;
-    let source_path = backup_dir.join(filename.as_str());
+    let source_path = backup_dir.join(safe_name);
     if !source_path.exists() {
-        return Err(anyhow!("Backup file not found: {}", filename));
+        return Err(anyhow!("Backup file not found: {}", safe_name));
     }
 
     let dest_path = PathBuf::from(destination.as_str());

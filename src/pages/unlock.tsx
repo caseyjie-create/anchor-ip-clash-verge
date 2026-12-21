@@ -1,4 +1,4 @@
-import { Button, Typography } from '@mui/material'
+import { Button } from '@mui/material'
 import { Channel } from '@tauri-apps/api/core'
 import { useLockFn } from 'ahooks'
 import { useEffect, useRef, useState } from 'react'
@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router'
 
 import { BaseEmpty, BasePage } from '@/components/base'
+import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { AiSocialProbeCard } from '@/components/unlock/ai-social-probe-card'
 import {
   checkMediaUnlock,
@@ -196,7 +197,7 @@ const UnlockPage = () => {
 
   return (
     <BasePage
-      title="网络测试"
+      title={<WorkspaceTabs />}
       header={
         <div className="network-test-tools">
           <Button component={Link} to="/fixed-ip?step=airport" size="small">
@@ -214,22 +215,45 @@ const UnlockPage = () => {
       }
     >
       <div className="network-tests">
-        <nav aria-label="测试类别">
-          {(['all', 'social', 'media'] as const).map((key) => (
-            <Button
-              key={key}
-              size="small"
-              aria-pressed={group === key}
-              onClick={() => setGroup(key)}
-            >
-              {{ all: '全部', social: 'AI 与社媒', media: '流媒体与解锁' }[key]}
-            </Button>
-          ))}
-        </nav>
+        <div className="network-tests-top">
+          <div className="v2-segmented" role="group" aria-label="测试类别">
+            {(['all', 'social', 'media'] as const).map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={group === key}
+                onClick={() => setGroup(key)}
+              >
+                {{ all: '全部', social: 'AI 与社媒', media: '流媒体与解锁' }[key]}
+              </button>
+            ))}
+          </div>
+          {unlockItems.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <span className="v2-badge v2-badge-emerald">
+                流媒体解锁{' '}
+                {unlockItems.filter((i) => i.status === 'Yes').length} /{' '}
+                {unlockItems.length}
+              </span>
+              {unlockItems.some(
+                (i) => i.status === 'No' || i.status === 'Blocked',
+              ) && (
+                <span className="v2-badge v2-badge-rose">
+                  受限{' '}
+                  {
+                    unlockItems.filter(
+                      (i) => i.status === 'No' || i.status === 'Blocked',
+                    ).length
+                  }
+                </span>
+              )}
+            </div>
+          )}
+        </div>
         <section hidden={group === 'media'}>
           <AiSocialProbeCard />
         </section>
-        <section hidden={group === 'social'}>
+        <section className="v2-surface-card media-panel" hidden={group === 'social'}>
           <div className="test-heading">
             <div>
               <h2>流媒体与服务解锁</h2>
@@ -272,22 +296,25 @@ const UnlockPage = () => {
                       <tr key={item.name}>
                         <th scope="row">{item.name}</th>
                         <td>
-                          <Typography
-                            component="span"
-                            sx={{
-                              fontSize: 'inherit',
-                              color:
-                                color === 'default'
-                                  ? 'var(--subtle)'
-                                  : color + '.main',
-                            }}
+                          <span
+                            className={
+                              color === 'success'
+                                ? 'v2-badge v2-badge-emerald'
+                                : color === 'warning'
+                                  ? 'v2-badge v2-badge-amber'
+                                  : color === 'error'
+                                    ? 'v2-badge v2-badge-rose'
+                                    : color === 'info'
+                                      ? 'v2-badge v2-badge-cobalt'
+                                      : 'route-tag neutral'
+                            }
                           >
                             {loading
                               ? t('tests.unlock.page.actions.testing')
                               : t(
                                   STATUS_LABEL_KEYS[item.status] ?? item.status,
                                 )}
-                          </Typography>
+                          </span>
                         </td>
                         <td>{item.region || '—'}</td>
                         <td>{item.check_time || '—'}</td>

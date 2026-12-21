@@ -276,7 +276,7 @@ pub(crate) async fn before_change(
     next: &FixedIpConfig,
     recovery: bool,
 ) -> Result<Option<PendingPoint>> {
-    if recovery && fixed_ip::needs_recovery() {
+    if recovery && (fixed_ip::needs_recovery() || fixed_ip::verify_on_disk(previous).await.is_err()) {
         let source = dirs::fixed_ip_path()?;
         if fs::try_exists(&source).await? {
             let target = prepare_dir().await?.join(format!("unreadable-{}", help::get_uid("f")));
@@ -408,10 +408,18 @@ pub async fn status() -> Result<RecoveryStatus> {
 
 #[cfg(target_os = "windows")]
 pub async fn backup_before_update() -> Result<()> {
-    let _profile = config::profiles::PROFILE_WRITE_LOCK
-        .try_lock()
-        .context("正在更新订阅，请稍后重试")?;
-    let _lock = Config::try_lock_config_write()?;
+    let _profile = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        config::profiles::PROFILE_WRITE_LOCK.lock(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("正在更新订阅，请稍后重试"))?;
+    let _lock = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        Config::lock_config_write(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("正在保存配置，请稍后重试"))?;
     let fixed = Config::fixed_ip().await.data_arc();
     fixed_ip::verify_on_disk(&fixed).await?;
     if fs::try_exists(dirs::fixed_ip_path()?).await? {

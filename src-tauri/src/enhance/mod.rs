@@ -155,11 +155,8 @@ async fn collect_profile_items(profiles: &IProfiles) -> Result<RenderProfile> {
         }
     };
 
-    let merge_uid = current_item.current_merge().cloned().unwrap_or_else(|| "Merge".into());
-    let script_uid = current_item
-        .current_script()
-        .cloned()
-        .unwrap_or_else(|| "Script".into());
+    let merge_uid = current_item.current_merge().cloned();
+    let script_uid = current_item.current_script().cloned();
     let rules_uid = current_item.current_rules().cloned().unwrap_or_else(|| "Rules".into());
     let proxies_uid = current_item
         .current_proxies()
@@ -183,9 +180,19 @@ async fn collect_profile_items(profiles: &IProfiles) -> Result<RenderProfile> {
         ..
     } = default_profile();
 
+    // Never fall back per-profile merge/script to global "Merge"/"Script" or they run twice.
+    let profile_merge = merge_uid
+        .as_deref()
+        .filter(|uid| *uid != "Merge")
+        .and_then(|uid| profiles.get_item(uid).ok());
+    let profile_script = script_uid
+        .as_deref()
+        .filter(|uid| *uid != "Script")
+        .and_then(|uid| profiles.get_item(uid).ok());
+
     let (merge_item, script_item, rules_item, proxies_item, groups_item, global_merge, global_script) = tokio::join!(
-        chain_item_or_default(profiles.get_item(&merge_uid).ok(), || default_merge,),
-        chain_item_or_default(profiles.get_item(&script_uid).ok(), || default_script,),
+        chain_item_or_default(profile_merge, || default_merge,),
+        chain_item_or_default(profile_script, || default_script,),
         chain_item_or_default(profiles.get_item(&rules_uid).ok(), || default_rules,),
         chain_item_or_default(profiles.get_item(&proxies_uid).ok(), || default_proxies,),
         chain_item_or_default(profiles.get_item(&groups_uid).ok(), || default_groups,),

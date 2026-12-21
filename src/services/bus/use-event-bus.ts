@@ -20,7 +20,7 @@ export const useEventBus = (
 
   useEffect(() => {
     const revalidateKeys = (keys: readonly string[]) => {
-      void revalidateQueries(keys.map((key) => [key]))
+      void revalidateQueries(keys.flatMap((key) => [key, [key]]))
     }
     const { readPendingFailures } = reads
     const readRunState = () => {

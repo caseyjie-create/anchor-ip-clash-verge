@@ -10,7 +10,7 @@ import {
   Typography,
 } from '@mui/material'
 import { useState } from 'react'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 
 import { showNotice } from '@/services/notice-service'
 
@@ -72,6 +72,7 @@ function CityPicker({
 export function RouteLocationEditor({ route }: { route: MapRoute }) {
   const key = locationKey(route)
   const { data, mutate } = useSWR(key, read)
+  const { mutate: globalMutate } = useSWRConfig()
   const [draft, setDraft] = useState<Labels | null>(null)
   return (
     <>
@@ -109,6 +110,11 @@ export function RouteLocationEditor({ route }: { route: MapRoute }) {
                 try {
                   localStorage.setItem(key, JSON.stringify(draft))
                   void mutate(draft, false)
+                  void globalMutate(
+                    'anchor:route-places:rev',
+                    (prev: number | undefined) => (prev ?? 0) + 1,
+                    false,
+                  )
                   setDraft(null)
                 } catch {
                   showNotice.error('无法保存本机地区标注')

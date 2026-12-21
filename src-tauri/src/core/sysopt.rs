@@ -197,6 +197,48 @@ async fn disable_all_proxies(sys: Sysproxy, auto: Autoproxy) -> Result<()> {
     .await?
 }
 
+/// On Windows, check whether the OS system proxy currently points to another client's port
+/// (e.g. official Clash Verge Rev on `7897` while AnchorIP uses `17897`). When true, AnchorIP
+/// must not clear or disable the OS proxy on startup/exit.
+#[cfg(target_os = "windows")]
+async fn os_proxy_owned_by_other_client(our_port: u16, our_pac_port: Option<u16>) -> bool {
+    tokio::task::spawn_blocking(move || {
+        if let Ok(current) = Sysproxy::get_system_proxy()
+            && current.enable
+            && current.port != our_port
+        {
+            logging!(
+                info,
+                Type::Core,
+                "OS system proxy is active on port {} (not AnchorIP port {}); preserving existing proxy",
+                current.port,
+                our_port
+            );
+            return true;
+        }
+        if let Ok(current_pac) = Autoproxy::get_auto_proxy()
+            && current_pac.enable
+            && !our_pac_port.is_some_and(|p| current_pac.url.contains(&format!(":{p}/")))
+        {
+            logging!(
+                info,
+                Type::Core,
+                "OS PAC proxy is active for another URL ({}); preserving existing PAC",
+                current_pac.url
+            );
+            return true;
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn os_proxy_owned_by_other_client(_our_port: u16, _our_pac_port: Option<u16>) -> bool {
+    false
+}
+
 /// Reconcile OS and guard state while preserving the original failure.
 async fn recover_from_failed_write<Guard, Compensate, CompensateFuture>(
     error: anyhow::Error,
@@ -445,6 +487,11 @@ impl Sysopt {
             return Ok(());
         }
 
+        if !sys.enable && !auto.enable && os_proxy_owned_by_other_client(port, Some(pac_port)).await {
+            guard.set_guard_type(GuardType::None);
+            return Ok(());
+        }
+
         let apply_steps = proxy_apply_steps(sys.enable, auto.enable);
 
         // Prepare the disabled state used to compensate a partial write.
@@ -526,6 +573,16 @@ impl Sysopt {
             && drained
             && current_os_proxy_state(sys.clone(), auto.clone()).await == OsProxyState::AlreadyApplied
         {
+            return Ok(());
+        }
+
+        let our_port = if sys.port > 0 {
+            sys.port
+        } else {
+            MixedPort::desired().await
+        };
+        let our_pac_port = server::embedded_server_port().ok();
+        if os_proxy_owned_by_other_client(our_port, our_pac_port).await {
             return Ok(());
         }
 

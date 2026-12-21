@@ -24,7 +24,11 @@ pub async fn copy_clash_env() -> CmdResult {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_clash_info() -> CmdResult<ClashInfo> {
-    Ok(Config::clash().await.data_arc().get_client_info())
+    let mut info = Config::clash().await.data_arc().get_client_info();
+    if let Some(fallback_port) = crate::config::MixedPort::session_fallback() {
+        info.mixed_port = fallback_port;
+    }
+    Ok(info)
 }
 
 #[tauri::command]

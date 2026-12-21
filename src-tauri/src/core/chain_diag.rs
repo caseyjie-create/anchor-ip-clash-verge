@@ -54,9 +54,16 @@ pub struct ExitIpIntelligence {
     pub timezone_mismatch: bool,
     pub asn: Option<String>,
     pub org: Option<String>,
+    pub asn_type: Option<String>,
+    pub company_type: Option<String>,
     pub is_datacenter: Option<bool>,
     pub is_proxy: Option<bool>,
+    pub is_vpn: Option<bool>,
+    pub is_tor: Option<bool>,
     pub is_abuser: Option<bool>,
+    pub is_dual_isp: Option<bool>,
+    pub purity_score: u8,
+    pub purity_letter: String,
     pub purity_grade: PurityGrade,
     pub latency_ms: u32,
     pub provider: String,
@@ -279,26 +286,86 @@ fn classify_purity(
     PurityGrade::Unknown
 }
 
+#[allow(clippy::too_many_arguments)]
+fn compute_purity_score(
+    purity_grade: PurityGrade,
+    asn_type: Option<&str>,
+    company_type: Option<&str>,
+    is_datacenter: Option<bool>,
+    is_proxy: Option<bool>,
+    is_vpn: Option<bool>,
+    is_tor: Option<bool>,
+    is_abuser: Option<bool>,
+) -> (u8, String, Option<bool>) {
+    let is_isp_type = |v: Option<&str>| v.is_some_and(|t| t.eq_ignore_ascii_case("isp"));
+    let is_dual_isp = match (asn_type, company_type) {
+        (Some(a), Some(c)) => Some(a.eq_ignore_ascii_case("isp") && c.eq_ignore_ascii_case("isp")),
+        _ => None,
+    };
+    if matches!(purity_grade, PurityGrade::Mismatch) {
+        return (20, "F".to_owned(), is_dual_isp);
+    }
+    let mut score: i32 = match is_datacenter {
+        Some(false) => 92,
+        Some(true) => 45,
+        None => 72,
+    };
+    if is_dual_isp == Some(true) {
+        score += 8;
+    } else if is_isp_type(asn_type) || is_isp_type(company_type) {
+        score += 4;
+    } else if asn_type.is_some_and(|t| t.eq_ignore_ascii_case("hosting"))
+        || company_type.is_some_and(|t| t.eq_ignore_ascii_case("hosting"))
+    {
+        score -= 18;
+    }
+    if is_proxy == Some(true) {
+        score -= 18;
+    }
+    if is_vpn == Some(true) {
+        score -= 15;
+    }
+    if is_tor == Some(true) {
+        score -= 35;
+    }
+    if is_abuser == Some(true) {
+        score -= 30;
+    }
+    let clamped = u8::try_from(score.clamp(0, 100)).unwrap_or(0);
+    let letter = match clamped {
+        95..=100 => "A+",
+        85..=94 => "A",
+        72..=84 => "B",
+        55..=71 => "C",
+        _ => "F",
+    };
+    (clamped, letter.to_owned(), is_dual_isp)
+}
+
 async fn query_exit_intelligence(
     proxy: reqwest::Proxy,
     witness: Option<reqwest::Proxy>,
     expected_ip: &str,
 ) -> Result<ExitIpIntelligence> {
+    let has_dedicated_witness = witness.is_some();
     let client = super::exit_check::client(proxy)?;
     let alternate = witness.map(super::exit_check::client).transpose()?;
-    let (intel, witness) = tokio::join!(
+    let (intel, witness_reading) = tokio::join!(
         fetch_intelligence(&client, expected_ip),
         super::exit_check::witness(alternate.as_ref().unwrap_or(&client))
     );
     let mut intel = intel?;
-    intel.confirmed = super::exit_check::agree(intel.exit_ip.parse()?, witness.map(|value| value.ip))?;
+    if has_dedicated_witness && witness_reading.is_none() {
+        bail!("无法通过认证路由核实独立端口，请检查本地端口是否被其他程序占用");
+    }
+    intel.confirmed = super::exit_check::agree(intel.exit_ip.parse()?, witness_reading.map(|value| value.ip))?;
     Ok(intel)
 }
 
 async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Result<ExitIpIntelligence> {
     let local_offset = Local::now().format("%:z").to_string();
 
-    // Primary: api.ipapi.is (returns is_datacenter, is_proxy, is_abuser, asn, location, timezone).
+    // Primary: api.ipapi.is (returns is_datacenter, is_proxy, is_vpn, is_tor, is_abuser, asn/company type).
     let start = Instant::now();
     if let Ok(resp) = client.get("https://api.ipapi.is/").send().await
         && resp.status().is_success()
@@ -326,10 +393,30 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
             .or_else(|| json.pointer("/company/name"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
+        let asn_type = json
+            .pointer("/asn/type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let company_type = json
+            .pointer("/company/type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         let is_datacenter = json.get("is_datacenter").and_then(serde_json::Value::as_bool);
         let is_proxy = json.get("is_proxy").and_then(serde_json::Value::as_bool);
+        let is_vpn = json.get("is_vpn").and_then(serde_json::Value::as_bool);
+        let is_tor = json.get("is_tor").and_then(serde_json::Value::as_bool);
         let is_abuser = json.get("is_abuser").and_then(serde_json::Value::as_bool);
         let purity_grade = classify_purity(ip_matched, expected_ip, is_datacenter, is_abuser);
+        let (purity_score, purity_letter, is_dual_isp) = compute_purity_score(
+            purity_grade,
+            asn_type.as_deref(),
+            company_type.as_deref(),
+            is_datacenter,
+            is_proxy,
+            is_vpn,
+            is_tor,
+            is_abuser,
+        );
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
         return Ok(ExitIpIntelligence {
@@ -345,9 +432,16 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
             timezone_mismatch,
             asn,
             org,
+            asn_type,
+            company_type,
             is_datacenter,
             is_proxy,
+            is_vpn,
+            is_tor,
             is_abuser,
+            is_dual_isp,
+            purity_score,
+            purity_letter,
             purity_grade,
             latency_ms: elapsed_ms(start),
             provider: "api.ipapi.is".to_owned(),
@@ -380,6 +474,8 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
         let purity_grade = classify_purity(ip_matched, expected_ip, None, None);
+        let (purity_score, purity_letter, is_dual_isp) =
+            compute_purity_score(purity_grade, None, None, None, None, None, None, None);
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
         return Ok(ExitIpIntelligence {
@@ -395,9 +491,16 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
             timezone_mismatch,
             asn,
             org,
+            asn_type: None,
+            company_type: None,
             is_datacenter: None,
             is_proxy: None,
+            is_vpn: None,
+            is_tor: None,
             is_abuser: None,
+            is_dual_isp,
+            purity_score,
+            purity_letter,
             purity_grade,
             latency_ms: elapsed_ms(start),
             provider: "ipwho.is".to_owned(),
@@ -420,6 +523,8 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     let purity_grade = classify_purity(ip_matched, expected_ip, None, None);
+    let (purity_score, purity_letter, is_dual_isp) =
+        compute_purity_score(purity_grade, None, None, None, None, None, None, None);
     let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
     Ok(ExitIpIntelligence {
@@ -438,9 +543,16 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
         timezone_mismatch,
         asn: None,
         org: json.get("org").and_then(serde_json::Value::as_str).map(str::to_owned),
+        asn_type: None,
+        company_type: None,
         is_datacenter: None,
         is_proxy: None,
+        is_vpn: None,
+        is_tor: None,
         is_abuser: None,
+        is_dual_isp,
+        purity_score,
+        purity_letter,
         purity_grade,
         latency_ms: elapsed_ms(start),
         provider: "ipinfo.io".to_owned(),
@@ -475,9 +587,26 @@ pub async fn diagnose_fixed_ip_chain(
         };
     }
 
-    let stage2 = probe_vps_jump(config).await;
+    let stage2 = if config.skip_vps_hop {
+        HopDiagnosticStage {
+            id: "vps_jump".to_owned(),
+            title: "② 跳板 VPS 连通性".to_owned(),
+            status: StageStatus::Skipped,
+            latency_ms: None,
+            detail: "当前为免 VPS 极简模式，无需独立跳板机。".to_owned(),
+            hint: None,
+        }
+    } else {
+        probe_vps_jump(config).await
+    };
     let expected_ip = config.residential.server.trim();
-    let exit_scope = if config.use_three_hop {
+    let exit_scope = if config.skip_vps_hop {
+        if config.use_three_hop {
+            "极简两跳专线"
+        } else {
+            "直连住宅专线"
+        }
+    } else if config.use_three_hop {
         "三跳专线"
     } else {
         "两跳专线"

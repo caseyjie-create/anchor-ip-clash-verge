@@ -2,6 +2,7 @@ import type {
   FixedIpRouteProfile,
   PresetCatalogResponse,
 } from '@/services/cmds'
+import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
   connectionOutbound,
   connectionPort,
@@ -17,6 +18,8 @@ import {
   protectionRules,
   ruleDomain,
 } from '@/utils/traffic-classifier'
+
+import { entryMatchesTarget } from './line-status'
 
 function counts() {
   return {
@@ -102,6 +105,7 @@ export function protectedApps(
   catalog?: PresetCatalogResponse,
   excluded: string[] = [],
   currentEntry?: string,
+  view?: ProxyViewV1,
 ) {
   const byLeaf = indexLines(lines)
   const match = businessMatcher(byLeaf, catalog, excluded)
@@ -157,7 +161,11 @@ export function protectedApps(
     const outcome = match(row, line.id)
     add(item.business, outcome)
     const recorded = recordedEntry(chains)
-    if (outcome === 'hits' && recorded && recorded !== currentEntry)
+    if (
+      outcome === 'hits' &&
+      recorded &&
+      !entryMatchesTarget(recorded, currentEntry, view)
+    )
       item.business.previous++
     const leaf = connectionOutbound(chains)
     item.total++

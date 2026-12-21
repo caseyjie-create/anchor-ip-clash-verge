@@ -69,10 +69,14 @@ pub async fn sync_all_now() {
     let Ok(_guard) = SYNC_LOCK.try_lock() else {
         return;
     };
-    LAST_SYNC_UNIX.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
 
     let (resources_updated, presets_result) =
         tokio::join!(resources::sync_if_changed(), presets::get_preset_catalog(true));
+
+    let presets_checked = presets_result.as_ref().is_ok_and(|(resp, _)| resp.checked_remote);
+    if resources_updated || presets_checked {
+        LAST_SYNC_UNIX.store(chrono::Utc::now().timestamp(), Ordering::Relaxed);
+    }
 
     if resources_updated {
         logging!(info, Type::Network, "cloud resources catalog hot-updated; notifying UI");

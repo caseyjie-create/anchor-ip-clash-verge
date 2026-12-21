@@ -20,6 +20,18 @@ export type Place = {
 }
 export type Labels = { from?: string; to?: string }
 
+export function readSavedRoutePlaces(id = 'main'): Labels {
+  try {
+    return (
+      JSON.parse(
+        localStorage.getItem('anchor:route-places:' + (id || 'main')) ?? '{}',
+      ) ?? {}
+    )
+  } catch {
+    return {}
+  }
+}
+
 const regions: Place[] = [
   { name: '欧洲', english: 'Europe', region: 'EU', lon: 12, lat: 50 },
   { name: '日本', english: 'Japan', region: 'JP', lon: 138, lat: 36 },

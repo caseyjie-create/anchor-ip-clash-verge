@@ -2,13 +2,6 @@
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 
-  .MuiCard-root {
-    background: var(--panel);
-    border-color: var(--divider-color);
-    border-radius: 10px;
-    box-shadow: none;
-  }
-
   .MuiCardContent-root:last-child {
     padding: 16px 18px;
   }

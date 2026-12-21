@@ -10,6 +10,7 @@ import { endpointAddress } from '@/utils/connection-route'
 
 import {
   blockedRoute,
+  entryMatchesTarget,
   exitSampleKey,
   probeFor,
   sampleExit,
@@ -31,7 +32,13 @@ export function LivePath({
   const { masked } = useRoutePrivacy()
   const { entry, blocked } = useLinePath(line)
   if (blocked && !recorded) return <>当前入口不可用 · 连接记录仍保留</>
-  if (masked) return <>{entry ? '订阅中转 → ' : ''}VPS → 住宅出口</>
+  if (masked)
+    return (
+      <>
+        {entry ? '订阅中转 → ' : ''}
+        {line.skipVpsHop ? '住宅出口' : 'VPS → 住宅出口'}
+      </>
+    )
   return (
     <>
       {[
@@ -40,7 +47,7 @@ export function LivePath({
           : entry
             ? '当前策略 ' + entry
             : undefined,
-        'VPS ' + endpointAddress(line.vps),
+        line.skipVpsHop ? undefined : 'VPS ' + endpointAddress(line.vps),
         '住宅 ' + endpointAddress(line.residential),
       ]
         .filter(Boolean)
@@ -76,8 +83,9 @@ export function ExitLabel({
       : undefined
   const time = sample && new Date(sample.checkedAt).toLocaleTimeString()
   const expired = useSampleExpired(sample?.checkedAt)
+  const { proxyView } = useProxiesData()
   const { masked } = useRoutePrivacy()
-  if (recorded && recorded !== sampledTarget)
+  if (recorded && !entryMatchesTarget(recorded, sampledTarget, proxyView))
     return <span className="flight-warning">旧连接 · 出口未核实</span>
   if (blocked) return <span className="flight-warning">已阻止直连</span>
   if (!line && (!outbound || /^REJECT(-DROP)?$/i.test(outbound)))

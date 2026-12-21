@@ -536,7 +536,7 @@ fn create_subcreate_proxy_menu_item(
                     .iter()
                     .filter_map(|proxy_str| {
                         let is_selected = *proxy_str == now_proxy;
-                        let item_id = format!("proxy_{}_{}", group_name, proxy_str);
+                        let item_id = format!("proxy\x1f{group_name}\x1f{proxy_str}");
 
                         let delay_text = proxy_nodes_data
                             .proxies
@@ -1020,7 +1020,19 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                 }
             }
             MenuIds::EXIT => {
-                feat::quit().await;
+                static EXIT_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if EXIT_REQUESTED
+                    .compare_exchange(
+                        false,
+                        true,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    feat::quit().await;
+                    EXIT_REQUESTED.store(false, std::sync::atomic::Ordering::Release);
+                }
             }
             id if id.starts_with("profiles_") => {
                 let profile_index = match id.strip_prefix("profiles_") {
@@ -1029,14 +1041,12 @@ fn on_menu_event(_: &AppHandle, event: MenuEvent) {
                 };
                 feat::toggle_proxy_profile(profile_index.into()).await;
             }
-            id if id.starts_with("proxy_") => {
-                let rest = match id.strip_prefix("proxy_") {
-                    Some(r) => r,
-                    None => return,
+            id if id.starts_with("proxy\x1f") => {
+                let Some(rest) = id.strip_prefix("proxy\x1f") else {
+                    return;
                 };
-                let (group_name, proxy_name) = match rest.split_once('_') {
-                    Some((g, p)) => (g, p),
-                    None => return,
+                let Some((group_name, proxy_name)) = rest.split_once('\x1f') else {
+                    return;
                 };
                 if let Err(err) = feat::switch_proxy_node(group_name, proxy_name, false).await {
                     logging!(error, Type::Tray, "Failed to switch proxy: {err:#}");

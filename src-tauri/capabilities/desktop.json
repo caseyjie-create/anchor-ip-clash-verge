@@ -24,7 +24,20 @@
     "http:allow-fetch",
     {
       "identifier": "http:default",
-      "allow": [{ "url": "https://*/*" }, { "url": "http://*/*" }]
+      "allow": [
+        { "url": "https://api.anchor-ip.cc/**" },
+        { "url": "https://dl.anchor-ip.cc/**" },
+        { "url": "https://ipinfo.io/**" },
+        { "url": "https://api.ip.sb/**" },
+        { "url": "https://api.ipify.org/**" },
+        { "url": "https://api6.ipify.org/**" },
+        { "url": "https://api.ipapi.is/**" },
+        { "url": "https://ipwho.is/**" },
+        { "url": "https://ip.api.skk.moe/**" },
+        { "url": "https://get.geojs.io/**" },
+        { "url": "https://github.com/**" },
+        { "url": "https://raw.githubusercontent.com/**" }
+      ]
     },
     "mihomo:default"
   ]

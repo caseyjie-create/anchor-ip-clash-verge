@@ -3,69 +3,83 @@ import { Rule } from 'tauri-plugin-mihomo-api'
 
 const Item = styled(Box)(({ theme }) => ({
   display: 'flex',
-  padding: '4px 16px',
+  alignItems: 'center',
+  gap: 12,
+  padding: '8px 16px',
   color: theme.palette.text.primary,
+  transition: 'background-color .12s',
+  '&:hover': {
+    backgroundColor: 'var(--v2-surface-subtle, var(--background-color))',
+  },
 }))
-
-const COLOR = [
-  'primary',
-  'secondary',
-  'info.main',
-  'warning.main',
-  'success.main',
-]
 
 interface Props {
   value: Rule
   lineNo: number
 }
 
-const parseColor = (text: string) => {
-  if (text === 'REJECT' || text === 'REJECT-DROP') return 'error.main'
-  if (text === 'DIRECT') return 'text.primary'
-
-  let sum = 0
-  for (let i = 0; i < text.length; i++) {
-    sum += text.charCodeAt(i)
-  }
-  return COLOR[sum % COLOR.length]
+const targetBadgeClass = (proxy: string) => {
+  if (proxy === 'REJECT' || proxy === 'REJECT-DROP') return 'v2-badge v2-badge-rose'
+  if (proxy === 'DIRECT') return 'v2-badge v2-badge-amber'
+  if (proxy === '固定住宅IP' || proxy.startsWith('固定IP·'))
+    return 'v2-badge v2-badge-emerald'
+  return 'v2-badge v2-badge-cobalt'
 }
 
 const RuleItem = (props: Props) => {
   const { value, lineNo } = props
+  const ruleType =
+    typeof value.type === 'string' ? value.type : value.type.Unknown
 
   return (
-    <Item sx={{ borderBottom: '1px solid var(--divider-color)' }}>
+    <Item sx={{ borderBottom: '1px solid var(--v2-border, var(--divider-color))' }}>
       <Typography
         color="text.secondary"
-        variant="body2"
-        sx={{ lineHeight: 2, minWidth: 30, mr: 2.25, textAlign: 'center' }}
+        variant="caption"
+        sx={{
+          minWidth: 36,
+          textAlign: 'right',
+          fontFamily: 'Consolas, monospace',
+          fontVariantNumeric: 'tabular-nums',
+        }}
       >
         {lineNo}
       </Typography>
 
-      <Box sx={{ userSelect: 'text' }}>
-        <Typography component="h6" variant="subtitle1" color="text.primary">
+      <Box sx={{ flex: 1, minWidth: 0, userSelect: 'text' }}>
+        <Typography
+          variant="body2"
+          color="text.primary"
+          noWrap
+          title={value.payload || '-'}
+          sx={{
+            fontFamily: 'Consolas, ui-monospace, monospace',
+            fontWeight: 600,
+          }}
+        >
           {value.payload || '-'}
         </Typography>
-
-        <Typography
-          component="span"
-          variant="body2"
-          color="text.secondary"
-          sx={{ mr: 3, minWidth: 120, display: 'inline-block' }}
-        >
-          {typeof value.type === 'string' ? value.type : value.type.Unknown}
-        </Typography>
-
-        <Typography
-          component="span"
-          variant="body2"
-          color={parseColor(value.proxy)}
-        >
-          {value.proxy}
-        </Typography>
       </Box>
+
+      <Typography
+        component="span"
+        variant="caption"
+        color="text.secondary"
+        sx={{
+          px: 0.9,
+          py: 0.25,
+          borderRadius: 1,
+          bgcolor: 'var(--v2-surface-subtle, var(--background-color))',
+          border: '1px solid var(--v2-border, var(--divider-color))',
+          fontFamily: 'Consolas, monospace',
+          fontSize: 11,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {ruleType}
+      </Typography>
+
+      <span className={targetBadgeClass(value.proxy)}>{value.proxy}</span>
     </Item>
   )
 }

@@ -1,10 +1,30 @@
+use parking_lot::Mutex;
 use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value};
 use std::collections::BTreeMap;
 use std::net::TcpListener;
+use std::sync::LazyLock;
 
 const PREFIX: &str = "AnchorIP_Check_";
 const GUARD: &str = "NOT,((OR,((DOMAIN,ipinfo.io),(DOMAIN,api.ip.sb),(DOMAIN,api.ipify.org),(DOMAIN,api6.ipify.org),(DOMAIN,api.ipapi.is),(DOMAIN,ipwho.is)))),REJECT";
+
+struct CachedProbeIdentity {
+    port: u16,
+    name: String,
+    password: String,
+    targets: Vec<String>,
+}
+
+static SESSION_PROBE: LazyLock<Mutex<Option<CachedProbeIdentity>>> = LazyLock::new(|| Mutex::new(None));
+
+fn port_collides(config: &Mapping, port: u16) -> bool {
+    config
+        .get("listeners")
+        .and_then(Value::as_sequence)
+        .is_some_and(|list| list.iter().any(|l| l["port"].as_u64() == Some(u64::from(port))))
+        || crate::core::listener::proxy_listener_keys()
+            .any(|key| config.get(key).and_then(Value::as_u64) == Some(u64::from(port)))
+}
 
 fn proxies(config: &Mapping) -> &[Value] {
     config
@@ -15,41 +35,68 @@ fn proxies(config: &Mapping) -> &[Value] {
 
 // One private HTTP listener routes only exit checks. Its rules never change the application's default route.
 pub(crate) fn attach(config: &mut Mapping) {
+    if proxies(config).is_empty()
+        || config.get("sub-rules").is_some_and(|v| !v.is_mapping() && !v.is_null())
+        || config
+            .get("listeners")
+            .is_some_and(|v| !v.is_sequence() && !v.is_null())
+    {
+        return;
+    }
+    if config.get("sub-rules").is_some_and(Value::is_null) {
+        config.remove("sub-rules");
+    }
+    if config.get("listeners").is_some_and(Value::is_null) {
+        config.remove("listeners");
+    }
     let nodes = proxies(config);
-    if nodes.is_empty()
-        || config.get("sub-rules").is_some_and(|v| !v.is_mapping())
-        || config.get("listeners").is_some_and(|v| !v.is_sequence())
-    {
-        return;
-    }
-    let Ok(socket) = TcpListener::bind(("127.0.0.1", 0)) else {
-        return;
+    let targets: Vec<String> = std::iter::once("DIRECT")
+        .chain(nodes.iter().filter_map(|v| v["name"].as_str()))
+        .filter(|target| {
+            !target.is_empty()
+                && target.trim() == *target
+                && !target.contains([',', '\r', '\n'])
+                && *target != "US_VPS_Jump"
+                && !target.starts_with("AnchorIP_VPS_")
+        })
+        .map(str::to_owned)
+        .collect();
+
+    // Reuse the session's probe listener identity when the target list and port are unchanged so
+    // `LAST_VALIDATED` and `RUNTIME_YAML_CACHE` stay warm across idempotent config regenerations.
+    let (port, name, password) = {
+        let mut slot = SESSION_PROBE.lock();
+        let reuse = slot
+            .as_ref()
+            .filter(|cached| cached.targets == targets && !port_collides(config, cached.port))
+            .map(|cached| (cached.port, cached.name.clone(), cached.password.clone()));
+        if let Some(found) = reuse {
+            found
+        } else {
+            let Ok(socket) = TcpListener::bind(("127.0.0.1", 0)) else {
+                return;
+            };
+            let Ok(addr) = socket.local_addr() else { return };
+            let port = addr.port();
+            drop(socket);
+            if port_collides(config, port) {
+                return;
+            }
+            let name = format!("{PREFIX}{}", nanoid::nanoid!());
+            let password = nanoid::nanoid!(32);
+            *slot = Some(CachedProbeIdentity {
+                port,
+                name: name.clone(),
+                password: password.clone(),
+                targets: targets.clone(),
+            });
+            drop(slot);
+            (port, name, password)
+        }
     };
-    let Ok(addr) = socket.local_addr() else { return };
-    let port = addr.port();
-    if config
-        .get("listeners")
-        .and_then(Value::as_sequence)
-        .is_some_and(|list| list.iter().any(|l| l["port"].as_u64() == Some(u64::from(port))))
-        || crate::core::listener::proxy_listener_keys()
-            .any(|key| config.get(key).and_then(Value::as_u64) == Some(u64::from(port)))
-    {
-        return;
-    }
-    let name = format!("{PREFIX}{}", nanoid::nanoid!());
-    let password = nanoid::nanoid!(32);
     let mut users = Vec::new();
     let mut rules = vec![Value::from(GUARD), Value::from("NOT,((DST-PORT,443)),REJECT")];
-    let targets = std::iter::once("DIRECT").chain(nodes.iter().filter_map(|v| v["name"].as_str()));
-    for target in targets {
-        if target.is_empty()
-            || target.trim() != target
-            || target.contains([',', '\r', '\n'])
-            || target == "US_VPS_Jump"
-            || target.starts_with("AnchorIP_VPS_")
-        {
-            continue;
-        }
+    for target in &targets {
         let user = format!("p{}", users.len());
         rules.push(Value::from(format!("IN-USER,{user},{target}")));
         let mut account = Mapping::new();
@@ -151,20 +198,33 @@ pub(crate) fn route_proxy(config: &Mapping, revision: &str, target: &str) -> Opt
     Some((proxy, expected.trim().to_owned()))
 }
 
+#[cfg(test)]
 pub(crate) fn pinned_target(config: &Mapping, port: u16, target: &str) -> Option<String> {
+    pinned_listener(config, port, target).map(|(expected, _)| expected)
+}
+
+pub(crate) fn pinned_listener(
+    config: &Mapping,
+    port: u16,
+    target: &str,
+) -> Option<(String, Option<(String, String)>)> {
     let name = format!("AnchorIP_In_{port}");
-    config.get("listeners")?.as_sequence()?.iter().find(|v| {
+    let entry = config.get("listeners")?.as_sequence()?.iter().find(|v| {
         v["name"] == name
-            && v["listen"] == "127.0.0.1"
+            && (v["listen"] == "127.0.0.1" || v["listen"] == "0.0.0.0")
             && v["proxy"] == target
             && v["port"].as_u64() == Some(u64::from(port))
     })?;
-    Some(
-        proxies(config).iter().find(|v| v["name"] == target)?["server"]
-            .as_str()?
-            .trim()
-            .to_owned(),
-    )
+    let auth = entry
+        .get("users")
+        .and_then(Value::as_sequence)
+        .and_then(|users| users.first())
+        .and_then(|u| Some((u["username"].as_str()?.to_owned(), u["password"].as_str()?.to_owned())));
+    let expected = proxies(config).iter().find(|v| v["name"] == target)?["server"]
+        .as_str()?
+        .trim()
+        .to_owned();
+    Some((expected, auth))
 }
 
 fn blocked_entry(value: &str) -> bool {

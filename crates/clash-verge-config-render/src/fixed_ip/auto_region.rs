@@ -1,8 +1,8 @@
 use super::{FirstHopRegionSelection, eligible_first_hop};
 use serde_yaml_ng::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, RwLock};
 
 pub(super) const PREFIX: &str = "AnchorIP_Auto_";
 
@@ -86,7 +86,22 @@ fn guard_substrings(pattern: &mut String, name: &str, own: &[String]) {
     }
 }
 
+static REGION_FILTER_CACHE: LazyLock<RwLock<HashMap<String, String>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
+
 fn region_filter(code: &str) -> String {
+    if let Ok(cache) = REGION_FILTER_CACHE.read()
+        && let Some(cached) = cache.get(code)
+    {
+        return cached.clone();
+    }
+    let computed = compute_region_filter(code);
+    if let Ok(mut cache) = REGION_FILTER_CACHE.write() {
+        cache.insert(code.to_owned(), computed.clone());
+    }
+    computed
+}
+
+fn compute_region_filter(code: &str) -> String {
     let (label, names, _) = &REGIONS[code];
     let own = std::iter::once(label)
         .chain(names)
@@ -104,10 +119,15 @@ fn region_filter(code: &str) -> String {
             .chain(std::iter::once(title))
             .chain(aliases)
         {
+            // Common airport/protocol abbreviations (LA=Los Angeles, SS=Shadowsocks, WS=WebSocket,
+            // CF=Cloudflare, TV/IO/AI/ME/IN/ID) must not be treated as conflicting foreign country codes.
+            if country != code && matches!(name, "LA" | "SS" | "WS" | "CF" | "TV" | "IO" | "AI" | "ME" | "TO") {
+                continue;
+            }
             let mut pattern = match name {
                 "CN" => "CN(?!2)".to_owned(),
                 "TV" => continue,
-                "NO" => r"NO(?!\s+(?:ping|proxy|delay|available))".to_owned(),
+                "NO" => r"NO(?![.\s]*(?:\d|ping|proxy|delay|available))".to_owned(),
                 _ => literal(name),
             };
             if country != code {
@@ -155,23 +175,25 @@ fn exact_node(name: &str) -> String {
 fn pool_filter(pool: &[FirstHopRegionSelection]) -> String {
     pool.iter()
         .map(|part| {
-            let region = region_filter(&part.region);
             if part.nodes.is_empty() {
-                return region;
+                return region_filter(&part.region);
             }
+            // Exact node names were already validated and chosen by the user; avoid duplicating
+            // the full 220-region conflict alternation for every explicit node bucket.
             let names = part
                 .nodes
                 .iter()
                 .map(|name| exact_node(name))
                 .collect::<Vec<_>>()
                 .join("|");
-            format!(r"(?=(?-i:{names})\z){region}")
+            format!(r"(?=(?-i:{names})\z)")
         })
         .collect::<Vec<_>>()
         .join("|")
 }
 
 const INFO: &str = r"套餐(?:到期|重置|剩余|有效|流量)|订阅(?:获取|更新|到期|地址|链接)|剩余流量|流量(?:剩余|重置|用尽|已用)|到期(?:时间|日期)|官网地址|traffic\s*(?:left|reset)|expire[sd]?\s*[:：]";
+const DOMAIN_SPAM: &str = r"[a-z0-9_-]+\.(?:com|net|org|io|cc|cn|me|xyz|top|vip|site|app|dev|club|info|shop|link|live|pro)\b";
 
 #[derive(Default)]
 pub(super) struct Groups(BTreeMap<String, Value>);
@@ -202,7 +224,7 @@ impl Groups {
             };
             // Exclusions belong in the positive filter. Mihomo can probe a proxy before applying exclude-filter.
             let filter = format!(
-                r"(?i)^(?!AnchorIP_|US_VPS_Jump|Residential_ISP|\s)(?!.*(?:\s\z|://|[a-z0-9_-]+\.[a-z]{{2,}}\b|{INFO}))(?:{include}).+"
+                r"(?i)^(?!AnchorIP_|US_VPS_Jump|Residential_ISP|\s)(?!.*(?:\s\z|://|{DOMAIN_SPAM}|{INFO}))(?:{include}).+"
             );
             let group = serde_json::json!({
                 "name": name,

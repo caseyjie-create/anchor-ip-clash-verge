@@ -151,58 +151,75 @@ export const useCustomTheme = () => {
   const theme = useMemo(() => {
     const setting = theme_setting || {}
     const dt = mode === 'light' ? defaultTheme : defaultDarkTheme
-    const surface = mode === 'light' ? '#ffffff' : '#192333'
-    const divider = mode === 'light' ? '#E3EAF3' : '#2B3A4F'
+    const surface = mode === 'light' ? '#ffffff' : '#131e30'
+    const canvas = mode === 'light' ? '#f4f7fb' : '#0b1322'
+    const surfaceSubtle = mode === 'light' ? '#f8fafc' : '#19263b'
+    const sidebarBg = mode === 'light' ? '#eef3f9' : '#0e1726'
+    const divider = mode === 'light' ? '#e2eaf4' : '#23334b'
+    const borderStrong = mode === 'light' ? '#c7d6ea' : '#344a69'
+    const shadowSm =
+      mode === 'light'
+        ? '0 1px 3px rgba(15, 23, 42, 0.04)'
+        : '0 2px 6px rgba(0, 0, 0, 0.28)'
+    const shadowMd =
+      mode === 'light'
+        ? '0 6px 20px rgba(15, 23, 42, 0.06)'
+        : '0 6px 24px rgba(0, 0, 0, 0.36)'
     const components: MuiTheme['components'] = {
       MuiButton: {
         defaultProps: { disableElevation: true },
         styleOverrides: {
-          root: { textTransform: 'none', borderRadius: 6, fontWeight: 550 },
+          root: { textTransform: 'none', borderRadius: 8, fontWeight: 600 },
         },
       },
       MuiTab: {
         styleOverrides: {
           root: {
-            minHeight: 40,
+            minHeight: 38,
             textTransform: 'none',
             fontSize: 13,
-            fontWeight: 550,
+            fontWeight: 600,
           },
         },
       },
-      MuiTabs: { styleOverrides: { root: { minHeight: 40 } } },
+      MuiTabs: { styleOverrides: { root: { minHeight: 38 } } },
       MuiCard: {
         styleOverrides: {
           root: {
             backgroundImage: 'none',
-            borderRadius: 9,
+            borderRadius: 12,
             border: '1px solid ' + divider,
+            boxShadow: shadowSm,
           },
         },
       },
       MuiPopover: {
         styleOverrides: {
           paper: {
-            borderRadius: 10,
+            borderRadius: 12,
             border: '1px solid ' + divider,
             backgroundImage: 'none',
             boxShadow:
               mode === 'light'
                 ? '0 8px 28px rgba(26,48,80,.14)'
-                : '0 8px 28px rgba(0,0,0,.34)',
+                : '0 8px 28px rgba(0,0,0,.38)',
           },
         },
       },
       MuiMenuItem: { styleOverrides: { root: { fontSize: 14 } } },
-      MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 6 } } },
+      MuiOutlinedInput: { styleOverrides: { root: { borderRadius: 8 } } },
       MuiTableCell: {
         styleOverrides: {
-          head: { backgroundColor: dt.background_color, fontWeight: 600 },
+          head: { backgroundColor: surfaceSubtle, fontWeight: 650 },
         },
       },
       MuiDialog: {
         styleOverrides: {
-          paper: { borderRadius: 12, backgroundImage: 'none' },
+          paper: {
+            borderRadius: 14,
+            border: '1px solid ' + divider,
+            backgroundImage: 'none',
+          },
         },
       },
     }
@@ -267,14 +284,28 @@ export const useCustomTheme = () => {
 
     const rootEle = document.documentElement
     if (rootEle) {
+      rootEle.style.setProperty('color-scheme', mode)
       const backgroundColor = dt.background_color
       const selectColor = mode === 'light' ? '#f5f5f5' : '#3E3E3E'
       const scrollColor = mode === 'light' ? '#90939980' : '#555555'
       rootEle.style.setProperty('--divider-color', divider)
       rootEle.style.setProperty('--panel', surface)
+      rootEle.style.setProperty('--v2-canvas', canvas)
+      rootEle.style.setProperty('--v2-surface', surface)
+      rootEle.style.setProperty('--v2-surface-subtle', surfaceSubtle)
+      rootEle.style.setProperty(
+        '--v2-surface-tint',
+        mode === 'light' ? '#edf4fe' : 'rgba(36, 87, 203, 0.16)',
+      )
+      rootEle.style.setProperty('--v2-sidebar-bg', sidebarBg)
+      rootEle.style.setProperty('--v2-border', divider)
+      rootEle.style.setProperty('--v2-border-strong', borderStrong)
+      rootEle.style.setProperty('--v2-shadow-sm', shadowSm)
+      rootEle.style.setProperty('--v2-shadow-md', shadowMd)
+      rootEle.style.setProperty('--page-gutter', 'clamp(18px, 2.4vw, 32px)')
       rootEle.style.setProperty(
         '--sky',
-        mode === 'light' ? '#ECF4FD' : '#203550',
+        mode === 'light' ? '#ECF4FD' : '#1B2D47',
       )
       rootEle.style.setProperty(
         '--coast',
@@ -296,13 +327,10 @@ export const useCustomTheme = () => {
         alpha(muiTheme.palette.primary.main, 0.1),
       )
       rootEle.style.setProperty('--window-border-color', divider)
-      rootEle.style.setProperty(
-        '--scrollbar-bg',
-        mode === 'light' ? '#f1f1f1' : '#2E303D',
-      )
+      rootEle.style.setProperty('--scrollbar-bg', 'transparent')
       rootEle.style.setProperty(
         '--scrollbar-thumb',
-        mode === 'light' ? '#c1c1c1' : '#555555',
+        mode === 'light' ? 'rgba(100, 116, 139, 0.35)' : 'rgba(148, 163, 184, 0.32)',
       )
       rootEle.style.setProperty(
         '--user-background-image',

@@ -150,6 +150,9 @@ export const useTrafficLedgerCollector = () => {
       const { lane, groupLabel } = classifyConnectionChains(conn.chains)
       const isNewReject = lane === 'reject' && !prev?.countedReject
 
+      // Refresh Map recency on every update so active long-lived connections are never
+      // evicted ahead of short-lived closed connections when saving the 500-entry watermark window.
+      seen.delete(conn.id)
       seen.set(conn.id, {
         upload: up,
         download: down,
@@ -222,7 +225,7 @@ export const useTrafficLedgerCollector = () => {
           ({ value: snap }) => {
             retry = undefined
             savePersistedWatermarks(batch.seen)
-            void revalidateQueries([['getTrafficLedger']])
+            void revalidateQueries(['getTrafficLedger'])
             const used =
               snap.monthly.residential.upload +
               snap.monthly.residential.download

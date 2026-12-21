@@ -1,5 +1,5 @@
 import { GitHub, HelpOutlineRounded } from '@mui/icons-material'
-import { Box, ButtonGroup, IconButton, Grid } from '@mui/material'
+import { Box, IconButton, Grid, Stack, Tooltip, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useTranslation } from 'react-i18next'
 import { useLocation } from 'react-router'
@@ -11,11 +11,16 @@ import SettingSystem from '@/components/setting/setting-system'
 import SettingVergeAdvanced from '@/components/setting/setting-verge-advanced'
 import SettingVergeBasic from '@/components/setting/setting-verge-basic'
 import { SettingsSearch } from '@/components/setting/settings-search'
+import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
+import { useSystemState } from '@/hooks/use-system-state'
 import { showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
+import { version } from '@root/package.json'
 
 const SettingPage = () => {
   const { t } = useTranslation()
+  const { runningMode } = useSystemState()
+  const mixedPort = useDisplayedMixedPort()
 
   const onError = (err: any) => {
     showNotice.error(err)
@@ -58,32 +63,81 @@ const SettingPage = () => {
                   new URLSearchParams(location.search).get('recovery') === '1'
                 }
               />
-              <ButtonGroup
-                variant="contained"
-                aria-label={t('settings.page.actionsGroupLabel')}
-              >
+              <Tooltip title={t('settings.page.actions.manual')}>
                 <IconButton
-                  size="medium"
+                  size="small"
                   color="inherit"
-                  title={t('settings.page.actions.manual')}
+                  aria-label={t('settings.page.actions.manual')}
                   onClick={toGithubDoc}
                 >
-                  <HelpOutlineRounded fontSize="inherit" />
+                  <HelpOutlineRounded fontSize="small" />
                 </IconButton>
-
+              </Tooltip>
+              <Tooltip title={t('settings.page.actions.github')}>
                 <IconButton
-                  size="medium"
+                  size="small"
                   color="inherit"
-                  title={t('settings.page.actions.github')}
+                  aria-label={t('settings.page.actions.github')}
                   onClick={toGithubRepo}
                 >
-                  <GitHub fontSize="inherit" />
+                  <GitHub fontSize="small" />
                 </IconButton>
-              </ButtonGroup>
+              </Tooltip>
             </Box>
           }
         >
           {results}
+          {!hidden && (
+            <Box
+              className="v2-surface-card"
+              sx={{
+                p: 2,
+                mb: 2,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 1.5,
+              }}
+            >
+              <Stack spacing={0.5}>
+                <Stack
+                  direction="row"
+                  spacing={0.85}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>
+                    AnchorIP 运行状态与共存隔离
+                  </Typography>
+                  <span
+                    className={
+                      runningMode === 'Sidecar'
+                        ? 'v2-badge v2-badge-emerald'
+                        : runningMode === 'Service'
+                          ? 'v2-badge v2-badge-cobalt'
+                          : 'v2-badge v2-badge-amber'
+                    }
+                  >
+                    {runningMode === 'Sidecar'
+                      ? '安全共存 · 独立 Sidecar 内核'
+                      : runningMode === 'Service'
+                        ? '系统服务模式 (TUN)'
+                        : '内核待就绪'}
+                  </span>
+                  <span className="v2-badge v2-badge-violet">
+                    混合端口 :{mixedPort}
+                  </span>
+                  <span className="v2-badge v2-badge-cyan">v{version}</span>
+                </Stack>
+                <Typography variant="caption" color="text.secondary">
+                  {runningMode === 'Sidecar'
+                    ? '当前以独立命名管道与独立端口运行，与本机原版 Clash Verge Rev 零冲突共存，不抢占其服务或系统代理。'
+                    : '当前正在使用系统服务模式运行核心；如需与原版 Clash Verge 共存，关闭 TUN 模式即可自动切回独立 Sidecar。'}
+                </Typography>
+              </Stack>
+            </Box>
+          )}
           <Grid
             container
             className="preference-columns"
@@ -92,18 +146,18 @@ const SettingPage = () => {
             sx={{ display: hidden ? 'none' : undefined }}
           >
             <Grid size={6}>
-              <Box>
+              <Box className="v2-settings-card">
                 <SettingSystem onError={onError} />
               </Box>
-              <Box>
+              <Box className="v2-settings-card">
                 <SettingClash onError={onError} />
               </Box>
             </Grid>
             <Grid size={6}>
-              <Box>
+              <Box className="v2-settings-card">
                 <SettingVergeBasic onError={onError} />
               </Box>
-              <Box>
+              <Box className="v2-settings-card">
                 <SettingVergeAdvanced onError={onError} />
               </Box>
             </Grid>

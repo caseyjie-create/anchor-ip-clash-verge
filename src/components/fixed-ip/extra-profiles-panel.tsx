@@ -2,6 +2,8 @@ import {
   AddRounded,
   ContentPasteGoRounded,
   DeleteOutlineRounded,
+  DevicesRounded,
+  PlaylistAddRounded,
 } from '@mui/icons-material'
 import {
   Box,
@@ -47,6 +49,10 @@ interface ExtraProfilesPanelProps {
   defaultFirstHop: string
   defaultRegion?: string
   defaultPool?: FixedIpRouteProfile['firstHopPool']
+  defaultSkipVpsHop?: boolean
+  onOpenBatchModal?: () => void
+  onOpenMultiDevice?: (line: FixedIpRouteProfile) => void
+  onOpenCliGuard?: (line: FixedIpRouteProfile) => void
   onChange: (next: FixedIpRouteProfile[]) => void
 }
 
@@ -55,6 +61,7 @@ const createEmptyProfile = (
   defaultFirstHop: string,
   firstHopRegion?: string,
   firstHopPool?: FixedIpRouteProfile['firstHopPool'],
+  skipVpsHop = true,
 ): FixedIpRouteProfile => {
   const usedNames = new Set(existing.map((p) => p.name.trim()))
   let num = existing.length + 1
@@ -65,7 +72,9 @@ const createEmptyProfile = (
     id: `region-${Date.now().toString(36).slice(-4)}-${num}`,
     name: `地区专线 ${num}`,
     enabled: true,
+    localPortAllowLan: false,
     useThreeHop: true,
+    skipVpsHop,
     firstHopTarget:
       firstHopRegion || firstHopPool ? '' : defaultFirstHop || 'PROXY',
     firstHopRegion,
@@ -151,6 +160,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
         defaultFirstHop,
         props.defaultRegion,
         props.defaultPool,
+        props.defaultSkipVpsHop ?? true,
       ),
     ])
   }
@@ -214,14 +224,26 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
             </p>
           )}
         </div>
-        <Button
-          size="small"
-          variant="contained"
-          startIcon={<AddRounded />}
-          onClick={handleAdd}
-        >
-          添加专线
-        </Button>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          {props.onOpenBatchModal && (
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<PlaylistAddRounded />}
+              onClick={props.onOpenBatchModal}
+            >
+              批量导入住宅 IP / 导出指纹浏览器
+            </Button>
+          )}
+          <Button
+            size="small"
+            variant="contained"
+            startIcon={<AddRounded />}
+            onClick={handleAdd}
+          >
+            添加专线
+          </Button>
+        </Stack>
       </div>
 
       {profiles.map((profile, idx) => (
@@ -280,6 +302,16 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                   sx={{ flexWrap: 'wrap' }}
                 >
                   <RouteLocationEditor route={profile} />
+                  {props.onOpenMultiDevice && profile.residential.server.trim() && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      startIcon={<DevicesRounded fontSize="small" />}
+                      onClick={() => props.onOpenMultiDevice?.(profile)}
+                    >
+                      多设备导出
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     variant="outlined"
@@ -304,8 +336,19 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                   <LocalPortField
                     profileId={profile.id}
                     port={profile.localPort}
+                    allowLan={profile.localPortAllowLan}
+                    username={profile.localPortUsername ?? ''}
+                    password={profile.localPortPassword ?? ''}
                     onChange={(localPort) =>
                       handleUpdate(idx, (prev) => ({ ...prev, localPort }))
+                    }
+                    onChangeSettings={(patch) =>
+                      handleUpdate(idx, (prev) => ({ ...prev, ...patch }))
+                    }
+                    onOpenCliGuard={
+                      props.onOpenCliGuard
+                        ? () => props.onOpenCliGuard?.(profile)
+                        : undefined
                     }
                   />
                 </Grid>
@@ -316,37 +359,53 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     useFlexGap
                     sx={{ alignItems: 'center', flexWrap: 'wrap' }}
                   >
-                    <FormControlLabel
-                      control={
-                        <Switch
+                    <TextField
+                      select
+                      size="small"
+                      label="链路模式"
+                      value={
+                        profile.useThreeHop && profile.skipVpsHop
+                          ? 'novps'
+                          : profile.useThreeHop
+                            ? 'three'
+                            : 'direct_vps'
+                      }
+                      onChange={(e) => {
+                        const mode = e.target.value
+                        handleUpdate(idx, (prev) => ({
+                          ...prev,
+                          useThreeHop: mode !== 'direct_vps',
+                          skipVpsHop: mode === 'novps',
+                        }))
+                      }}
+                      sx={{ minWidth: 230 }}
+                    >
+                      <MenuItem value="novps">
+                        免 VPS 极简两跳（订阅 → 住宅 IP）
+                      </MenuItem>
+                      <MenuItem value="three">
+                        三跳白名单（订阅 → VPS → 住宅 IP）
+                      </MenuItem>
+                      <MenuItem value="direct_vps">
+                        直连跳板两跳（本机 → VPS → 住宅 IP）
+                      </MenuItem>
+                    </TextField>
+                    {!profile.skipVpsHop && (
+                      <>
+                        <Button
                           size="small"
-                          checked={profile.useThreeHop}
-                          onChange={(e) =>
-                            handleUpdate(idx, (prev) => ({
-                              ...prev,
-                              useThreeHop: e.target.checked,
-                            }))
-                          }
-                        />
-                      }
-                      label={
-                        profile.useThreeHop
-                          ? '三跳 · 经订阅节点中转'
-                          : '两跳 · 本机直连 VPS'
-                      }
-                    />
-                    <Button
-                      size="small"
-                      onClick={() => props.openVps(profile.id, 'deploy')}
-                    >
-                      一键部署 VPS
-                    </Button>
-                    <Button
-                      size="small"
-                      onClick={() => props.openVps(profile.id, 'maintain')}
-                    >
-                      VPS 运维
-                    </Button>
+                          onClick={() => props.openVps(profile.id, 'deploy')}
+                        >
+                          一键部署 VPS
+                        </Button>
+                        <Button
+                          size="small"
+                          onClick={() => props.openVps(profile.id, 'maintain')}
+                        >
+                          VPS 运维
+                        </Button>
+                      </>
+                    )}
                   </Stack>
                   {profile.useThreeHop && (
                     <FirstHopPicker
@@ -363,8 +422,9 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     color="text.secondary"
                     sx={{ mt: 1 }}
                   >
-                    多条专线可共用一台
-                    VPS。填写已有跳板的地址、端口和凭据即可，重复部署可能让其他专线断开。
+                    {profile.skipVpsHop
+                      ? '免 VPS 模式直接由订阅节点链式连接账密静态住宅代理，无需购买或维护中转 VPS。'
+                      : '多条专线可共用一台 VPS。填写已有跳板的地址、端口和凭据即可，重复部署可能让其他专线断开。'}
                   </Typography>
                   <ProtectionChoice
                     line={profile}
@@ -376,88 +436,92 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     }
                   />
                 </Grid>
-                <Grid size={{ xs: 4, sm: 2 }}>
-                  <TextField
-                    select
-                    size="small"
-                    fullWidth
-                    label="跳板协议"
-                    value={profile.vps.proxyType}
-                    onChange={(e) =>
-                      handleUpdate(idx, (prev) => ({
-                        ...prev,
-                        vps: {
-                          ...prev.vps,
-                          proxyType: e.target.value as HopProxyType,
-                        },
-                      }))
-                    }
-                  >
-                    <MenuItem value="socks5">SOCKS5</MenuItem>
-                    <MenuItem value="http">HTTP</MenuItem>
-                  </TextField>
-                </Grid>
-                <Grid size={{ xs: 8, sm: 4 }}>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    label="跳板地址"
-                    value={profile.vps.server}
-                    onChange={(e) =>
-                      handleUpdate(idx, (prev) => ({
-                        ...prev,
-                        vps: { ...prev.vps, server: e.target.value },
-                      }))
-                    }
-                  />
-                </Grid>
-                <Grid size={{ xs: 4, sm: 2 }}>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    type="number"
-                    label="VPS 端口"
-                    value={profile.vps.port || ''}
-                    onChange={(e) =>
-                      handleUpdate(idx, (prev) => ({
-                        ...prev,
-                        vps: {
-                          ...prev.vps,
-                          port: Number.parseInt(e.target.value, 10) || 0,
-                        },
-                      }))
-                    }
-                  />
-                </Grid>
-                <Grid size={{ xs: 4, sm: 2 }}>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    label="VPS 用户"
-                    value={profile.vps.username ?? ''}
-                    onChange={(e) =>
-                      handleUpdate(idx, (prev) => ({
-                        ...prev,
-                        vps: { ...prev.vps, username: e.target.value },
-                      }))
-                    }
-                  />
-                </Grid>
-                <Grid size={{ xs: 4, sm: 2 }}>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    type="password"
-                    label="VPS 密码"
-                    value={profile.vps.password ?? ''}
-                    onChange={(e) =>
-                      handleUpdate(idx, (prev) => ({
-                        ...prev,
-                        vps: { ...prev.vps, password: e.target.value },
-                      }))
-                    }
-                  />
-                </Grid>
+                {!profile.skipVpsHop && (
+                  <>
+                    <Grid size={{ xs: 4, sm: 2 }}>
+                      <TextField
+                        select
+                        size="small"
+                        fullWidth
+                        label="跳板协议"
+                        value={profile.vps.proxyType}
+                        onChange={(e) =>
+                          handleUpdate(idx, (prev) => ({
+                            ...prev,
+                            vps: {
+                              ...prev.vps,
+                              proxyType: e.target.value as HopProxyType,
+                            },
+                          }))
+                        }
+                      >
+                        <MenuItem value="socks5">SOCKS5</MenuItem>
+                        <MenuItem value="http">HTTP</MenuItem>
+                      </TextField>
+                    </Grid>
+                    <Grid size={{ xs: 8, sm: 4 }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        label="跳板地址"
+                        value={profile.vps.server}
+                        onChange={(e) =>
+                          handleUpdate(idx, (prev) => ({
+                            ...prev,
+                            vps: { ...prev.vps, server: e.target.value },
+                          }))
+                        }
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 4, sm: 2 }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        type="number"
+                        label="VPS 端口"
+                        value={profile.vps.port || ''}
+                        onChange={(e) =>
+                          handleUpdate(idx, (prev) => ({
+                            ...prev,
+                            vps: {
+                              ...prev.vps,
+                              port: Number.parseInt(e.target.value, 10) || 0,
+                            },
+                          }))
+                        }
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 4, sm: 2 }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        label="VPS 用户"
+                        value={profile.vps.username ?? ''}
+                        onChange={(e) =>
+                          handleUpdate(idx, (prev) => ({
+                            ...prev,
+                            vps: { ...prev.vps, username: e.target.value },
+                          }))
+                        }
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 4, sm: 2 }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        type="password"
+                        label="VPS 密码"
+                        value={profile.vps.password ?? ''}
+                        onChange={(e) =>
+                          handleUpdate(idx, (prev) => ({
+                            ...prev,
+                            vps: { ...prev.vps, password: e.target.value },
+                          }))
+                        }
+                      />
+                    </Grid>
+                  </>
+                )}
 
                 <Grid size={{ xs: 4, sm: 2 }}>
                   <TextField

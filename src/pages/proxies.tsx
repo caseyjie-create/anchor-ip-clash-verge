@@ -3,7 +3,7 @@ import { Box, Button, ButtonGroup, Typography } from '@mui/material'
 import { useLockFn } from 'ahooks'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useSearchParams } from 'react-router'
+import { useSearchParams } from 'react-router'
 import useSWR from 'swr'
 
 import {
@@ -37,6 +37,7 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import { isLineConfigured } from '@/utils/connection-route'
 import { debugLog } from '@/utils/debug'
 import { regionLabel } from '@/utils/proxy-region'
 
@@ -93,12 +94,14 @@ const ProxyPage = () => {
     )
   const dedicated = !line
     ? '读取中'
-    : !line.vps.server
+    : !isLineConfigured(line)
       ? '设置固定 IP'
       : !line.enabled
         ? '已暂停'
         : !line.useThreeHop
-          ? '本机直连 VPS'
+          ? line.skipVpsHop
+            ? '本机直连住宅'
+            : '本机直连 VPS'
           : !proxyView || isProxyViewError
             ? '等待内核'
             : entry + (area ? ' · ' + area + '优选' : '')
@@ -277,29 +280,28 @@ const ProxyPage = () => {
               <small>查看所有策略</small>
             </button>
           </div>
-          <span title={current?.name ?? undefined}>
+          <span className="v2-badge v2-badge-cobalt" title={current?.name ?? undefined}>
             {current?.name || '未激活订阅'}
           </span>
-          <Button size="small" component={Link} to="/profile">
-            管理订阅
-          </Button>
         </div>
-        {!choosingEntry && (
-          <p>
-            {currentMode === 'direct'
-              ? '直连模式会跳过分流规则。要使用应用专线，请切换到规则模式。'
-              : isChainMode
-                ? '当前正在编辑临时代理链。配置固定 IP 时，请切换到上方「专线中转」。'
-                : advanced
-                  ? '管理订阅和专线策略组。切换固定 IP 策略可能改变应用出口，日常换节点请使用「日常上网」。'
-                  : currentMode === 'global'
-                    ? (currentGlobal
+        {!choosingEntry &&
+          (currentMode === 'direct' ||
+            isChainMode ||
+            advanced ||
+            currentMode === 'global') && (
+            <p>
+              {currentMode === 'direct'
+                ? '直连模式会跳过分流规则。要使用应用专线，请切换到规则模式。'
+                : isChainMode
+                  ? '当前正在编辑临时代理链。配置固定 IP 时，请切换到上方「专线中转」。'
+                  : advanced
+                    ? '管理订阅和专线策略组。切换固定 IP 策略可能改变应用出口，日常换节点请使用「日常上网」。'
+                    : (currentGlobal
                         ? '当前全局出口为「' + currentGlobal + '」。'
                         : '等待全局出口信息。') +
-                      '专线策略可在高级策略组查看。按应用分流请切回规则模式。'
-                    : '地区仅用于筛选，点击节点切换日常代理。要让固定 IP 从多个地区自动选节点，请打开「专线中转」。'}
-          </p>
-        )}
+                      '专线策略可在高级策略组查看，按应用分流请切回规则模式。'}
+            </p>
+          )}
       </div>
       <Box
         sx={{

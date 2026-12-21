@@ -16,8 +16,6 @@ import {
   Grid,
   LinearProgress,
   Stack,
-  Tab,
-  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -233,7 +231,7 @@ const TrafficLedgerPage = () => {
         `${domain} 已加入省流排除。没有安全的订阅入口时将阻断新连接。`,
       )
     } catch (err) {
-      showNotice.error(`操作失败：${String(err)}`)
+      showNotice.error(`操作失败：${errorDetail(err)}`)
     } finally {
       setBusyDomain(null)
     }
@@ -277,18 +275,56 @@ const TrafficLedgerPage = () => {
             alignItems: { xs: 'flex-start', sm: 'center' },
           }}
         >
-          <Tabs
-            value={period}
-            onChange={(_, val: 'daily' | 'monthly') => setPeriod(val)}
-          >
-            <Tab label={`今日 (${ledger?.today ?? '-'})`} value="daily" />
-            <Tab label={`本月 (${ledger?.month ?? '-'})`} value="monthly" />
-          </Tabs>
+          <div className="v2-segmented" role="group" aria-label="统计周期">
+            <button
+              type="button"
+              aria-pressed={period === 'daily'}
+              onClick={() => setPeriod('daily')}
+            >
+              今日 ({ledger?.today ?? '-'})
+            </button>
+            <button
+              type="button"
+              aria-pressed={period === 'monthly'}
+              onClick={() => setPeriod('monthly')}
+            >
+              本月 ({ledger?.month ?? '-'})
+            </button>
+          </div>
 
-          <Typography variant="caption" color="text.secondary">
+          <span className="v2-badge v2-badge-cobalt">
             每 5 秒刷新 · 记录保存在本机
-          </Typography>
+          </span>
         </Stack>
+
+        {/* V2 3-Card Telemetry KPI Strip */}
+        <div className="v2-kpi-grid">
+          <div className="v2-kpi-card">
+            <div className="v2-kpi-label">
+              <span>固定住宅 IP 流量</span>
+              <span className="v2-badge v2-badge-emerald">{resPct}%</span>
+            </div>
+            <div className="v2-kpi-value">{formatBytes(resBytes)}</div>
+          </div>
+
+          <div className="v2-kpi-card">
+            <div className="v2-kpi-label">
+              <span>机场代理流量</span>
+              <span className="v2-badge v2-badge-cobalt">{airportPct}%</span>
+            </div>
+            <div className="v2-kpi-value">{formatBytes(airportBytes)}</div>
+          </div>
+
+          <div className="v2-kpi-card">
+            <div className="v2-kpi-label">
+              <span>本地直连 & 规则拦截</span>
+              <span className="v2-badge v2-badge-rose">
+                拦截 {activeBuckets?.rejectedCount ?? 0} 次
+              </span>
+            </div>
+            <div className="v2-kpi-value">{formatBytes(directBytes)}</div>
+          </div>
+        </div>
 
         <Card variant="outlined">
           <CardContent>

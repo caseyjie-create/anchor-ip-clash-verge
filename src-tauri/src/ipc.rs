@@ -125,6 +125,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::import_fixed_ip_bundle,
             cmd::quick_exclude_residential_domain,
             cmd::quick_add_residential_domain,
+            cmd::get_local_lan_ips,
+            cmd::launch_proxy_terminal,
             cmd::get_resource_catalog,
             cmd::track_resource_event,
             cmd::get_telemetry_status,

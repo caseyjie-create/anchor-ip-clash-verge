@@ -2,6 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "identifier": "io.github.caseyjie-create.anchor-ip",
   "productName": "AnchorIP",
+  "mainBinaryName": "AnchorIP",
   "bundle": {
     "targets": ["app", "dmg"],
     "macOS": {

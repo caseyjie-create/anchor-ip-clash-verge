@@ -13,7 +13,14 @@ interface Props {
 }
 
 export function RuleCatalog({ categories, selected, search, toggle }: Props) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [expanded, setExpanded] = useState<Set<string>>(() => {
+    const selectedSet = new Set(selected)
+    const firstActive = categories.find((c) =>
+      c.items.some((item) => selectedSet.has(item.id)),
+    )
+    const initial = firstActive?.id ?? categories[0]?.id
+    return initial ? new Set([initial]) : new Set()
+  })
   const query = search.trim().toLowerCase()
   const checked = new Set(selected)
   const matches = useMemo(

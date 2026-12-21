@@ -171,7 +171,6 @@ pub(crate) async fn run_exit_cleanup_flow(stop_failed_notice: NoticeStatus) -> C
 pub async fn quit() {
     logging!(debug, Type::System, "启动退出流程");
     let cleanup_result = run_exit_cleanup_flow(NoticeStatus::AppQuitCoreStopFailed).await;
-    #[cfg(target_os = "windows")]
     if should_abort_exit_after_cleanup(cleanup_result.core_stopped) {
         return;
     }

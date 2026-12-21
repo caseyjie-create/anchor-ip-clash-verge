@@ -60,6 +60,7 @@ fn restore_window_state(window: &WebviewWindow, flags: StateFlags) {
         Type::Window,
         window.run_on_main_thread(move || {
             logging_error!(Type::Window, target.restore_state(flags));
+            restore_default_size_if_needed(&target);
         })
     );
 }

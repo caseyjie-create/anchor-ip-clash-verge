@@ -10,6 +10,7 @@ export function useExitReference(line?: FixedIpRouteProfile) {
         line.id,
         line.residential.server.trim(),
         line.residential.port,
+        line.residential.username?.trim() ?? '',
       ])
     : null
   const { data, error, mutate } = useSWR(
