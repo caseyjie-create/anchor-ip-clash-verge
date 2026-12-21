@@ -1,0 +1,44 @@
+name: Stage macOS Artifacts to Draft Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Completed macOS build workflow run ID'
+        required: true
+      tag_name:
+        description: 'Target release tag (e.g. v2.1.0)'
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS artifacts inside GitHub datacenter
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: staged
+
+      - name: Upload 4 macOS binaries to Draft Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          ls -lhR staged
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "AnchorIP ${TAG} (Staging)" --notes "Staging release assets..."
+          fi
+          gh release upload "$TAG" \
+            staged/anchorip-macos-aarch64/*.dmg \
+            staged/anchorip-macos-aarch64/*.app.tar.gz \
+            staged/anchorip-macos-x64/*.dmg \
+            staged/anchorip-macos-x64/*.app.tar.gz \
+            --clobber
+          gh release view "$TAG" --json id,isDraft,assets --jq '{id, isDraft, assets: [.assets[] | {name, size}]}'
