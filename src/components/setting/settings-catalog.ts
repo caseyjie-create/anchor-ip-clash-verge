@@ -600,7 +600,10 @@ const settingsCatalog: readonly SettingEntry[] = [
     },
   }),
   ...group(advanced, {
-    'settings.components.verge.advanced.fields.exit': 'exit ',
+    'settings.components.verge.advanced.fields.exit': {
+      aliases: 'exit ',
+      platforms: ['macos', 'linux'],
+    },
     'settings.components.verge.advanced.fields.exportDiagnostics':
       'export diagnostics ',
     'settings.components.verge.advanced.fields.vergeVersion': 'verge version ',

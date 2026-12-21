@@ -67,7 +67,7 @@
     "invalidRegex": "Invalid regular expression"
   },
   "window": {
-    "hideToTray": "Hide to tray and keep running",
+    "hideToTray": "Minimize to tray. To quit, right-click the tray icon and choose Exit AnchorIP.",
     "restore": "Restore window",
     "maximize": "Maximize",
     "minimize": "Minimize"

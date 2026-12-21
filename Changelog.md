@@ -21,6 +21,11 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v1.1.3
+
+- Windows 修复点击主窗口「×」后托盘无响应、无法重新打开窗口或退出的问题
+- Windows 调整退出方式，点击「×」收至托盘，右键托盘图标选择「退出 AnchorIP」才能退出
+
 ## v1.1.2
 
 - 新增首页实时保护状态，分开统计业务连接和其他请求，标明未命中、拦截和备用出口

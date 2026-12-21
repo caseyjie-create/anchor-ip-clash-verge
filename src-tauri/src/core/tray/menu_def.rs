@@ -65,6 +65,7 @@ impl From<&str> for TrayAction {
             "system_proxy" => Self::SystemProxy,
             "tun_mode" => Self::TunMode,
             "main_window" => Self::MainWindow,
+            "tray_menu" if cfg!(windows) => Self::MainWindow,
             "tray_menu" => Self::TrayMenu,
             _ => Self::Unknown,
         }

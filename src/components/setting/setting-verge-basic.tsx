@@ -142,7 +142,11 @@ const SettingVergeBasic = ({ onError }: Props) => {
           label={t('settings.components.verge.basic.fields.trayClickEvent')}
         >
           <GuardState
-            value={tray_event ?? 'main_window'}
+            value={
+              OS === 'windows' && tray_event === 'tray_menu'
+                ? 'main_window'
+                : (tray_event ?? 'main_window')
+            }
             onCatch={onError}
             onFormat={(e: any) => e.target.value}
             onChange={(e) => onChangeData({ tray_event: e })}
@@ -154,9 +158,11 @@ const SettingVergeBasic = ({ onError }: Props) => {
                   'settings.components.verge.basic.trayOptions.showMainWindow',
                 )}
               </MenuItem>
-              <MenuItem value="tray_menu">
-                {t('settings.components.verge.basic.trayOptions.showTrayMenu')}
-              </MenuItem>
+              {OS !== 'windows' && (
+                <MenuItem value="tray_menu">
+                  {t('settings.components.verge.basic.trayOptions.showTrayMenu')}
+                </MenuItem>
+              )}
               <MenuItem value="system_proxy">
                 {t('settings.sections.system.toggles.systemProxy')}
               </MenuItem>

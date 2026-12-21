@@ -399,7 +399,17 @@ impl Tray {
         let verge = Config::verge().await.data_arc();
 
         let icon_bytes = TrayState::get_tray_icon(&verge).await.1;
-        let icon = tauri::image::Image::from_bytes(&icon_bytes)?;
+        let icon = tauri::image::Image::from_bytes(&icon_bytes);
+        #[cfg(target_os = "windows")]
+        let icon = icon.or_else(|error| {
+            logging!(
+                warn,
+                Type::Tray,
+                "Using the built-in tray icon to keep Exit available: {error}"
+            );
+            tauri::image::Image::from_bytes(include_bytes!("../../../icons/tray-icon.ico"))
+        });
+        let icon = icon?;
 
         let builder = TrayIconBuilder::with_id(TRAY_ID);
         #[cfg(target_os = "macos")]
@@ -412,7 +422,10 @@ impl Tray {
         let builder = builder.icon(icon);
 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        let show_menu_on_left_click = verge.tray_event.as_ref().is_some_and(|v| v == "tray_menu");
+        let show_menu_on_left_click = matches!(
+            TrayAction::from(verge.tray_event.as_deref().unwrap_or("main_window")),
+            TrayAction::TrayMenu
+        );
 
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let builder = builder.show_menu_on_left_click(show_menu_on_left_click);
@@ -820,6 +833,9 @@ fn build_tray_menu(
         ],
     )?;
 
+    #[cfg(target_os = "windows")]
+    let quit_accelerator = None::<&str>;
+    #[cfg(not(target_os = "windows"))]
     let quit_accelerator = hotkeys.get("quit").copied();
 
     #[cfg(target_os = "macos")]

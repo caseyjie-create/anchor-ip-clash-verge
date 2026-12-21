@@ -430,6 +430,8 @@ pub fn run() -> std::process::ExitCode {
                 api.prevent_exit();
             } else if code.is_none() {
                 api.prevent_exit();
+                // On Windows, losing the last window must leave the tray running. Explicit exits carry a code.
+                #[cfg(not(target_os = "windows"))]
                 if !handle::Handle::global().is_exiting() {
                     AsyncHandler::block_on(async {
                         feat::quit().await;

@@ -44,7 +44,10 @@ import { useVerge } from '@/hooks/use-verge'
 import { entry_lightweight_mode, exitApp } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
+import getSystem from '@/utils/get-system'
 import { openExternalUrl } from '@/utils/open-external-url'
+
+const trayExitOnly = getSystem() === 'windows'
 
 const preloadTestCard = () =>
   import('@/components/home/test-card').then((module) => ({
@@ -439,21 +442,23 @@ const LiveHome = () => {
             >
               {t('home.page.tooltips.lightweightMode')}
             </MenuItem>
-            <Divider />
-            <MenuItem
-              onClick={() => {
-                setMenu(null)
-                setConfirmExit(true)
-              }}
-            >
-              退出 AnchorIP
-            </MenuItem>
+            {!trayExitOnly && <Divider />}
+            {!trayExitOnly && (
+              <MenuItem
+                onClick={() => {
+                  setMenu(null)
+                  setConfirmExit(true)
+                }}
+              >
+                退出 AnchorIP
+              </MenuItem>
+            )}
           </Menu>
         </Box>
       }
     >
       <Dialog
-        open={confirmExit}
+        open={!trayExitOnly && confirmExit}
         onClose={() => setConfirmExit(false)}
         maxWidth="xs"
       >

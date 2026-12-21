@@ -51,7 +51,9 @@ const startTracking = () => {
       updateVisibleSoon()
     }
   })
-  const unlistenCloseRequested = appWindow.onCloseRequested(() => {
+  const unlistenCloseRequested = appWindow.onCloseRequested((event) => {
+    // Rust hides the main window. Tauri would otherwise destroy it after this callback.
+    event.preventDefault()
     if (!active) return
     setVisible(false)
     updateVisibleSoon()

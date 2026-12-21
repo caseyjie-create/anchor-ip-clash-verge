@@ -46,7 +46,13 @@ Open-source Windows client for per-app fixed IP routing. Connect your VPS to a r
 
 </details>
 
-[查看 V1.1.2 更新说明与校验文件](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v1.1.2)
+## Windows 版怎样关闭窗口和退出？
+
+从 V1.1.3 起，点击主窗口右上角的「×」或按 Alt+F4 会把窗口收至系统托盘，代理和专线继续运行。默认左键单击托盘图标可重新打开主窗口。需要停止代理并退出时，右键单击托盘图标，选择「退出 AnchorIP」。
+
+升级时直接覆盖安装即可。安装程序会先备份订阅、固定 IP 和其他配置，备份失败会停止升级。如果旧版已无响应，请先在任务管理器结束 AnchorIP 主程序，再运行安装包。
+
+[查看 V1.1.3 更新说明与校验文件](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v1.1.3)
 
 ## 已经在用 Clash Verge？从你的场景开始
 

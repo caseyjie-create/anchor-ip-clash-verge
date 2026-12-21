@@ -228,6 +228,10 @@ impl Hotkey {
     /// Register a hotkey with function enum
     #[allow(clippy::unused_async)]
     pub async fn register_hotkey_with_function(&self, hotkey: &str, function: HotkeyFunction) -> Result<()> {
+        // Ignore legacy quit bindings without reserving their keys or rewriting user settings.
+        if cfg!(windows) && function == HotkeyFunction::Quit {
+            return Ok(());
+        }
         let app_handle = handle::Handle::app_handle();
         let manager = app_handle.global_shortcut();
 

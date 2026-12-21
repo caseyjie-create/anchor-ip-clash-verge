@@ -67,7 +67,7 @@
     "invalidRegex": "无效的正则表达式"
   },
   "window": {
-    "hideToTray": "关闭窗口，AnchorIP 继续在托盘运行",
+    "hideToTray": "最小化到托盘。要退出，请右键托盘图标，选择「退出 AnchorIP」",
     "restore": "还原窗口",
     "maximize": "最大化",
     "minimize": "最小化"

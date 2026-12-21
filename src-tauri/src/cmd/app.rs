@@ -48,6 +48,12 @@ pub fn open_devtools(app_handle: AppHandle) {
 #[tauri::command]
 #[specta::specta]
 pub async fn exit_app() {
+    // Older Windows frontends can still request exit. Treat it like the title bar close button.
+    #[cfg(target_os = "windows")]
+    if let Some(window) = crate::utils::window_manager::WindowManager::get_main_window() {
+        let _ = window.close();
+    }
+    #[cfg(not(target_os = "windows"))]
     feat::quit().await;
 }
 

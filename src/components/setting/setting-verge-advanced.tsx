@@ -16,6 +16,7 @@ import {
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
 import { checkForUpdate as checkUpdate } from '@/services/update'
+import getSystem from '@/utils/get-system'
 import { version } from '@root/package.json'
 
 import { BackupViewer } from './mods/backup-viewer'
@@ -160,16 +161,18 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
         onClick={() => liteModeRef.current?.open()}
       />
 
-      <SettingItem
-        data-setting-target="settings.components.verge.advanced.fields.exit"
-        onClick={() => {
-          void mutate(() => exitApp(), {
-            id: 'exit-app',
-            errorNotice: false,
-          }).catch(() => {})
-        }}
-        label={t('settings.components.verge.advanced.fields.exit')}
-      />
+      {getSystem() !== 'windows' && (
+        <SettingItem
+          data-setting-target="settings.components.verge.advanced.fields.exit"
+          onClick={() => {
+            void mutate(() => exitApp(), {
+              id: 'exit-app',
+              errorNotice: false,
+            }).catch(() => {})
+          }}
+          label={t('settings.components.verge.advanced.fields.exit')}
+        />
+      )}
 
       <SettingItem
         data-setting-target="settings.components.verge.advanced.fields.exportDiagnostics"
