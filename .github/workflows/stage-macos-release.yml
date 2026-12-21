@@ -28,10 +28,12 @@ jobs:
       - name: Upload 4 macOS binaries to Draft Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag_name }}
         run: |
           set -euo pipefail
           ls -lhR staged
+          cat staged/*/SHA256SUMS.txt
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --title "AnchorIP ${TAG} (Staging)" --notes "Staging release assets..."
           fi
