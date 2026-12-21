@@ -1,18 +1,22 @@
 <p align="center">
-  <img src="./docs/logo-banner.png" alt="AnchorIP" width="390">
+  <img src="./docs/logo-banner.png" alt="AnchorIP" width="240">
 </p>
 
-# AnchorIP 锚点专线 · 固定IP 与应用分流（基于 Clash Verge Rev）
+# AnchorIP · 固定IP 与应用分流（基于 Clash Verge Rev）
 
 **一台 Windows 电脑，多个固定 IP。** 让 Claude Code 走美国专线，浏览器沿用原来的规则。做跨境电商或海外社媒时，也可以把店铺后台和内容发布工具分配到不同的住宅出口。
 
-AnchorIP 是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。可以用自备的跳板 VPS 和静态住宅代理配置 SOCKS5 链式代理，按需在跳板前增加订阅节点。
+AnchorIP 锚点专线是基于 [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 的开源 Windows 客户端。可以用自备的跳板 VPS 和静态住宅代理配置 SOCKS5 链式代理，按需在跳板前增加订阅节点。
 
 **[下载 Windows x64](https://anchor-ip.cc/download/)**　·　[GitHub Releases](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest)　·　[在线演示](https://anchor-ip.cc/#home)　·　[首次配置](https://anchor-ip.cc/guide/)　·　[手动搭建教程](https://github.com/caseyjie-create/social-fixed-ip-guide)
 
 Open-source Windows client for per-app fixed IP routing. Connect your VPS to a residential proxy for Claude Code, ChatGPT or Codex, optionally add an entry node by region and verify the exit IP.
 
-## V1.1.2 · 怎样确认应用走的是固定 IP？
+![AnchorIP V1.1.2 专线概览，ChatGPT 走美国主专线，VS Code 走新加坡专线](docs/anchorip-overview-112.png)
+
+*本页截图来自 V1.1.2 客户端，使用示例线路和连接数据。点击图片可查看原图。*
+
+## 怎样确认应用走的是固定 IP？
 
 1. 打开「概览」，选中专线，点击「实测出口」。两家查询服务返回相同的公网 IP 时，页面显示「双源一致」。只有一个结果会标为未核实，两者冲突时不确认地址。
 2. 代理服务器可能只是接入网关。向服务商核对实际分配的公网 IP 后，点击「确认出口基准」。可勾选「每 5 分钟自动检测」。
@@ -20,15 +24,29 @@ Open-source Windows client for per-app fixed IP routing. Connect your VPS to a r
 
 实时保护状态结合内核连接记录、当前策略和最近的出口实测。查询服务看到的 IP 不能证明每条连接在目标网站上显示的地址。基准偏移会提醒，检测本身不会断网。需要在专线失效时阻断受保护流量，请选择「严格保护」。
 
-### 中转节点断了，如何保留固定 IP？
+<details>
+<summary>查看固定 IP 保护检查实图</summary>
 
-在「代理与专线 → 代理节点 → 专线中转 → 多地区优选」勾选地区，点地区名称可单独挑节点。例如日本和美国各选两个节点，韩国和台湾全选。点「预览中转修改」，确认后应用并验证。
+![固定 IP 保护检查，逐项核对住宅出口、规则出站、断线保护和业务连接](docs/anchorip-protection-112.png)
+
+</details>
+
+## 中转节点断了，如何保留固定 IP？
+
+在「代理与专线 → 代理节点 → 专线中转 → 多地区优选」勾选地区，点地区名称可单独挑节点。例如日本和韩国各选一个节点，美国选两个，台湾全选。点「预览中转修改」，确认后应用并验证。
 
 - **自动切换入口**。内核每分钟探测一次，只在所选范围内优选。全选地区会跟随订阅新增节点。手选按完整名称匹配，同名一起入选，改名后需要重选。
 - **保留住宅出口**。更换入口不会修改 VPS 和住宅代理。若不允许改用其他出口，请选「严格保护」，专线不可用时阻断受保护的流量。
 - **核对应用走向**。在概览打开「固定 IP 保护检查」，分别看住宅出口实测和应用已有连接。若一个应用使用多个出口，可在首页确认整应用绑定，再重新连接。
 
-[查看本版更新说明与校验文件](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v1.1.2)
+<details>
+<summary>查看多地区优选实图</summary>
+
+![四个地区共六个候选节点，美国只选 01 和 03，台湾全选](docs/anchorip-regions-112.png)
+
+</details>
+
+[查看 V1.1.2 更新说明与校验文件](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v1.1.2)
 
 ## 已经在用 Clash Verge？从你的场景开始
 
@@ -41,19 +59,13 @@ Open-source Windows client for per-app fixed IP routing. Connect your VPS to a r
 
 每篇都有原版手动配置和 AnchorIP 操作。已有线路可以直接使用。需要购买服务时，先看[静态住宅 IP 怎么选](https://anchor-ip.cc/residential-ip/)。[服务商目录](https://anchor-ip.cc/providers/?category=residential)含推广链接，项目可能获得返佣。
 
-![AnchorIP 多 IP 演示首页，东京入口连接洛杉矶住宅专线，四个应用各用一个出口](docs/fixed-ip-overview.png)
-
 ## 为什么入口显示日本，出口却在美国？
 
-入口负责连接到下一跳，网站看到的出口由最后一跳决定。图中 Chrome 使用阿姆斯特丹专线，VS Code 使用东京专线。Claude 从本机端口 `18101` 出发，经东京节点和 VPS 中转，最后使用洛杉矶的住宅代理。**入口故障时可以换节点，出口配置单独保留。**
+下面这条 Chrome 连接访问 OpenAI API，先经过东京节点，再经跳板 VPS 到达住宅代理。这条专线实测的公网出口在洛杉矶。入口节点变化后，可以重新实测，核对固定出口是否仍与基准一致。
 
-![应用调度显示 Claude.exe 的本机端口、东京入口、跳板 VPS 和洛杉矶固定 IP](docs/per-app-routing.png)
+![Chrome 应用调度，11 条业务连接命中主专线，另 6 条请求按其他规则分流](docs/anchorip-routing-112.png)
 
-**同一应用可以同时使用多个出口。** 下图是 V1.0.1 的示例。Chrome 的 93 条活动连接中，90 条走日本节点，另外三条分别走主专线、欧洲专线和直连。选择访问目标后，可以看到这条连接实际命中的出站，以及对应专线的跳板和住宅代理。
-
-![应用调度按出口分组，选中的 Chrome 连接通过日本节点、跳板 VPS 和住宅代理](docs/app-routes-v101.png)
-
-以上均为模拟数据。图中的代理服务器地址可能与网站看到的公网 IP 不同。点击「实测出口」可核对专线本次请求的公网 IP。历史连接仍以当时记录的出站为准。
+**同一应用可以使用多个出口。** Chrome 的 17 条连接中，11 条业务连接全部命中主专线，另 6 条请求不在这条专线的保护范围内。在「应用调度」选择具体访问目标，可核对命中规则、建立连接时的入口和当前专线实测结果。
 
 ## 只让 Claude、ChatGPT 或 Codex 走固定 IP，其他应用保持原线路
 
