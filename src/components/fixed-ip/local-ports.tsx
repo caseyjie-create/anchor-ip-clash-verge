@@ -39,6 +39,7 @@ import {
   lockModeShortLabel,
   regionDisplayName,
 } from './exit-lock'
+import { recordLineHealthSample } from './line-health-history'
 import {
   sampleExit,
   useExitRoutes,
@@ -198,6 +199,56 @@ const ActiveMonitor = ({
       ? { from: effectiveBaseline, to: data.exitIp }
       : undefined
   const changeId = change ? `${change.from}->${change.to}` : undefined
+
+  const lastRecordedHealthRef = useRef<string>('')
+  useEffect(() => {
+    if (!result) return
+    const stamp =
+      'error' in result
+        ? `err:${result.checkedAt ?? 0}`
+        : `ok:${result.checkedAt ?? 0}:${result.exitIp}`
+    if (lastRecordedHealthRef.current === stamp) return
+    lastRecordedHealthRef.current = stamp
+
+    if ('error' in result) {
+      recordLineHealthSample(lineId, {
+        ts: result.checkedAt,
+        ok: false,
+        kind: 'fail',
+        note: errorDetail(result.error),
+      })
+      return
+    }
+    if (!result.confirmed) return
+    const lockEval = evaluateExitLock(
+      { exitLockMode, lockedExitIp, lockedExitRegion },
+      result,
+      baseline,
+    )
+    const drifted = Boolean(
+      effectiveBaseline && effectiveBaseline !== result.exitIp,
+    )
+    recordLineHealthSample(lineId, {
+      ts: result.checkedAt,
+      ok: !lockEval.violated,
+      kind: lockEval.violated ? 'lock_pause' : drifted ? 'drift' : 'ok',
+      latencyMs: result.latencyMs,
+      exitIp: result.exitIp,
+      note: lockEval.violated
+        ? lockEval.reason
+        : drifted
+          ? '检测到公网出口变化'
+          : undefined,
+    })
+  }, [
+    result,
+    lineId,
+    exitLockMode,
+    lockedExitIp,
+    lockedExitRegion,
+    baseline,
+    effectiveBaseline,
+  ])
 
   useEffect(() => {
     if (error || !data?.confirmed) return

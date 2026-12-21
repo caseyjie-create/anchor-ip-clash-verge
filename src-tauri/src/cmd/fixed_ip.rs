@@ -9,8 +9,9 @@ use crate::core::vps_deploy::{VpsDeployRequest, VpsDeployResult, VpsMaintainRequ
 use crate::core::{CoreManager, handle};
 use crate::feat;
 use clash_verge_config_render::{
-    FIXED_IP_GROUP_NAME, FixedIpConfig, PresetCategory, RESIDENTIAL_PROXY_NAME, preset_categories,
-    render_preview_yaml_with_presets, sanitize_domain,
+    FIXED_IP_GROUP_NAME, FixedIpConfig, PresetCategory, ProtectedRouteImpact, RESIDENTIAL_PROXY_NAME, RouteQuery,
+    RouteSimulationResult, apply_fixed_ip_chain_with_options, audit_protected_routes, preset_categories,
+    render_preview_yaml_with_presets, sanitize_domain, simulate_route,
 };
 use clash_verge_logging::{Type, logging};
 use serde::Serialize;
@@ -851,4 +852,146 @@ pub async fn set_fixed_ip_lock_pause(
 
     drop(lock);
     Ok(updated)
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalApiPairing {
+    pub port: u16,
+    pub token: String,
+    pub base_url: String,
+    pub instance_file_path: String,
+    pub pairing_code: String,
+}
+
+fn extract_yaml_rules(config: &Mapping) -> Vec<String> {
+    config
+        .get("rules")
+        .and_then(Value::as_sequence)
+        .map(|seq| seq.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn simulate_fixed_ip_route(mut query: RouteQuery) -> CmdResult<RouteSimulationResult> {
+    let fixed_ip_cfg = (**Config::fixed_ip().await.latest_arc()).clone();
+    let paused = fixed_ip::paused_line_ids();
+    let runtime = Config::runtime().await.data_arc();
+    let (rules, find_process_off) = runtime.config.as_ref().map_or_else(
+        || (Vec::new(), false),
+        |cfg| {
+            let off = cfg.get("find-process-mode").and_then(Value::as_str) == Some("off");
+            (extract_yaml_rules(cfg), off)
+        },
+    );
+    if query.mode.as_deref().is_none_or(|m| m.trim().is_empty()) {
+        let mode = Config::clash()
+            .await
+            .data_arc()
+            .0
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("rule")
+            .to_ascii_lowercase();
+        query.mode = Some(mode);
+    }
+    Ok(simulate_route(&rules, &fixed_ip_cfg, &paused, find_process_off, &query))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn audit_fixed_ip_change(candidate: FixedIpConfig) -> CmdResult<Vec<ProtectedRouteImpact>> {
+    let before_cfg = (**Config::fixed_ip().await.latest_arc()).clone();
+    let catalog = presets::load_cached_or_builtin_presets().await;
+    let paused = fixed_ip::paused_line_ids();
+    let runtime = Config::runtime().await.data_arc();
+    let base_map = runtime.config.clone().unwrap_or_default();
+    let before_rules = extract_yaml_rules(&base_map);
+    let after_map = apply_fixed_ip_chain_with_options(base_map, &candidate, Some(&catalog), &paused);
+    let after_rules = extract_yaml_rules(&after_map);
+    Ok(audit_protected_routes(
+        &before_rules,
+        &after_rules,
+        &before_cfg,
+        &candidate,
+        &paused,
+        &catalog,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_process_tree_snapshot() -> CmdResult<Vec<tauri_plugin_clash_verge_sysinfo::ProcessTreeEntry>> {
+    tokio::task::spawn_blocking(tauri_plugin_clash_verge_sysinfo::list_process_tree)
+        .await
+        .map_err(|err| super::coded_error("PROCESS_TREE_FAILED", format!("读取进程树失败：{err}")))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_local_api_pairing() -> CmdResult<LocalApiPairing> {
+    let (port, token, path) = crate::utils::server::embedded_server_pairing().with_error_code("LOCAL_API_UNAVAILABLE")?;
+    let base_url = format!("http://127.0.0.1:{port}");
+    let pairing_code = format!("anchor-v1:{port}:{token}");
+    Ok(LocalApiPairing {
+        port,
+        token,
+        base_url,
+        instance_file_path: path.to_string_lossy().into_owned(),
+        pairing_code,
+    })
+}
+
+pub(crate) async fn bind_domain_to_fixed_ip_line(raw_domain: &str, line_id: &str) -> CmdResult<RouteSimulationResult> {
+    let Some(domain) = sanitize_domain(raw_domain) else {
+        return Err(super::coded_error("INVALID_DOMAIN", "域名格式无效，无法加入固定专线"));
+    };
+    let lock = Config::lock_config_write().await;
+    fixed_ip::ensure_readable().with_error_code("FIXED_IP_READ_FAILED")?;
+    let mut cfg = (**Config::fixed_ip().await.latest_arc()).clone();
+    if !cfg.enabled {
+        return Err(super::coded_error("FIXED_IP_INACTIVE", "固定专线总开关未启用"));
+    }
+
+    // Remove the domain from exclusions and from other lines so the requested target wins cleanly.
+    cfg.excluded_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+    if line_id == "main" {
+        if !cfg.is_ready() {
+            return Err(super::coded_error("FIXED_IP_NOT_READY", "主专线尚未配置完成"));
+        }
+        for extra in &mut cfg.extra_profiles {
+            extra.custom_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+        }
+        if !cfg.custom_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
+            cfg.custom_domains.push(domain.clone());
+        }
+    } else {
+        cfg.custom_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+        let mut found = false;
+        for extra in &mut cfg.extra_profiles {
+            if extra.id == line_id {
+                if !extra.is_ready() {
+                    return Err(super::coded_error("FIXED_IP_NOT_READY", "所选专线尚未启用或配置不完整"));
+                }
+                if !extra.custom_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
+                    extra.custom_domains.push(domain.clone());
+                }
+                found = true;
+            } else {
+                extra.custom_domains.retain(|d| !d.eq_ignore_ascii_case(&domain));
+            }
+        }
+        if !found {
+            return Err(super::coded_error("FIXED_IP_LINE_NOT_FOUND", format!("未找到专线：{line_id}")));
+        }
+    }
+
+    apply_fixed_ip_locked(cfg, false, &lock).await?;
+    drop(lock);
+    simulate_fixed_ip_route(RouteQuery {
+        host: domain,
+        ..Default::default()
+    })
+    .await
 }

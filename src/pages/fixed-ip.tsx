@@ -8,6 +8,7 @@ import {
   ContentCopyRounded,
   ContentPasteGoRounded,
   DevicesRounded,
+  ExtensionRounded,
   ImportExportRounded,
   OpenInNewRounded,
   PlayArrowRounded,
@@ -76,6 +77,7 @@ import {
 } from '@/components/fixed-ip/first-hop-options'
 import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
 import { protectionLabel } from '@/components/fixed-ip/line-evidence'
+import { recordLineHealthSample } from '@/components/fixed-ip/line-health-history'
 import {
   exitSampleKey,
   sampleEntry,
@@ -87,6 +89,7 @@ import {
   useSampleExpired,
 } from '@/components/fixed-ip/line-status'
 import { LineVerdict } from '@/components/fixed-ip/line-verdict'
+import { LocalBridgeModal } from '@/components/fixed-ip/local-bridge-modal'
 import {
   LocalPortField,
   MonitorToggle,
@@ -99,6 +102,7 @@ import {
   saveCachedPurity,
   useCachedPurity,
 } from '@/components/fixed-ip/purity-cache'
+import { RouteChangeAuditDialog } from '@/components/fixed-ip/route-change-audit-dialog'
 import { RoutingScenes } from '@/components/fixed-ip/routing-scenes'
 import { RuleCatalog } from '@/components/fixed-ip/rule-catalog'
 import { VpsDeployModal } from '@/components/fixed-ip/vps-deploy-modal'
@@ -108,6 +112,7 @@ import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
 import {
+  auditFixedIpChange,
   diagnoseFixedIpChain,
   fixFixedIpLeakSettings,
   getFixedIpConfig,
@@ -126,6 +131,7 @@ import {
   type FixedIpRouteProfile,
   type HopProxyType,
   type PresetCatalogResponse,
+  type ProtectedRouteImpact,
   type VpsDeployResult,
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
@@ -306,6 +312,12 @@ const FixedIpPage = () => {
   const [quickSubUrl, setQuickSubUrl] = useState('')
   const [importingSub, setImportingSub] = useState(false)
   const autoDiagTriggeredRef = useRef(false)
+  const [localBridgeOpen, setLocalBridgeOpen] = useState(false)
+  const [pendingAudit, setPendingAudit] = useState<{
+    action: 'apply' | 'verify' | 'store'
+    scene?: FixedIpConfig
+    impacts: ProtectedRouteImpact[]
+  } | null>(null)
   const effectiveBackupOpen =
     backupModalOpen || searchParams.get('restore') === '1'
   const effectiveBatchOpen = batchModalOpen || searchParams.get('batch') === '1'
@@ -501,6 +513,14 @@ const FixedIpPage = () => {
           revision: routes.revision,
         })
         const intel = report.exitIntel
+        recordLineHealthSample(id, {
+          ok: report.overallOk,
+          kind: report.overallOk ? 'ok' : 'fail',
+          latencyMs: report.stages.find((s) => typeof s.latencyMs === 'number')
+            ?.latencyMs ?? undefined,
+          exitIp: intel?.confirmed ? intel.exitIp : undefined,
+          note: report.overallOk ? undefined : report.summary,
+        })
         if (intel) {
           saveCachedPurity(id, intel)
           if (intel.confirmed) {
@@ -672,6 +692,7 @@ const FixedIpPage = () => {
   const handleSave = async (
     action: 'apply' | 'verify' | 'store' = 'apply',
     scene?: FixedIpConfig,
+    skipAudit = false,
   ) => {
     setSaving(true)
     try {
@@ -742,8 +763,21 @@ const FixedIpPage = () => {
           }
         }
       }
+      const resolvedPayload = resolveProcessBindings(payload)
+      if (!skipAudit && savedConfig?.enabled) {
+        try {
+          const impacts = await auditFixedIpChange(resolvedPayload)
+          const risky = impacts.filter((i) => i.severity !== 'safe')
+          if (risky.length > 0) {
+            setPendingAudit({ action, scene, impacts })
+            return
+          }
+        } catch {
+          // Do not block saving if pre-apply audit fails unexpectedly.
+        }
+      }
       const result = await mutate(
-        () => saveFixedIpConfig(resolveProcessBindings(payload)),
+        () => saveFixedIpConfig(resolvedPayload),
         {
           id: 'save-fixed-ip',
           errorNotice: false,
@@ -1152,6 +1186,15 @@ const FixedIpPage = () => {
               }
             />
           )}
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<ExtensionRounded fontSize="small" />}
+            disabled={busy}
+            onClick={() => setLocalBridgeOpen(true)}
+          >
+            CLI / MCP / 助手
+          </Button>
           <Button
             variant="outlined"
             size="small"
@@ -1881,6 +1924,7 @@ const FixedIpPage = () => {
                       <ChainDiagnosticPanel
                         report={chainReport}
                         lineName={checkLine.name}
+                        diagnostics={diagnostics}
                       />
                     </Box>
                   </>
@@ -3355,6 +3399,27 @@ const FixedIpPage = () => {
           blockQuic={draft.blockQuic}
           blockAnthropicIpv6={draft.blockAnthropicIpv6}
           onClose={() => setMultiDeviceLine(null)}
+        />
+      )}
+
+      {localBridgeOpen && (
+        <LocalBridgeModal
+          open={localBridgeOpen}
+          onClose={() => setLocalBridgeOpen(false)}
+        />
+      )}
+
+      {pendingAudit && (
+        <RouteChangeAuditDialog
+          open={!!pendingAudit}
+          impacts={pendingAudit.impacts}
+          saving={saving}
+          onCancel={() => setPendingAudit(null)}
+          onConfirm={() => {
+            const next = pendingAudit
+            setPendingAudit(null)
+            void handleSave(next.action, next.scene, true)
+          }}
         />
       )}
 

@@ -10,11 +10,23 @@ use deelevate::{PrivilegeLevel, Token};
 #[cfg(unix)]
 pub use libc;
 use parking_lot::RwLock;
-use sysinfo::{Networks, System};
+use serde::Serialize;
+use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::{
     Manager as _, Runtime,
     plugin::{Builder, TauriPlugin},
 };
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessTreeEntry {
+    pub pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_pid: Option<u32>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_path: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct SysInfo {
@@ -137,6 +149,29 @@ pub fn list_network_interfaces() -> Vec<String> {
         .keys()
         .map(|name| name.to_string_lossy().into_owned())
         .collect()
+}
+
+pub fn list_process_tree() -> Vec<ProcessTreeEntry> {
+    let Ok(mut system) = System::new() else {
+        return Vec::new();
+    };
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    let mut entries: Vec<ProcessTreeEntry> = system
+        .processes()
+        .iter()
+        .map(|(pid, proc_info)| ProcessTreeEntry {
+            pid: pid.as_u32(),
+            parent_pid: proc_info.parent().map(sysinfo::Pid::as_u32),
+            name: proc_info.name().to_string_lossy().into_owned(),
+            exe_path: proc_info.exe().map(|p| p.to_string_lossy().into_owned()),
+        })
+        .collect();
+    entries.sort_by_key(|item| item.pid);
+    entries
 }
 
 #[inline]

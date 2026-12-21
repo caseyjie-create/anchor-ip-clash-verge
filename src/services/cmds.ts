@@ -12,6 +12,7 @@ import type {
   JsonValue,
   ListenerProbe,
   ProxyPortSettings,
+  RouteQuery_Deserialize,
   TrafficLedgerDelta_Deserialize,
   UnlockItem,
   VpsDeployRequest_Deserialize,
@@ -37,10 +38,13 @@ export type {
   HopDiagnosticStage,
   HopEndpoint_Serialize as HopEndpoint,
   HopProxyType,
+  LocalApiPairing,
   PresetCatalogResponse,
   PresetCategory,
   PresetItem,
   ProbeStatus,
+  ProcessTreeEntry_Serialize as ProcessTreeEntry,
+  ProtectedRouteImpact_Serialize as ProtectedRouteImpact,
   PurityGrade,
   ResourceCampaign_Serialize as ResourceCampaign,
   ResourceCatalogResponse_Serialize as ResourceCatalogResponse,
@@ -48,6 +52,9 @@ export type {
   ResourceCategory_Serialize as ResourceCategory,
   ResourceProvider_Serialize as ResourceProvider,
   ResourceSource,
+  RouteConflict_Serialize as RouteConflict,
+  RouteQuery_Deserialize as RouteQuery,
+  RouteSimulationResult_Serialize as RouteSimulationResult,
   RunningMode,
   RunStateView_Serialize as RunState,
   FailedOperation,
@@ -724,4 +731,20 @@ export async function trackResourceEvent(
 
 export async function getTelemetryStatus() {
   return commands.getTelemetryStatus()
+}
+
+export async function simulateFixedIpRoute(query: RouteQuery_Deserialize) {
+  return commands.simulateFixedIpRoute(query)
+}
+
+export async function auditFixedIpChange(candidate: FixedIpConfig_Deserialize) {
+  return commands.auditFixedIpChange(candidate)
+}
+
+export async function getProcessTreeSnapshot() {
+  return commands.getProcessTreeSnapshot()
+}
+
+export async function getLocalApiPairing() {
+  return commands.getLocalApiPairing()
 }

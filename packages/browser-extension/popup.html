@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AnchorIP 浏览器助手</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="head">
+        <div class="brand">
+          <span class="brand-dot" id="conn-dot"></span>
+          <strong>AnchorIP</strong>
+          <span class="ver" id="app-ver">助手</span>
+        </div>
+        <div class="head-actions">
+          <button type="button" id="btn-refresh" class="icon-btn" title="刷新状态">刷新</button>
+          <button type="button" id="btn-pair-toggle" class="icon-btn" title="配对设置">配对</button>
+        </div>
+      </header>
+
+      <section id="pair-panel" class="card" hidden>
+        <h2>连接本地 AnchorIP 客户端</h2>
+        <p class="hint">
+          打开 AnchorIP V2.3+ → 固定专线 →「CLI / MCP / 浏览器助手」，复制配对码粘贴到下方（仅与本机 <code>127.0.0.1</code> 通信，不接触代理密码）。
+        </p>
+        <input
+          id="pair-input"
+          type="password"
+          autocomplete="off"
+          placeholder="anchor-v1:端口:令牌"
+        />
+        <div class="row">
+          <button type="button" id="btn-save-pair" class="btn primary">保存并连接</button>
+          <button type="button" id="btn-clear-pair" class="btn">清除</button>
+        </div>
+        <p class="msg" id="pair-msg"></p>
+      </section>
+
+      <section id="main-panel" hidden>
+        <section class="card site-card">
+          <div class="site-head">
+            <span class="site-host" id="tab-host">—</span>
+            <span class="pill" id="route-pill">检测中</span>
+          </div>
+          <div class="site-line" id="route-line">正在查询本地分流规则…</div>
+          <div class="site-meta" id="route-rule"></div>
+          <ul class="hop-list" id="hop-list"></ul>
+          <div class="warn-box" id="warn-box" hidden></div>
+        </section>
+
+        <section class="card lines-card">
+          <div class="section-title">当前网站指定固定专线</div>
+          <div id="lines-list" class="lines-list"></div>
+          <p class="msg" id="action-msg"></p>
+        </section>
+
+        <footer class="foot">
+          <button type="button" id="btn-browser-check" class="btn primary full">
+            验证浏览器真实出口（IP / WebRTC）
+          </button>
+        </footer>
+      </section>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

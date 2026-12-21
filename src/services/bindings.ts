@@ -243,6 +243,18 @@ export const commands = {
       expectedRegion,
       observedRegion,
     }),
+  simulateFixedIpRoute: (query: RouteQuery_Deserialize) =>
+    __TAURI_INVOKE<RouteSimulationResult_Serialize>('simulate_fixed_ip_route', {
+      query,
+    }),
+  auditFixedIpChange: (candidate: FixedIpConfig_Deserialize) =>
+    __TAURI_INVOKE<ProtectedRouteImpact_Serialize[]>('audit_fixed_ip_change', {
+      candidate,
+    }),
+  getProcessTreeSnapshot: () =>
+    __TAURI_INVOKE<ProcessTreeEntry_Serialize[]>('get_process_tree_snapshot'),
+  getLocalApiPairing: () =>
+    __TAURI_INVOKE<LocalApiPairing>('get_local_api_pairing'),
   deployVpsGost: (request: VpsDeployRequest_Deserialize) =>
     __TAURI_INVOKE<VpsDeployResult>('deploy_vps_gost', { request }),
   maintainVpsGost: (request: VpsMaintainRequest_Deserialize) =>
@@ -1169,6 +1181,14 @@ export type ListenerProbeOutcome =
 
 export type ListenerTransport = 'tcp' | 'udp'
 
+export type LocalApiPairing = {
+  port: number
+  token: string
+  baseUrl: string
+  instanceFilePath: string
+  pairingCode: string
+}
+
 export type LocalBackupFile = {
   filename: string
   path: string
@@ -1435,6 +1455,24 @@ export type PrfSelected_Serialize = {
 
 export type ProbeStatus = 'available' | 'challenged' | 'blocked' | 'error'
 
+export type ProcessTreeEntry =
+  | ProcessTreeEntry_Serialize
+  | ProcessTreeEntry_Deserialize
+
+export type ProcessTreeEntry_Deserialize = {
+  pid: number
+  parentPid?: number | null
+  name: string
+  exePath?: string | null
+}
+
+export type ProcessTreeEntry_Serialize = {
+  pid: number
+  parentPid?: number
+  name: string
+  exePath?: string
+}
+
 export type ProfileCreate = ProfileCreate_Serialize | ProfileCreate_Deserialize
 
 export type ProfileCreate_Deserialize = {
@@ -1507,6 +1545,36 @@ export type ProfileSelection_Serialize = {
 
 export type ProfileUpdatePayload = {
   uid: string
+}
+
+export type ProtectedRouteImpact =
+  | ProtectedRouteImpact_Serialize
+  | ProtectedRouteImpact_Deserialize
+
+export type ProtectedRouteImpact_Deserialize = {
+  subject: string
+  /**  `process` or `domain`. */
+  kind: string
+  beforeTarget: string
+  afterTarget: string
+  beforeLineId?: string | null
+  afterLineId?: string | null
+  /**  `safe`, `warn`, or `danger`. */
+  severity: string
+  reason: string
+}
+
+export type ProtectedRouteImpact_Serialize = {
+  subject: string
+  /**  `process` or `domain`. */
+  kind: string
+  beforeTarget: string
+  afterTarget: string
+  beforeLineId?: string
+  afterLineId?: string
+  /**  `safe`, `warn`, or `danger`. */
+  severity: string
+  reason: string
 }
 
 export type ProxyCapabilities = {
@@ -1815,6 +1883,82 @@ export type ResourceProvider_Serialize = {
 }
 
 export type ResourceSource = 'remote' | 'cache' | 'embedded'
+
+export type RouteConflict = RouteConflict_Serialize | RouteConflict_Deserialize
+
+export type RouteConflict_Deserialize = {
+  ruleIndex: number
+  rule: string
+  target: string
+  lineId?: string | null
+  lineName?: string | null
+}
+
+export type RouteConflict_Serialize = {
+  ruleIndex: number
+  rule: string
+  target: string
+  lineId?: string
+  lineName?: string
+}
+
+export type RouteQuery = RouteQuery_Serialize | RouteQuery_Deserialize
+
+export type RouteQuery_Deserialize = {
+  host?: string
+  processName?: string | null
+  dstIp?: string | null
+  network?: string | null
+  dstPort?: number | null
+  mode?: string | null
+}
+
+export type RouteQuery_Serialize = {
+  host: string
+  processName?: string
+  dstIp?: string
+  network?: string
+  dstPort?: number
+  mode?: string
+}
+
+export type RouteSimulationResult =
+  | RouteSimulationResult_Serialize
+  | RouteSimulationResult_Deserialize
+
+export type RouteSimulationResult_Deserialize = {
+  normalizedHost: string
+  normalizedProcess?: string | null
+  mode: string
+  matchedRule?: string | null
+  matchedRuleIndex?: number | null
+  targetGroup: string
+  /**  One of: `fixed_ip`, `paused_lock`, `proxy`, `direct`, `reject`, `unknown`. */
+  outcome: string
+  lineId?: string | null
+  lineName?: string | null
+  hopSummary: string[]
+  paused: boolean
+  conflicts: RouteConflict_Deserialize[]
+  warnings: string[]
+}
+
+export type RouteSimulationResult_Serialize = {
+  normalizedHost: string
+  normalizedProcess?: string
+  mode: string
+  matchedRule?: string
+  matchedRuleIndex?: number
+  targetGroup: string
+  /**  One of: `fixed_ip`, `paused_lock`, `proxy`, `direct`, `reject`, `unknown`. */
+  outcome: string
+  lineId?: string
+  lineName?: string
+  hopSummary: string[]
+  paused: boolean
+  conflicts: RouteConflict_Serialize[]
+  warnings: string[]
+}
 
 export type RunStateView = RunStateView_Serialize | RunStateView_Deserialize
 

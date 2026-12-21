@@ -36,6 +36,7 @@ struct InstanceRecord {
 
 static SHUTDOWN_SENDER: OnceLock<Mutex<Option<oneshot::Sender<()>>>> = OnceLock::new();
 static EMBEDDED_PORT: OnceLock<u16> = OnceLock::new();
+static EMBEDDED_TOKEN: OnceLock<String> = OnceLock::new();
 static INSTANCE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
 const PAC_INITIAL_AVAILABLE: bool = false;
 static PAC_AVAILABLE: AtomicBool = AtomicBool::new(PAC_INITIAL_AVAILABLE);
@@ -101,6 +102,7 @@ pub async fn check_singleton() -> Result<SingletonDisposition> {
         .set(lock)
         .map_err(|_| anyhow::anyhow!("singleton lock is already initialized"))?;
     let _ = EMBEDDED_PORT.set(port);
+    let _ = EMBEDDED_TOKEN.set(record.token.clone());
     start_embedded_server(listener, record.token);
     Ok(SingletonDisposition::Primary)
 }
@@ -171,6 +173,7 @@ fn start_embedded_server(listener: tokio::net::TcpListener, token: String) {
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let _ = SHUTDOWN_SENDER.set(Mutex::new(Some(shutdown_tx)));
 
+    let local_api = crate::core::local_api::routes(token.clone());
     let auth = instance_auth(token);
 
     let visible = warp::path!("commands" / "visible").and_then(|| async {
@@ -234,7 +237,7 @@ fn start_embedded_server(listener: tokio::net::TcpListener, token: String) {
             Ok::<_, warp::Rejection>(warp::reply::with_status("ok".to_string(), warp::http::StatusCode::OK))
         });
 
-    let commands = auth.clone().and(visible).or(auth.and(scheme)).or(pac);
+    let commands = local_api.or(auth.clone().and(visible)).or(auth.and(scheme)).or(pac);
     AsyncHandler::spawn(move || async move {
         warp::serve(commands)
             .incoming(listener)
@@ -269,6 +272,16 @@ pub fn embedded_server_port() -> Result<u16> {
         .get()
         .copied()
         .context("embedded server port is not initialized")
+}
+
+pub fn embedded_server_pairing() -> Result<(u16, String, PathBuf)> {
+    let port = embedded_server_port()?;
+    let token = EMBEDDED_TOKEN
+        .get()
+        .cloned()
+        .context("embedded server token is not initialized")?;
+    let record_path = instance_record_path()?;
+    Ok((port, token, record_path))
 }
 
 pub fn shutdown_embedded_server() {

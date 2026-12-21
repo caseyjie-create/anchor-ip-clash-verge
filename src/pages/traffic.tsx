@@ -26,6 +26,8 @@ import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
 import { BasePage } from '@/components/base'
+import { LineHealthPanel } from '@/components/fixed-ip/line-health-panel'
+import { ResourceAssetsPanel } from '@/components/fixed-ip/resource-assets-panel'
 import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import {
@@ -784,6 +786,12 @@ const TrafficLedgerPage = () => {
             </Card>
           </Grid>
         </Grid>
+
+        <LineHealthPanel config={config} />
+        <ResourceAssetsPanel
+          config={config}
+          onCompareProviders={(kind) => void navigate(`/resources?cat=${kind}`)}
+        />
       </Stack>
     </BasePage>
   )

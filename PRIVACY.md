@@ -62,10 +62,22 @@ scripts and general application preferences are excluded from this transfer.
 **Application routing.** With an active fixed-IP line, AnchorIP asks the
 local Mihomo core to identify the process behind each connection unless
 the profile already specifies `find-process-mode`. The client uses process
-names and executable paths, when available, to show which app made a
-connection and apply routing rules. Saved process bindings and scenes can
-contain these names or paths. AnchorIP does not include them in catalog
+names, parent-child process tree snapshots (`sysinfo`), and executable paths,
+when available, to show which app or child process made a connection, flag
+child-process route drift, record app domains locally ("Learning Mode" without
+decrypting HTTPS), and apply routing rules. Saved process bindings and scenes
+can contain these names or paths. AnchorIP does not include them in catalog
 requests, installation statistics or provider click reports.
+
+**Local loopback bridge (`127.0.0.1`).** For optional local integration with
+`anchor-ip-cli`, `anchor-ip-mcp`, and the AnchorIP Browser Assistant extension,
+the embedded single-instance loopback HTTP server exposes `/api/v1/*` endpoints
+bound strictly to `127.0.0.1` and protected by a random instance token stored
+only under your OS user data directory (`singleton-instance.json`). Cross-origin
+headers are allowed exclusively for browser extension origins (`chrome-extension://`,
+`moz-extension://`) and never for arbitrary web pages. These endpoints omit all
+upstream proxy passwords, VPS credentials, local port passwords, and private
+browsing history.
 
 ## 3. Network connections the application makes
 

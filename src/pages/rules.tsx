@@ -11,6 +11,7 @@ import {
 import { ScrollTopButton } from '@/components/layout/scroll-top-button'
 import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { ProviderButton } from '@/components/rule/provider-button'
+import { RouteSimulatorBar } from '@/components/rule/route-simulator-bar'
 import RuleItem from '@/components/rule/rule-item'
 import { usePageSearch } from '@/hooks/use-page-search'
 import { useVisibility } from '@/hooks/use-visibility'
@@ -82,6 +83,7 @@ const RulesPage = () => {
         </Box>
       }
     >
+      <RouteSimulatorBar />
       <Box
         className="v2-surface-card"
         sx={{

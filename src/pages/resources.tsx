@@ -20,13 +20,15 @@ import {
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import useSWR from 'swr'
 
 import { BasePage } from '@/components/base'
+import { ResourceAssetsPanel } from '@/components/fixed-ip/resource-assets-panel'
 import {
   inSetupOrder,
   useResourceCatalog,
 } from '@/hooks/use-resource-catalog'
-import { trackResourceEvent } from '@/services/cmds'
+import { getFixedIpConfig, trackResourceEvent } from '@/services/cmds'
 import { errorDetail, showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
 
@@ -38,6 +40,7 @@ type CategoryFilter =
   | 'vps'
   | 'airport'
   | 'fingerprint'
+  | 'assets'
 
 const recommendationTags = ['稳定', '便宜', '国内友好'] as const
 
@@ -47,6 +50,7 @@ const VALID_FILTERS = new Set<CategoryFilter>([
   'vps',
   'airport',
   'fingerprint',
+  'assets',
 ])
 
 const SOURCE_LABELS = {
@@ -82,6 +86,11 @@ const ResourcesPage = ({
   const [searchParams, setSearchParams] = useSearchParams()
   const { data, isLoading, refresh, hasActiveCampaign, markCampaignSeen } =
     useResourceCatalog({ live: true })
+  const { data: fixedIpConfig } = useSWR(
+    'getFixedIpConfig',
+    getFixedIpConfig,
+    { revalidateOnFocus: false },
+  )
   const [refreshing, setRefreshing] = useState(false)
   const [preference, setPreference] = useState('')
 
@@ -242,6 +251,7 @@ const ResourcesPage = ({
                   vps: '填写跳板',
                   residential: '填写住宅 IP',
                   fingerprint: '去端口池批量配置',
+                  assets: '管理固定专线',
                   all: '去配置固定专线',
                 }[activeFilter]}
           </Button>
@@ -265,6 +275,7 @@ const ResourcesPage = ({
                   ['fingerprint', '指纹浏览器'],
                   ['airport', '机场订阅'],
                   ['vps', '跳板 VPS'],
+                  ['assets', '已购资源与到期'],
                 ] as const
               ).map(([category, label]) => (
                 <button
@@ -318,12 +329,21 @@ const ResourcesPage = ({
                 airport:
                   '已有订阅可直接导入作为固定专线第一跳入口；国内访问海外住宅代理时优先选稳定低延迟节点。',
                 vps: '仅「三跳白名单架构」或需要自建固定跳板 IP 时按需选购，小白推荐的免 VPS 模式可跳过。',
+                assets:
+                  '集中管理你的静态住宅 IP、跳板 VPS 与机场订阅到期日和月度成本；到期前自动定位受影响专线与应用，服务商推荐与实际检测数据严格分离。',
                 all: '推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；多账号运营可按需搭配指纹浏览器，白名单住宅再加购跳板 VPS。',
               }[activeFilter]
             }
           </Typography>
         </div>
-        <div className="provider-meta">
+        {activeFilter === 'assets' ? (
+          <ResourceAssetsPanel
+            config={fixedIpConfig}
+            onCompareProviders={(kind) => handleFilterChange(kind)}
+          />
+        ) : (
+          <>
+            <div className="provider-meta">
           <span>
             {catalog?.disclosure ||
               '使用推荐链接购买可能为 AnchorIP 带来佣金。'}
@@ -545,6 +565,8 @@ const ResourcesPage = ({
             ))}
           </section>
         ))}
+          </>
+        )}
       </Stack>
     </BasePage>
   )

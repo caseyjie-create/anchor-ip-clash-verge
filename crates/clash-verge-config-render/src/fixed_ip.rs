@@ -1,5 +1,9 @@
 mod auto_region;
+mod simulator;
 pub use auto_region::validate_selection as validate_first_hop_selection;
+pub use simulator::{
+    ProtectedRouteImpact, RouteConflict, RouteQuery, RouteSimulationResult, audit_protected_routes, simulate_route,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Sequence, Value};

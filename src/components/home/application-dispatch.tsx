@@ -2,16 +2,18 @@ import {
   AltRouteRounded,
   AutoAwesomeRounded,
   CodeRounded,
+  FiberManualRecordRounded,
   FlareRounded,
   GitHub,
   Instagram,
   LanguageRounded,
+  RefreshRounded,
   SearchRounded,
   Telegram,
   TerminalRounded,
   YouTube,
 } from '@mui/icons-material'
-import { Button, InputAdornment, TextField } from '@mui/material'
+import { Button, Chip, InputAdornment, TextField } from '@mui/material'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
@@ -32,11 +34,15 @@ import {
   businessLabel,
   businessMatcher,
 } from '@/components/fixed-ip/protection-scope'
+import { RuleRecorderDialog } from '@/components/fixed-ip/rule-recorder-dialog'
 import { useConnectionData } from '@/hooks/use-connection-data'
 import {
+  type FixedIpConfig,
   type FixedIpRouteProfile,
+  type ProcessTreeEntry,
   getFixedIpConfig,
   getFixedIpPresetCatalog,
+  getProcessTreeSnapshot,
 } from '@/services/cmds'
 import {
   configuredLines,
@@ -52,6 +58,7 @@ import {
 import parseTraffic from '@/utils/parse-traffic'
 import { processBasename } from '@/utils/process-bindings'
 
+import { inspectChildProcessRoutes } from './process-tree'
 import type { RouteDemo } from './route-demo'
 import { RouteTrack } from './route-track'
 import { useProcessBinding } from './use-process-binding'
@@ -60,6 +67,7 @@ import { useRoutePrivacy } from './use-route-privacy'
 import './application-dispatch.scss'
 
 const keyOf = (name: string) => processBasename(name).toLowerCase()
+const EMPTY_PROCESS_TREE: ProcessTreeEntry[] = []
 const destination = ({ metadata: m }: IConnectionsItem) =>
   [
     m.host || m.destinationIP || m.remoteDestination || '未知目标',
@@ -255,7 +263,15 @@ function LiveDispatch({
   const {
     response: { data },
   } = useConnectionData({ enabled: true })
-  const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
+  const { data: config, mutate: mutateFixedIp } = useSWR(
+    'getFixedIpConfig',
+    getFixedIpConfig,
+  )
+  const { data: processTree = [], mutate: refreshProcessTree } = useSWR(
+    'getProcessTreeSnapshot',
+    getProcessTreeSnapshot,
+    { revalidateOnFocus: false },
+  )
   const { data: catalog } = useSWR(
     config?.enabled ? ['getFixedIpPresetCatalog'] : null,
     () => getFixedIpPresetCatalog(false),
@@ -281,6 +297,10 @@ function LiveDispatch({
         initialProcess={initialProcess}
         data={data}
         lines={lines}
+        config={config}
+        processTree={processTree}
+        refreshProcessTree={() => void refreshProcessTree()}
+        onRulesSaved={() => void mutateFixedIp()}
         blockedLines={blockedLines}
         enabled={!!config?.enabled}
         navigate={navigate}
@@ -298,6 +318,10 @@ function DispatchPanel({
   demo,
   data,
   lines,
+  config,
+  processTree = EMPTY_PROCESS_TREE,
+  refreshProcessTree,
+  onRulesSaved,
   enabled,
   navigate,
   requestBinding,
@@ -307,6 +331,10 @@ function DispatchPanel({
 }: DispatchProps & {
   data: Pick<RouteDemo, 'activeConnections' | 'closedConnections'>
   lines: FixedIpRouteProfile[]
+  config?: FixedIpConfig
+  processTree?: ProcessTreeEntry[]
+  refreshProcessTree?: () => void
+  onRulesSaved?: () => void
   enabled: boolean
   navigate?: ReturnType<typeof useNavigate>
   blockedLines?: Set<string>
@@ -314,6 +342,7 @@ function DispatchPanel({
   match?: ReturnType<typeof businessMatcher>
   requestBinding?: (name: string, line: FixedIpRouteProfile) => void
 }) {
+  const [recorderOpen, setRecorderOpen] = useState(false)
   const detailsRef = useRef<ConnectionDetailRef>(null)
   const [showAll, setShowAll] = useState(
     () => !!initialProcess && systemProcess.test(keyOf(initialProcess)),
@@ -446,6 +475,17 @@ function DispatchPanel({
   const scope =
     key !== undefined && selection?.app === key ? selection : undefined
   const bound = enabled ? app?.bindings.find((line) => line.enabled) : undefined
+  const childRoutes = useMemo(() => {
+    if (demo || !app?.name || !processTree.length) return []
+    return inspectChildProcessRoutes(
+      app.name,
+      bound,
+      processTree,
+      data.activeConnections,
+      byLeaf,
+    )
+  }, [demo, app?.name, bound, processTree, data.activeConnections, byLeaf])
+  const driftedChildren = childRoutes.filter((c) => c.status === 'drifted')
   const {
     mixed,
     activeCount,
@@ -757,6 +797,17 @@ function DispatchPanel({
                       ? '已绑定 ' + app.bindings.map(bindingName).join('、')
                       : '按规则分流，未绑定整个应用'}
                   </small>
+                  {!demo && app.name && enabled && lines.length > 0 && (
+                    <Button
+                      size="small"
+                      variant="outlined"
+                      startIcon={<FiberManualRecordRounded fontSize="small" />}
+                      onClick={() => setRecorderOpen(true)}
+                      sx={{ whiteSpace: 'nowrap' }}
+                    >
+                      学习域名
+                    </Button>
+                  )}
                   {needsEntry && (
                     <Button
                       size="small"
@@ -797,6 +848,93 @@ function DispatchPanel({
                 <small>这里列出内核建立的中转连接，不归属于单个应用。</small>
               ) : (
                 <small>内核未返回进程名，可通过连接详情设置域名规则。</small>
+              )}
+              {!demo && childRoutes.length > 0 && (
+                <div
+                  className="dispatch-routing"
+                  data-mixed={driftedChildren.length > 0}
+                  style={{
+                    flexDirection: 'column',
+                    alignItems: 'stretch',
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <strong>
+                      子进程分流巡检（发现 {childRoutes.length} 类子进程
+                      {driftedChildren.length > 0
+                        ? `，${driftedChildren.length} 类未命中父应用专线`
+                        : '，未见偏离'}
+                      ）
+                    </strong>
+                    {refreshProcessTree && (
+                      <Button
+                        size="small"
+                        startIcon={<RefreshRounded fontSize="small" />}
+                        onClick={refreshProcessTree}
+                      >
+                        刷新进程树
+                      </Button>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    {childRoutes.slice(0, 6).map((child) => (
+                      <div
+                        key={child.name}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          fontSize: 12,
+                          gap: 8,
+                        }}
+                      >
+                        <span>
+                          ↳ <strong>{child.name}</strong>（父级{' '}
+                          {child.parentName} · {child.pids.length} 实例）
+                        </span>
+                        <Chip
+                          size="small"
+                          color={
+                            child.status === 'drifted'
+                              ? 'warning'
+                              : child.status === 'matched'
+                                ? 'success'
+                                : 'default'
+                          }
+                          label={
+                            child.status === 'drifted'
+                              ? `走偏：${child.actualOutbound}`
+                              : child.status === 'matched'
+                                ? `一致：${child.actualOutbound}`
+                                : '无活动连接'
+                          }
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  {driftedChildren.length > 0 && (
+                    <small>
+                      提示：不建议全局绑定通用解释器（如 node /
+                      python），以免误伤其他软件。建议使用端口池的「独立代理终端」或{' '}
+                      <code>anchor run --line {bound?.id ?? 'main'}</code>{' '}
+                      启动该工作区。
+                    </small>
+                  )}
+                </div>
               )}
               {(!!app.active.length ||
                 !!app.closed.length ||
@@ -1038,6 +1176,17 @@ function DispatchPanel({
           </div>
           {!masked && <ConnectionDetail ref={detailsRef} />}
         </>
+      )}
+      {!demo && app?.name && recorderOpen && (
+        <RuleRecorderDialog
+          open={recorderOpen}
+          appName={app.name}
+          activeConnections={data.activeConnections}
+          config={config}
+          lines={lines}
+          onClose={() => setRecorderOpen(false)}
+          onSaved={onRulesSaved}
+        />
       )}
     </section>
   )

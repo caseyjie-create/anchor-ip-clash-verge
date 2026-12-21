@@ -7,9 +7,10 @@ mod tun;
 
 pub use fixed_ip::{
     ExitLockMode, FIXED_IP_GROUP_NAME, FixedIpConfig, FixedIpRouteProfile, HopEndpoint, HopProxyType, PresetCategory,
-    PresetItem, RESIDENTIAL_PROXY_NAME, VPS_PROXY_NAME, apply_fixed_ip_chain, apply_fixed_ip_chain_with_options,
-    apply_fixed_ip_chain_with_presets, preset_categories, render_preview_yaml, render_preview_yaml_with_presets,
-    sanitize_domain, sanitize_process_name,
+    PresetItem, ProtectedRouteImpact, RESIDENTIAL_PROXY_NAME, RouteConflict, RouteQuery, RouteSimulationResult,
+    VPS_PROXY_NAME, apply_fixed_ip_chain, apply_fixed_ip_chain_with_options, apply_fixed_ip_chain_with_presets,
+    audit_protected_routes, preset_categories, render_preview_yaml, render_preview_yaml_with_presets, sanitize_domain,
+    sanitize_process_name, simulate_route,
 };
 pub use seq::SeqMap;
 

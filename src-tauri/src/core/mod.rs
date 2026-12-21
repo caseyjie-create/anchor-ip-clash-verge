@@ -9,6 +9,7 @@ pub mod fixed_ip_backup;
 pub mod hotkey;
 pub mod lightweight;
 pub mod listener;
+pub mod local_api;
 pub mod logger;
 pub mod manager;
 #[cfg(target_os = "macos")]
