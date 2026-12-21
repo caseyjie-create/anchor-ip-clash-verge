@@ -93,12 +93,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run prebuild ${{ matrix.target }}
 
-      - name: Build macOS .app and .dmg (ad-hoc signed)
+      - name: Lint macOS plists and build .app and .dmg (ad-hoc signed)
         env:
           CI: 'true'
           APPLE_SIGNING_IDENTITY: '-'
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
+          plutil -lint src-tauri/packages/macos/entitlements.plist
+          plutil -lint src-tauri/packages/macos/info_merge.plist
           pnpm exec tauri build --target ${{ matrix.target }} --bundles app,dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - name: Verify bundle, codesign, arch, and package updater tarball
