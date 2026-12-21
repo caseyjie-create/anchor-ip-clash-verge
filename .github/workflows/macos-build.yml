@@ -40,12 +40,13 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run prebuild aarch64-apple-darwin
 
-      - name: Frontend typecheck, arch check, lint, and tests
+      - name: Frontend typecheck, arch check, lint, tests, and web build
         run: |
           pnpm typecheck
           pnpm arch:check
           pnpm lint
           pnpm test
+          pnpm web:build
 
       - name: Rust macOS clippy and unit tests
         run: |
