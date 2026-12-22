@@ -4,15 +4,28 @@ import {
   ContentCopyRounded,
   ErrorOutlineRounded,
   InfoOutlined,
+  RefreshRounded,
   WarningAmberRounded,
 } from '@mui/icons-material'
-import { Box, Button, Chip, Grid, Stack, Typography, alpha } from '@mui/material'
+import {
+  Box,
+  Button,
+  Chip,
+  Grid,
+  Stack,
+  Typography,
+  alpha,
+} from '@mui/material'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 
 import {
   buildPlainLanguageDiagnosis,
   buildSanitizedDiagnosticMarkdown,
+  hasIpQualityRisk,
+  type DiagnosticRepairActionId,
+  type DiagnosticTopology,
 } from '@/components/fixed-ip/diagnostic-report'
+import { isEnglishUi, useBi } from '@/services/anchor-i18n'
 import type {
   FixedIpChainReport,
   FixedIpDiagnostics,
@@ -30,6 +43,10 @@ interface ChainDiagnosticPanelProps {
   lineName?: string
   diagnostics?: FixedIpDiagnostics
   lockPause?: FixedIpLockPause
+  topology?: DiagnosticTopology
+  retesting?: boolean
+  onRetest?: () => void
+  onRepairAction?: (action: DiagnosticRepairActionId) => void
 }
 
 const stageColor = (
@@ -65,9 +82,103 @@ export const ChainDiagnosticPanel = ({
   lineName,
   diagnostics,
   lockPause,
+  topology,
+  retesting = false,
+  onRetest,
+  onRepairAction,
 }: ChainDiagnosticPanelProps) => {
+  const bi = useBi()
+  const isEn = isEnglishUi()
   const intel = report.exitIntel
-  const diagnosis = buildPlainLanguageDiagnosis(report, diagnostics, lockPause)
+  const localizeStageTitle = (stage: FixedIpChainReport['stages'][number]) => {
+    if (!isEn) return stage.title
+    if (stage.id === 'local_proxy') return 'Local Proxy & Port'
+    if (stage.id === 'entry_hop') return 'Subscription Entry Hop'
+    if (stage.id === 'vps_jump') {
+      if (stage.status === 'skipped') {
+        return topology?.skipVpsHop
+          ? 'Jump VPS (No-VPS Mode)'
+          : 'Jump VPS (Via Transit)'
+      }
+      return 'Jump VPS'
+    }
+    if (stage.id === 'exit_purity') return 'Residential Exit & Purity'
+    return stage.title
+  }
+  const pinnedMatchesCleanGateway = Boolean(
+    intel?.confirmed &&
+      intel.ipMatched === false &&
+      topology?.pinnedIp?.trim() &&
+      topology.pinnedIp.trim() === intel.exitIp.trim() &&
+      !hasIpQualityRisk(intel),
+  )
+  const effectiveStageStatus = (
+    stage: FixedIpChainReport['stages'][number],
+  ): StageStatus => {
+    if (
+      stage.id === 'exit_purity' &&
+      stage.status === 'warning' &&
+      pinnedMatchesCleanGateway
+    ) {
+      return 'ok'
+    }
+    return stage.status
+  }
+  const localizeStageDetail = (stage: FixedIpChainReport['stages'][number]) => {
+    if (
+      stage.id === 'exit_purity' &&
+      stage.status === 'warning' &&
+      pinnedMatchesCleanGateway &&
+      intel
+    ) {
+      return bi(
+        `实测出口 ${intel.exitIp} 已匹配已确认固定基准（代理网关 ${intel.expectedIp || '域名'} 转发模式）`,
+        `Probed exit ${intel.exitIp} matches confirmed fixed baseline (gateway host ${intel.expectedIp || 'domain'}).`,
+      )
+    }
+    if (!isEn || !/[\u4e00-\u9fff]/.test(stage.detail)) return stage.detail
+    if (stage.status === 'skipped') {
+      if (stage.id === 'vps_jump') {
+        return topology?.skipVpsHop
+          ? 'No-VPS 2-Hop mode active; Jump VPS stage skipped.'
+          : 'Direct VPS probe skipped in 3-Hop mode to preserve transit isolation; verified end-to-end via subscription entry.'
+      }
+      if (stage.id === 'entry_hop') {
+        return 'Direct-VPS mode active; subscription entry hop skipped.'
+      }
+      return 'Skipped for current line topology.'
+    }
+    if (stage.status === 'warning' && stage.id === 'exit_purity' && intel) {
+      if (!intel.confirmed) {
+        return `Single-source or conflicting exit probe (${intel.exitIp}); not yet dual-source verified.`
+      }
+      if (intel.ipMatched === false) {
+        return `Probed exit ${intel.exitIp} differs from configured ${intel.expectedIp || 'address'} · Grade ${intel.purityLetter} (${intel.purityScore}/100).`
+      }
+    }
+    if (stage.status === 'ok') {
+      if (stage.id === 'local_proxy') {
+        return 'AnchorIP core and local listener port are healthy.'
+      }
+      if (stage.id === 'entry_hop') {
+        return 'Subscription transit hop reachable.'
+      }
+      if (stage.id === 'vps_jump') {
+        return 'Jump VPS reachable and forwarding normally.'
+      }
+      if (stage.id === 'exit_purity' && intel) {
+        return `${intel.exitIp} · Grade ${intel.purityLetter} (${intel.purityScore}/100)${intel.isDualIsp ? ' · Dual-ISP' : ''}`
+      }
+      return 'Stage check passed.'
+    }
+    return stage.detail
+  }
+  const diagnosis = buildPlainLanguageDiagnosis(
+    report,
+    diagnostics,
+    lockPause,
+    topology,
+  )
 
   const handleCopySanitizedReport = async () => {
     const md = buildSanitizedDiagnosticMarkdown({
@@ -77,6 +188,7 @@ export const ChainDiagnosticPanel = ({
       report,
       diagnostics,
       lockPause,
+      topology,
     })
     try {
       await writeText(md)
@@ -84,12 +196,20 @@ export const ChainDiagnosticPanel = ({
       try {
         await navigator.clipboard.writeText(md)
       } catch {
-        showNotice.error('复制脱敏诊断报告失败，请重试')
+        showNotice.error(
+          bi(
+            '复制脱敏诊断报告失败，请重试',
+            'Failed to copy sanitized report, please retry',
+          ),
+        )
         return
       }
     }
     showNotice.success(
-      '已复制脱敏诊断报告（已自动剔除订阅链接、代理账密与完整 IP），可直接粘贴到 GitHub Issue',
+      bi(
+        '已复制脱敏诊断报告（已自动剔除订阅链接、代理账密与完整 IP），可直接粘贴到 GitHub Issue',
+        'Sanitized diagnostic report copied (URLs, credentials, and full IPs redacted)',
+      ),
     )
   }
 
@@ -111,9 +231,24 @@ export const ChainDiagnosticPanel = ({
             )}
           </Box>
           <Stack spacing={0.4} sx={{ minWidth: 0 }}>
-            <Typography variant="body2" sx={{ fontWeight: 750 }}>
-              {diagnosis.headline}
-            </Typography>
+            <Stack
+              direction="row"
+              spacing={0.75}
+              useFlexGap
+              sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            >
+              <Typography variant="body2" sx={{ fontWeight: 750 }}>
+                {diagnosis.headline}
+              </Typography>
+              {diagnosis.topologyLabel && (
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={diagnosis.topologyLabel}
+                  sx={{ height: 20, fontSize: 11 }}
+                />
+              )}
+            </Stack>
             <Typography
               variant="caption"
               color="text.secondary"
@@ -121,6 +256,47 @@ export const ChainDiagnosticPanel = ({
             >
               {diagnosis.conclusion}
             </Typography>
+            {diagnosis.dimensions && (
+              <Stack
+                direction="row"
+                spacing={0.75}
+                useFlexGap
+                sx={{ pt: 0.4, flexWrap: 'wrap' }}
+              >
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color={
+                    diagnosis.dimensions.fixedIpConsistent
+                      ? 'success'
+                      : 'warning'
+                  }
+                  icon={
+                    diagnosis.dimensions.fixedIpConsistent ? (
+                      <CheckCircleOutlineRounded fontSize="small" />
+                    ) : (
+                      <WarningAmberRounded fontSize="small" />
+                    )
+                  }
+                  label={diagnosis.dimensions.fixedIpLabel}
+                  sx={{ height: 'auto', py: 0.25, '& .MuiChip-label': { whiteSpace: 'normal' } }}
+                />
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  color={diagnosis.dimensions.qualityOk ? 'success' : 'warning'}
+                  icon={
+                    diagnosis.dimensions.qualityOk ? (
+                      <CheckCircleOutlineRounded fontSize="small" />
+                    ) : (
+                      <WarningAmberRounded fontSize="small" />
+                    )
+                  }
+                  label={diagnosis.dimensions.qualityLabel}
+                  sx={{ height: 'auto', py: 0.25, '& .MuiChip-label': { whiteSpace: 'normal' } }}
+                />
+              </Stack>
+            )}
             {diagnosis.suggestions.length > 0 && (
               <Stack spacing={0.25} sx={{ pt: 0.4 }}>
                 {diagnosis.suggestions.map((tip) => (
@@ -135,6 +311,47 @@ export const ChainDiagnosticPanel = ({
                 ))}
               </Stack>
             )}
+            {(onRepairAction || onRetest) &&
+              diagnosis.repairActions.length > 0 && (
+                <Stack
+                  direction="row"
+                  spacing={0.75}
+                  useFlexGap
+                  sx={{ pt: 0.75, flexWrap: 'wrap' }}
+                >
+                  {diagnosis.repairActions.map((act) => {
+                    const isRetest = act.id === 'retest'
+                    if (isRetest && !onRetest) return null
+                    if (!isRetest && !onRepairAction) return null
+                    return (
+                      <Button
+                        key={act.id}
+                        size="small"
+                        variant={act.primary ? 'contained' : 'outlined'}
+                        color={
+                          diagnosis.severity === 'error' && act.primary
+                            ? 'error'
+                            : 'primary'
+                        }
+                        loading={isRetest && retesting}
+                        disabled={retesting}
+                        startIcon={
+                          isRetest ? (
+                            <RefreshRounded fontSize="small" />
+                          ) : undefined
+                        }
+                        onClick={() => {
+                          if (isRetest) onRetest?.()
+                          else onRepairAction?.(act.id)
+                        }}
+                        sx={{ whiteSpace: 'nowrap' }}
+                      >
+                        {act.label}
+                      </Button>
+                    )
+                  })}
+                </Stack>
+              )}
           </Stack>
         </Stack>
         <Button
@@ -151,14 +368,20 @@ export const ChainDiagnosticPanel = ({
           onClick={() => void handleCopySanitizedReport()}
           sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
         >
-          复制脱敏 Issue 报告
+          {bi('复制脱敏 Issue 报告', 'Copy Sanitized Report')}
         </Button>
       </div>
 
       {report.stages.length > 0 && (
         <Grid container spacing={1.25}>
-          {report.stages.map((stage) => (
-            <Grid key={stage.id} size={{ xs: 12, md: 4 }}>
+          {report.stages.map((stage) => {
+            const status = effectiveStageStatus(stage)
+            const hideGatewayHint =
+              stage.id === 'exit_purity' &&
+              stage.status === 'warning' &&
+              pinnedMatchesCleanGateway
+            return (
+            <Grid key={stage.id} size={{ xs: 12, md: 3 }}>
               <Box
                 sx={(theme) => ({
                   p: 1.25,
@@ -167,11 +390,11 @@ export const ChainDiagnosticPanel = ({
                   borderRadius: 2,
                   border: `1px solid ${theme.palette.divider}`,
                   bgcolor: alpha(
-                    stage.status === 'failed'
+                    status === 'failed'
                       ? theme.palette.error.main
-                      : stage.status === 'warning'
+                      : status === 'warning'
                         ? theme.palette.warning.main
-                        : stage.status === 'skipped'
+                        : status === 'skipped'
                           ? theme.palette.text.secondary
                           : theme.palette.success.main,
                     0.04,
@@ -192,15 +415,16 @@ export const ChainDiagnosticPanel = ({
                       spacing={0.5}
                       sx={{ alignItems: 'center' }}
                     >
-                      {stageIcon(stage.status)}
+                      {stageIcon(status)}
                       <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                        {stage.title}
+                        {localizeStageTitle(stage)}
                       </Typography>
                     </Stack>
-                    {typeof stage.latencyMs === 'number' && (
+                    {typeof stage.latencyMs === 'number' &&
+                    status !== 'skipped' ? (
                       <Chip
                         size="small"
-                        color={stageColor(stage.status)}
+                        color={stageColor(status)}
                         variant="outlined"
                         label={`${stage.latencyMs}ms`}
                         sx={{
@@ -209,26 +433,35 @@ export const ChainDiagnosticPanel = ({
                           fontVariantNumeric: 'tabular-nums',
                         }}
                       />
-                    )}
+                    ) : status === 'skipped' ? (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={bi('已跳过', 'Skipped')}
+                        sx={{ height: 20, fontSize: 10.5 }}
+                      />
+                    ) : null}
                   </Stack>
 
                   <Typography variant="caption" color="text.primary">
-                    {stage.detail}
+                    {localizeStageDetail(stage)}
                   </Typography>
 
-                  {stage.hint && (
+                  {stage.hint && !hideGatewayHint && (
                     <Typography
                       variant="caption"
                       color="warning.main"
                       sx={{ lineHeight: 1.5 }}
                     >
-                      建议：{stage.hint}
+                      {bi('建议：', 'Hint: ')}
+                      {stage.hint}
                     </Typography>
                   )}
                 </Stack>
               </Box>
             </Grid>
-          ))}
+            )
+          })}
         </Grid>
       )}
 

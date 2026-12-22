@@ -21,6 +21,61 @@
         "lock": "锁定菜单排序",
         "collapseNavBar": "收起导航栏",
         "expandNavBar": "展开导航栏"
+      },
+      "anchor": {
+        "overview": "总览驾驶舱",
+        "fixedIp": "固定专线",
+        "portPool": "端口池 · 指纹浏览器",
+        "routing": "分流与防封",
+        "dailyProxies": "日常代理与订阅",
+        "trafficMonitor": "流量与监测",
+        "providers": "服务商推荐",
+        "settings": "系统设置",
+        "networkTest": "网络测试",
+        "subTabs": {
+          "mainLine": "主专线配置",
+          "yamlPreview": "配置预览",
+          "portPool": "端口池 · 指纹浏览器",
+          "ruleCatalog": "网站规则库",
+          "appsScenes": "应用与场景",
+          "coreRules": "内核规则",
+          "appDispatch": "应用调度",
+          "nodes": "机场节点",
+          "subscriptions": "订阅管理",
+          "trafficLedger": "流量账本",
+          "liveConnections": "实时连接",
+          "networkTest": "网络测试",
+          "runtimeLogs": "运行日志"
+        },
+        "sidebar": {
+          "coexistSidecar": "安全共存 · 独立内核 :{{port}}",
+          "serviceRunning": "服务内核运行中 :{{port}}",
+          "coreStopped": "内核未启动",
+          "coexistTooltip": "运行在独立配置目录与端口，与原版 Clash Verge 安全共存，互不干扰。",
+          "badgeNew": "新",
+          "badgePromo": "活动"
+        },
+        "search": {
+          "trigger": "查找功能",
+          "placeholder": "搜索页面、分类、应用、域名或设置…",
+          "empty": "没有匹配的功能",
+          "appsScenes": "应用分流 · 场景切换",
+          "portPool": "多地区分流 · 多 IP 独立代理端口",
+          "wizardEntry": "固定 IP 设置向导 · 节点质量评估",
+          "vpsDeploy": "设置跳板 VPS · SSH 部署",
+          "chainDiag": "专线故障诊断与修复",
+          "lineStatus": "专线状态 · 固定 IP 出口监控",
+          "networkTools": "网络工具 · 内核与系统信息",
+          "liveTraffic": "实时流量统计",
+          "importVerge": "从 Clash Verge 导入订阅",
+          "yamlPreview": "YAML 注入预览",
+          "ruleCatalogPrefix": "规则库 / "
+        },
+        "notices": {
+          "portConflict": "本机端口 {{ports}} 正在使用。若同时运行了其他 Clash 客户端，请关闭其系统代理，避免代理设置被覆盖。",
+          "versionAlert": "版本提醒",
+          "announcement": "公告"
+        }
       }
     },
     "serviceMigration": {

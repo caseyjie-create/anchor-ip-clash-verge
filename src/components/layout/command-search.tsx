@@ -71,19 +71,46 @@ export function CommandSearch({
   )
   const options: Destination[] = [
     ...items,
-    { path: '/fixed-ip?tab=apps', label: '应用分流 · 场景切换' },
-    { path: '/fixed-ip?tab=multi', label: '多地区分流 · 多 IP 独立代理端口' },
+    {
+      path: '/fixed-ip?tab=apps',
+      label: t('layout.components.navigation.anchor.search.appsScenes'),
+    },
+    {
+      path: '/fixed-ip?tab=multi',
+      label: t('layout.components.navigation.anchor.search.portPool'),
+    },
     {
       path: '/fixed-ip?step=airport',
-      label: '固定 IP 设置向导 · 节点质量评估',
+      label: t('layout.components.navigation.anchor.search.wizardEntry'),
     },
-    { path: '/fixed-ip?step=vps', label: '设置跳板 VPS · SSH 部署' },
-    { path: '/fixed-ip?step=review', label: '专线故障诊断与修复' },
-    { path: '/?view=lines', label: '专线状态 · 固定 IP 出口监控' },
-    { path: '/?view=tools', label: '网络工具 · 内核与系统信息' },
-    { path: '/?view=traffic', label: '实时流量统计' },
-    { path: '/profile?import=verge', label: '从 Clash Verge 导入订阅' },
-    { path: '/fixed-ip?tab=preview', label: 'YAML 注入预览' },
+    {
+      path: '/fixed-ip?step=vps',
+      label: t('layout.components.navigation.anchor.search.vpsDeploy'),
+    },
+    {
+      path: '/fixed-ip?step=review',
+      label: t('layout.components.navigation.anchor.search.chainDiag'),
+    },
+    {
+      path: '/?view=lines',
+      label: t('layout.components.navigation.anchor.search.lineStatus'),
+    },
+    {
+      path: '/?view=tools',
+      label: t('layout.components.navigation.anchor.search.networkTools'),
+    },
+    {
+      path: '/?view=traffic',
+      label: t('layout.components.navigation.anchor.search.liveTraffic'),
+    },
+    {
+      path: '/profile?import=verge',
+      label: t('layout.components.navigation.anchor.search.importVerge'),
+    },
+    {
+      path: '/fixed-ip?tab=preview',
+      label: t('layout.components.navigation.anchor.search.yamlPreview'),
+    },
   ]
   const matches = options.filter(({ path, label }) =>
     (label + ' ' + path + ' ' + (keywords[path] ?? ''))
@@ -96,7 +123,9 @@ export function CommandSearch({
       const path = '/fixed-ip?tab=rules&q='
       if (category.title.toLowerCase().includes(term)) {
         matches.push({
-          label: '规则库 / ' + category.title,
+          label:
+            t('layout.components.navigation.anchor.search.ruleCatalogPrefix') +
+            category.title,
           path: path + encodeURIComponent(category.title),
         })
       }
@@ -133,13 +162,14 @@ export function CommandSearch({
       <button
         className="anchor-find"
         onClick={() => setOpen(true)}
-        title="查找功能 · Ctrl K"
-        aria-label="查找功能"
+        title={`${t('layout.components.navigation.anchor.search.trigger')} · Ctrl K`}
+        aria-label={t('layout.components.navigation.anchor.search.trigger')}
       >
         <SearchRounded fontSize="small" />
         {!collapsed && (
           <>
-            查找功能<kbd>Ctrl K</kbd>
+            {t('layout.components.navigation.anchor.search.trigger')}
+            <kbd>Ctrl K</kbd>
           </>
         )}
       </button>
@@ -160,7 +190,7 @@ export function CommandSearch({
           autoHighlight
           options={matches}
           filterOptions={(rows) => rows}
-          noOptionsText="没有匹配的功能"
+          noOptionsText={t('layout.components.navigation.anchor.search.empty')}
           getOptionKey={(o) => o.label + o.path}
           onInputChange={(_, v) => setQuery(v)}
           onChange={(_, v) => {
@@ -179,7 +209,9 @@ export function CommandSearch({
             <TextField
               {...params}
               autoFocus
-              placeholder="搜索页面、分类、应用、域名或设置…"
+              placeholder={t(
+                'layout.components.navigation.anchor.search.placeholder',
+              )}
             />
           )}
         />

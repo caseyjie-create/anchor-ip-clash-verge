@@ -27,6 +27,7 @@ import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
 import { LocalPortField } from '@/components/fixed-ip/local-ports'
 import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import { RouteLocationEditor } from '@/components/home/route-locations'
+import { bi, useBi } from '@/services/anchor-i18n'
 import type {
   FixedIpRouteProfile,
   HopProxyType,
@@ -66,12 +67,13 @@ const createEmptyProfile = (
 ): FixedIpRouteProfile => {
   const usedNames = new Set(existing.map((p) => p.name.trim()))
   let num = existing.length + 1
-  while (usedNames.has(`地区专线 ${num}`)) {
+  const prefix = bi('地区专线', 'Region Line')
+  while (usedNames.has(`${prefix} ${num}`)) {
     num += 1
   }
   return {
     id: `region-${Date.now().toString(36).slice(-4)}-${num}`,
-    name: `地区专线 ${num}`,
+    name: `${prefix} ${num}`,
     enabled: true,
     localPortAllowLan: false,
     useThreeHop: true,
@@ -146,6 +148,7 @@ export const ListField = ({
 }
 
 export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
+  const t = useBi()
   const { profiles, presets, defaultFirstHop, onChange } = props
 
   const sites = new Map(
@@ -184,7 +187,10 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
       const parsed = parseProxyEndpointString(text)
       if (!parsed) {
         showNotice.error(
-          '未能识别剪贴板内容，请复制 IP:端口:用户:密码 或 socks5:// 链接',
+          t(
+            '未能识别剪贴板内容，请复制 IP:端口:用户:密码 或 socks5:// 链接',
+            'Could not parse clipboard. Copy host:port:user:pass or a socks5:// URI.',
+          ),
         )
         return
       }
@@ -199,9 +205,14 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
           password: parsed.password ?? '',
         },
       }))
-      showNotice.success(`已智能填充住宅代理：${parsed.server}:${parsed.port}`)
+      showNotice.success(
+        t(
+          `已智能填充住宅代理：${parsed.server}:${parsed.port}`,
+          `Filled residential proxy: ${parsed.server}:${parsed.port}`,
+        ),
+      )
     } catch {
-      showNotice.error('读取剪贴板失败')
+      showNotice.error(t('读取剪贴板失败', 'Failed to read clipboard'))
     }
   }
 
@@ -211,17 +222,20 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
         <div>
           <strong>
             {profiles.length
-              ? `附加专线 · ${profiles.length}`
-              : '添加另一个固定 IP'}
+              ? t(`附加专线 · ${profiles.length}`, `Additional Lines · ${profiles.length}`)
+              : t('添加另一个固定 IP', 'Add Another Fixed IP')}
           </strong>
           <p>
-            每个应用只绑定一条专线。重新分配会移除旧绑定，保存后对新连接生效。
+            {t(
+              '每个应用只绑定一条专线。重新分配会移除旧绑定，保存后对新连接生效。',
+              'Each app binds to one line. Reassigning replaces the previous binding and applies to new connections after saving.',
+            )}
           </p>
           {props.openPrimary && (
             <p>
-              多 IP 需要先配置并启用主专线。
+              {t('多 IP 需要先配置并启用主专线。', 'Configure and enable the primary line first.')}
               <Button size="small" onClick={props.openPrimary}>
-                设置主专线
+                {t('设置主专线', 'Set Up Primary Line')}
               </Button>
             </p>
           )}
@@ -234,7 +248,10 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
               startIcon={<PlaylistAddRounded />}
               onClick={props.onOpenBatchModal}
             >
-              批量导入住宅 IP / 导出指纹浏览器
+              {t(
+                '批量导入住宅 IP / 导出指纹浏览器',
+                'Batch Import / Browser Export',
+              )}
             </Button>
           )}
           <Button
@@ -243,7 +260,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
             startIcon={<AddRounded />}
             onClick={handleAdd}
           >
-            添加专线
+            {t('添加专线', 'Add Line')}
           </Button>
         </Stack>
       </div>
@@ -270,7 +287,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                 >
                   <TextField
                     size="small"
-                    label="专线名称"
+                    label={t('专线名称', 'Line Name')}
                     value={profile.name}
                     onChange={(e) =>
                       handleUpdate(idx, (prev) => ({
@@ -293,7 +310,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                         }
                       />
                     }
-                    label="启用"
+                    label={t('启用', 'Enabled')}
                   />
                 </Stack>
 
@@ -311,7 +328,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                       startIcon={<DevicesRounded fontSize="small" />}
                       onClick={() => props.onOpenMultiDevice?.(profile)}
                     >
-                      多设备导出
+                      {t('多设备导出', 'Multi-Device Export')}
                     </Button>
                   )}
                   <Button
@@ -320,11 +337,11 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     startIcon={<ContentPasteGoRounded fontSize="small" />}
                     onClick={() => void handlePasteResidential(idx)}
                   >
-                    粘贴解析住宅 IP
+                    {t('粘贴解析住宅 IP', 'Paste Residential IP')}
                   </Button>
                   <IconButton
                     size="small"
-                    aria-label={`删除${profile.name}`}
+                    aria-label={t(`删除${profile.name}`, `Delete ${profile.name}`)}
                     color="error"
                     onClick={() => handleRemove(idx)}
                   >
@@ -364,7 +381,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     <TextField
                       select
                       size="small"
-                      label="链路模式"
+                      label={t('链路模式', 'Chain Mode')}
                       value={
                         profile.useThreeHop && profile.skipVpsHop
                           ? 'novps'
@@ -383,13 +400,22 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                       sx={{ minWidth: 230 }}
                     >
                       <MenuItem value="novps">
-                        免 VPS 极简两跳（订阅 → 住宅 IP）
+                        {t(
+                          '免 VPS 极简两跳（订阅 → 住宅 IP）',
+                          '2-Hop No-VPS (Subscription → Residential IP)',
+                        )}
                       </MenuItem>
                       <MenuItem value="three">
-                        三跳白名单（订阅 → VPS → 住宅 IP）
+                        {t(
+                          '三跳白名单（订阅 → VPS → 住宅 IP）',
+                          '3-Hop Allowlist (Subscription → VPS → Residential IP)',
+                        )}
                       </MenuItem>
                       <MenuItem value="direct_vps">
-                        直连跳板两跳（本机 → VPS → 住宅 IP）
+                        {t(
+                          '直连跳板两跳（本机 → VPS → 住宅 IP）',
+                          'Direct Jump 2-Hop (Local → VPS → Residential IP)',
+                        )}
                       </MenuItem>
                     </TextField>
                     {!profile.skipVpsHop && (
@@ -398,13 +424,13 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                           size="small"
                           onClick={() => props.openVps(profile.id, 'deploy')}
                         >
-                          一键部署 VPS
+                          {t('一键部署 VPS', 'Deploy VPS')}
                         </Button>
                         <Button
                           size="small"
                           onClick={() => props.openVps(profile.id, 'maintain')}
                         >
-                          VPS 运维
+                          {t('VPS 运维', 'VPS Maintenance')}
                         </Button>
                       </>
                     )}
@@ -425,8 +451,14 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     sx={{ mt: 1 }}
                   >
                     {profile.skipVpsHop
-                      ? '免 VPS 模式直接由订阅节点链式连接账密静态住宅代理，无需购买或维护中转 VPS。'
-                      : '多条专线可共用一台 VPS。填写已有跳板的地址、端口和凭据即可，重复部署可能让其他专线断开。'}
+                      ? t(
+                          '免 VPS 模式直接由订阅节点链式连接账密静态住宅代理，无需购买或维护中转 VPS。',
+                          'No-VPS mode chains directly from a subscription entry node to your credentialed static residential proxy.',
+                        )
+                      : t(
+                          '多条专线可共用一台 VPS。填写已有跳板的地址、端口和凭据即可，重复部署可能让其他专线断开。',
+                          'Multiple lines can share one VPS. Reuse the existing jump host credentials—re-deploying can disconnect other lines.',
+                        )}
                   </Typography>
                   <ProtectionChoice
                     line={profile}
@@ -445,7 +477,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                         select
                         size="small"
                         fullWidth
-                        label="跳板协议"
+                        label={t('跳板协议', 'Jump Protocol')}
                         value={profile.vps.proxyType}
                         onChange={(e) =>
                           handleUpdate(idx, (prev) => ({
@@ -465,7 +497,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                       <TextField
                         size="small"
                         fullWidth
-                        label="跳板地址"
+                        label={t('跳板地址', 'Jump Host')}
                         value={profile.vps.server}
                         onChange={(e) =>
                           handleUpdate(idx, (prev) => ({
@@ -480,7 +512,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                         size="small"
                         fullWidth
                         type="number"
-                        label="VPS 端口"
+                        label={t('VPS 端口', 'VPS Port')}
                         value={profile.vps.port || ''}
                         onChange={(e) =>
                           handleUpdate(idx, (prev) => ({
@@ -497,7 +529,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                       <TextField
                         size="small"
                         fullWidth
-                        label="VPS 用户"
+                        label={t('VPS 用户', 'VPS User')}
                         value={profile.vps.username ?? ''}
                         onChange={(e) =>
                           handleUpdate(idx, (prev) => ({
@@ -512,7 +544,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                         size="small"
                         fullWidth
                         type="password"
-                        label="VPS 密码"
+                        label={t('VPS 密码', 'VPS Password')}
                         value={profile.vps.password ?? ''}
                         onChange={(e) =>
                           handleUpdate(idx, (prev) => ({
@@ -530,7 +562,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     select
                     size="small"
                     fullWidth
-                    label="住宅协议"
+                    label={t('住宅协议', 'Protocol')}
                     value={profile.residential.proxyType}
                     onChange={(e) =>
                       handleUpdate(idx, (prev) => ({
@@ -550,7 +582,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                   <TextField
                     size="small"
                     fullWidth
-                    label="静态住宅 IP"
+                    label={t('静态住宅 IP', 'Residential Host')}
                     value={profile.residential.server}
                     onChange={(e) =>
                       handleUpdate(idx, (prev) => ({
@@ -568,7 +600,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     size="small"
                     fullWidth
                     type="number"
-                    label="住宅端口"
+                    label={t('住宅端口', 'Port')}
                     value={profile.residential.port || ''}
                     onChange={(e) =>
                       handleUpdate(idx, (prev) => ({
@@ -585,7 +617,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                   <TextField
                     size="small"
                     fullWidth
-                    label="住宅用户"
+                    label={t('住宅用户', 'Username')}
                     value={profile.residential.username ?? ''}
                     onChange={(e) =>
                       handleUpdate(idx, (prev) => ({
@@ -603,7 +635,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                     size="small"
                     fullWidth
                     type="password"
-                    label="住宅密码"
+                    label={t('住宅密码', 'Password')}
                     value={profile.residential.password ?? ''}
                     onChange={(e) =>
                       handleUpdate(idx, (prev) => ({
@@ -624,7 +656,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                   color="text.secondary"
                   sx={{ display: 'block', mb: 0.75, fontWeight: 600 }}
                 >
-                  选择使用此出口的网站
+                  {t('选择使用此出口的网站', 'Select sites routed through this exit')}
                 </Typography>
                 <Autocomplete
                   multiple
@@ -654,15 +686,24 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                   renderInput={(params) => (
                     <TextField
                       {...params}
-                      placeholder="搜索分类、网站、域名或网段"
+                      placeholder={t(
+                        '搜索分类、网站、域名或网段',
+                        'Search category, site, domain, or CIDR',
+                      )}
                     />
                   )}
                 />
               </Box>
 
               <ListField
-                label="附加自定义域名（逗号或换行分隔）"
-                placeholder="例如：shop.uk.tiktok.com, amazon.co.uk"
+                label={t(
+                  '附加自定义域名（逗号或换行分隔）',
+                  'Custom domains (comma or newline separated)',
+                )}
+                placeholder={t(
+                  '例如：shop.uk.tiktok.com, amazon.co.uk',
+                  'e.g. shop.uk.tiktok.com, amazon.co.uk',
+                )}
                 values={profile.customDomains}
                 update={(customDomains) =>
                   handleUpdate(idx, (prev) => ({ ...prev, customDomains }))
@@ -673,7 +714,7 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                 select
                 size="small"
                 value=""
-                label="快捷添加进程"
+                label={t('快捷添加进程', 'Quick add process')}
                 onChange={(event) =>
                   props.updateProcesses(profile.id, [
                     ...profile.processNames,
@@ -694,11 +735,20 @@ export const ExtraProfilesPanel = (props: ExtraProfilesPanelProps) => {
                 ))}
               </TextField>
               <ListField
-                label="绑定进程 / 指纹浏览器（PROCESS-NAME，逗号分隔）"
+                label={t(
+                  '绑定进程 / 指纹浏览器（PROCESS-NAME，逗号分隔）',
+                  'Bound processes / browsers (PROCESS-NAME, comma separated)',
+                )}
                 placeholder={
                   getSystem() === 'windows'
-                    ? '例如：BitBrowser.exe, AdsPower Global.exe, Chrome.exe'
-                    : '例如：BitBrowser, AdsPower Global, Google Chrome'
+                    ? t(
+                        '例如：BitBrowser.exe, AdsPower Global.exe, Chrome.exe',
+                        'e.g. BitBrowser.exe, AdsPower Global.exe, Chrome.exe',
+                      )
+                    : t(
+                        '例如：BitBrowser, AdsPower Global, Google Chrome',
+                        'e.g. BitBrowser, AdsPower Global, Google Chrome',
+                      )
                 }
                 values={profile.processNames}
                 update={(names) =>

@@ -3,6 +3,7 @@ import useSWR from 'swr'
 import useSWRMutation from 'swr/mutation'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
+import { useBi } from '@/services/anchor-i18n'
 import { getFixedIpConfig, getFixedIpDiagnostics } from '@/services/cmds'
 
 import { sampleExit, useExitTarget, useSampleExpired } from './line-status'
@@ -32,6 +33,7 @@ function FamilyReading({
   family: 4 | 6
   check: ReturnType<typeof useFamilyCheck>
 }) {
+  const biLocal = useBi()
   const { data, isMutating } = check
   const { masked } = useRoutePrivacy()
   const expired = useSampleExpired(data?.checkedAt)
@@ -44,13 +46,13 @@ function FamilyReading({
       sx={{ fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }}
     >
       <b>IPv{family}</b>
-      {expired && !isMutating ? ' 历史检测' : ''}{' '}
+      {expired && !isMutating ? biLocal(' 历史检测', ' Stale') : ''}{' '}
       {isMutating
-        ? '检测中…'
+        ? biLocal('检测中…', 'Probing…')
         : !data
-          ? '未测'
+          ? biLocal('未测', 'Untested')
           : failed
-            ? '未取得地址'
+            ? biLocal('未取得地址', 'Unavailable')
             : masked
               ? '••••••'
               : data.exitIp}
@@ -65,6 +67,7 @@ function FamilyReading({
 }
 
 export function ExitFamilyCheck({ profileId }: { profileId?: string }) {
+  const biLocal = useBi()
   const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const { data: diagnostics } = useSWR(
     'getFixedIpDiagnostics',
@@ -99,22 +102,27 @@ export function ExitFamilyCheck({ profileId }: { profileId?: string }) {
           color={unknown ? 'warning.main' : 'text.secondary'}
         >
           {!diagnostics
-            ? '读取 IPv6 状态…'
+            ? biLocal('读取 IPv6 状态…', 'Checking IPv6 status…')
             : v6
               ? unknown
-                ? 'IPv6 已开 · 出口待核对'
-                : 'IPv6 已开'
-              : '内核 IPv6 已关'}
+                ? biLocal('IPv6 已开 · 出口待核对', 'IPv6 On · Exit unverified')
+                : biLocal('IPv6 已开', 'IPv6 On')
+              : biLocal('内核 IPv6 已关', 'Core IPv6 Off')}
         </Typography>
         <Button
           variant="text"
           size="small"
           loading={checking}
           disabled={!target.key}
-          title="沿这条专线分别访问 ipify 的 IPv4、IPv6 查询服务"
+          title={biLocal(
+            '沿这条专线分别访问 ipify 的 IPv4、IPv6 查询服务',
+            'Probes ipify IPv4 and IPv6 endpoints separately through this line',
+          )}
           onClick={verify}
         >
-          {hasResults ? '重测双栈' : '实测 IPv4 / IPv6'}
+          {hasResults
+            ? biLocal('重测双栈', 'Re-probe Dual-Stack')
+            : biLocal('实测 IPv4 / IPv6', 'Probe IPv4 / IPv6')}
         </Button>
       </Stack>
       {hasResults && (
@@ -122,8 +130,10 @@ export function ExitFamilyCheck({ profileId }: { profileId?: string }) {
           <FamilyReading family={4} check={ipv4} />
           <FamilyReading family={6} check={ipv6} />
           <Typography variant="caption" color="text.secondary">
-            仅反映该专线访问 ipify
-            时的出口。未取得地址可能是线路或服务不可用，不能据此判定有无泄漏。
+            {biLocal(
+              '仅反映该专线访问 ipify 时的出口。未取得地址可能是线路或服务不可用，不能据此判定有无泄漏。',
+              'Reflects only the exit seen by ipify on this line. Missing results may mean an unreachable endpoint and do not prove zero leaks.',
+            )}
           </Typography>
         </Stack>
       )}

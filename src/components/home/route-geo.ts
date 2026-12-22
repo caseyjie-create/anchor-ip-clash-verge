@@ -10,7 +10,7 @@ export type MapRoute = Pick<
   | 'firstHopTarget'
   | 'firstHopRegion'
   | 'firstHopPool'
-> & { id?: string; name?: string }
+> & { id?: string; name?: string; skipVpsHop?: boolean }
 export type Place = {
   name: string
   english: string
@@ -99,22 +99,34 @@ export function inferPlace(text: string) {
   return best
 }
 export function routePlaces(route: MapRoute, labels: Labels = {}, node = '') {
-  const parts = (route.name ?? '').split(/→|➜|⇒|[-=]+>|至|到|\bto\b|\s[-–—]\s/i)
-  const start = parts.length > 1 ? parts[0] : ''
-  const end = parts[parts.length - 1]
+  const rawName = route.name ?? ''
+  const parts = rawName.split(/→|➜|⇒|[-=]+>|至|到|\bto\b|\s[-–—]\s/i)
+  let start = parts.length > 1 ? parts[0] : ''
+  let end = parts[parts.length - 1]
+  if (parts.length === 1) {
+    const viaParts = rawName.split(/经|\bvia\b/i)
+    if (viaParts.length === 2) {
+      // "洛杉矶经亚特兰大" / "Hong Kong via Europe": destination first, transit after "经/via".
+      end = viaParts[0]
+      start = viaParts[1]
+    }
+  }
   const auto =
     route.useThreeHop &&
     (route.firstHopRegion ??
-      (route.firstHopPool?.length === 1
+      (route.firstHopPool?.length
         ? route.firstHopPool[0].region
         : undefined))
   const source = route.useThreeHop
     ? node || (auto ? '' : route.firstHopTarget)
-    : route.vps.server
+    : route.skipVpsHop
+      ? ''
+      : route.vps.server
   const from =
     byKey.get(labels.from ?? '') ??
     inferPlace(source) ??
-    inferPlace(auto ? regionLabel(auto) : start)
+    inferPlace(auto ? regionLabel(auto) : start) ??
+    inferPlace(start)
   const to =
     byKey.get(labels.to ?? '') ??
     inferPlace(end) ??

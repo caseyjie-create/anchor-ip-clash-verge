@@ -18,6 +18,7 @@ import {
   type EntrySelection,
 } from '@/components/fixed-ip/first-hop-options'
 import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
+import { useBi } from '@/services/anchor-i18n'
 import { poolLabel } from '@/utils/proxy-region'
 
 import { ApplicationDispatch } from './application-dispatch'
@@ -41,6 +42,7 @@ function HopExample({
   close: () => void
   apply: (selection: EntrySelection) => void
 }) {
+  const t = useBi()
   const [selection, setSelection] = useState<EntrySelection>({
     firstHopTarget: line.firstHopTarget,
     firstHopRegion: line.firstHopRegion,
@@ -49,10 +51,15 @@ function HopExample({
   const entry = demoEntry(selection, line.id, failures)
   return (
     <Dialog open fullWidth maxWidth="sm" onClose={close}>
-      <DialogTitle>选择入口 · {line.name}</DialogTitle>
+      <DialogTitle>
+        {t('选择入口', 'Select Entry Hop')} · {line.name}
+      </DialogTitle>
       <DialogContent>
         <p className="demo-help">
-          选择地区后自动比较入口延迟。更换入口时，住宅出口 IP 保持不变。
+          {t(
+            '选择地区后自动比较入口延迟。更换入口时，住宅出口 IP 保持不变。',
+            'Select a region to compare entry latency automatically. Switching entries keeps your residential exit IP unchanged.',
+          )}
         </p>
         <FirstHopPicker
           demo
@@ -71,20 +78,26 @@ function HopExample({
               ' · ' +
               line.exitIp
             : entryRegions(selection).length
-              ? '该地区暂无可用的示例节点'
-              : '请选择一个示例节点或策略组'}
+              ? t(
+                  '该地区暂无可用的示例节点',
+                  'No demo nodes available in this region',
+                )
+              : t(
+                  '请选择一个示例节点或策略组',
+                  'Select a demo node or proxy group',
+                )}
         </p>
       </DialogContent>
       <DialogActions>
         <Button onClick={close} color="inherit">
-          取消
+          {t('取消', 'Cancel')}
         </Button>
         <Button
           disabled={!entry}
           variant="contained"
           onClick={() => apply(selection)}
         >
-          应用到演示
+          {t('应用到演示', 'Apply to Demo')}
         </Button>
       </DialogActions>
     </Dialog>
@@ -92,6 +105,7 @@ function HopExample({
 }
 
 export default function RouteDemoPage() {
+  const t = useBi()
   const { state, search } = useLocation()
   const navigate = useNavigate()
   const apps = new URLSearchParams(search).get('view') === 'apps'
@@ -113,19 +127,21 @@ export default function RouteDemoPage() {
           {apps && (
             <IconButton
               size="small"
-              aria-label="返回概览"
+              aria-label={t('返回概览', 'Back to Cockpit')}
               onClick={() => void navigate('/?demo=1')}
             >
               <ArrowBackRounded fontSize="small" />
             </IconButton>
           )}
-          {apps ? '应用调度' : '概览'}{' '}
-          <span className="demo-label">多 IP 演示</span>
+          {apps ? t('应用调度', 'Application Dispatch') : t('概览', 'Cockpit')}{' '}
+          <span className="demo-label">{t('多 IP 演示', 'Multi-IP Demo')}</span>
         </div>
       }
       header={
         <div className="network-controls">
-          <span className="demo-count">4 条专线 · 4 个出口 IP</span>
+          <span className="demo-count">
+            {t('4 条专线 · 4 个出口 IP', '4 Lines · 4 Exit IPs')}
+          </span>
           <Button
             size="small"
             variant="outlined"
@@ -134,7 +150,7 @@ export default function RouteDemoPage() {
               void navigate(apps ? '/?view=apps' : '/', { replace: true })
             }
           >
-            退出演示
+            {t('退出演示', 'Exit Demo')}
           </Button>
         </div>
       }
@@ -154,12 +170,18 @@ export default function RouteDemoPage() {
             name={line.name}
             status={[
               region
-                ? region + (line.entry.switched ? '已切换' : '优选')
-                : '模拟入口',
+                ? region +
+                  (line.entry.switched
+                    ? t('已切换', ' switched')
+                    : t('优选', ' best'))
+                : t('模拟入口', 'Demo entry'),
               line.entry.name,
               line.entry.delay + ' ms',
             ].join(' · ')}
-            description={'出口 ' + line.exitIp + ' · 端口 ' + line.localPort}
+            description={t(
+              `出口 ${line.exitIp} · 端口 ${line.localPort}`,
+              `Exit ${line.exitIp} · Port ${line.localPort}`,
+            )}
             controls={
               <>
                 <Button
@@ -167,12 +189,16 @@ export default function RouteDemoPage() {
                   endIcon={<ExpandMoreRounded />}
                   onClick={(e) => setAnchor(e.currentTarget)}
                 >
-                  查看线路
+                  {t('查看线路', 'View Lines')}
                 </Button>
-                <Button onClick={() => setPicker(true)}>地区优选</Button>
+                <Button onClick={() => setPicker(true)}>
+                  {t('地区优选', 'Region Pool')}
+                </Button>
                 {region && line.entry.canFailOver && (
                   <Button onClick={() => demo.toggleFailure(line.id)}>
-                    {line.entry.switched ? '恢复节点' : '模拟故障'}
+                    {line.entry.switched
+                      ? t('恢复节点', 'Restore Node')
+                      : t('模拟故障', 'Simulate Outage')}
                   </Button>
                 )}
               </>
@@ -197,8 +223,10 @@ export default function RouteDemoPage() {
                     {inferPlace(l.entry.name)?.name} → {l.name}
                   </strong>
                   <span>
-                    {l.exitIp} · 端口 {l.localPort} · {l.processNames.length}{' '}
-                    个应用
+                    {t(
+                      `${l.exitIp} · 端口 ${l.localPort} · ${l.processNames.length} 个应用`,
+                      `${l.exitIp} · Port ${l.localPort} · ${l.processNames.length} app(s)`,
+                    )}
                   </span>
                 </div>
               </MenuItem>

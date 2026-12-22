@@ -22,8 +22,10 @@ export function RouteTrack({
         const text =
           masked &&
           label !== '应用' &&
+          label !== 'App' &&
           value !== '规则分流' &&
-          !['本地直连', 'DIRECT', 'REJECT'].includes(value)
+          value !== 'Rule routing' &&
+          !['本地直连', 'Direct', 'DIRECT', 'REJECT'].includes(value)
             ? '••••••'
             : value
         const Glyph =
@@ -33,7 +35,7 @@ export function RouteTrack({
               ? ComputerOutlined
               : i === steps.length - 1
                 ? AnchorOutlined
-                : label === '跳板 VPS'
+                : label === '跳板 VPS' || label === 'Jump VPS'
                   ? DnsOutlined
                   : HubOutlined
         return (

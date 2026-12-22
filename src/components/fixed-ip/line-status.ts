@@ -4,6 +4,7 @@ import useSWRMutation from 'swr/mutation'
 
 import { useConnectionData } from '@/hooks/use-connection-data'
 import { useProxiesData } from '@/providers/app-data-context'
+import { bi, useBi } from '@/services/anchor-i18n'
 import {
   getExitRoutes,
   verifyFixedIpExit,
@@ -35,6 +36,7 @@ export function useLineVerdict(
   view: ProxyViewV1 | undefined,
   ruleMode: boolean,
 ) {
+  const biLocal = useBi()
   const {
     response: { data },
   } = useConnectionData({ enabled: line.enabled })
@@ -52,33 +54,44 @@ export function useLineVerdict(
   const selected =
     now &&
     (state === 'backup'
-      ? (byLeaf.get(now)?.name ?? '备用专线')
+      ? (byLeaf.get(now)?.name ?? biLocal('备用专线', 'Backup line'))
       : memberName(view, now))
   const policyText = {
-    primary: '本线住宅代理',
-    backup: '已切至备用专线',
-    ordinary: '已切至普通代理',
-    direct: '正在直连',
-    blocked: '策略组拒绝连接',
-    inactive: '未使用规则分流',
-    pending: '等候内核确认',
+    primary: biLocal('本线住宅代理', 'Primary residential exit'),
+    backup: biLocal('已切至备用专线', 'Switched to backup line'),
+    ordinary: biLocal('已切至普通代理', 'Switched to general proxy'),
+    direct: biLocal('正在直连', 'Direct connection'),
+    blocked: biLocal('策略组拒绝连接', 'Policy group rejecting'),
+    inactive: biLocal('未使用规则分流', 'Not in Rule mode'),
+    pending: biLocal('等候内核确认', 'Waiting for core status'),
   }[state]
   const issue = state === 'blocked' || state === 'direct'
   const fallback = state === 'backup' || state === 'ordinary'
   const warning = issue
-    ? '策略组当前选择 ' +
-      now +
-      '。新连接不会使用本线住宅代理，已有连接可能保持原路径。'
+    ? biLocal(
+        `策略组当前选择 ${now}。新连接不会使用本线住宅代理，已有连接可能保持原路径。`,
+        `Policy group currently selects ${now}. New connections will not use this residential exit; existing connections may stay on their previous path.`,
+      )
     : state === 'inactive'
-      ? '当前不是规则模式，专线绑定规则不会生效。'
+      ? biLocal(
+          '当前不是规则模式，专线绑定规则不会生效。',
+          'Not in Rule mode; fixed line routing rules are inactive.',
+        )
       : fallback
-        ? '当前出站为 ' +
-          selected +
-          '。本线的住宅检测结果不代表回退后的应用出口。'
+        ? biLocal(
+            `当前出站为 ${selected}。本线的住宅检测结果不代表回退后的应用出口。`,
+            `Active outbound is ${selected}. Residential probes for this line do not represent fallback traffic exits.`,
+          )
         : state === 'pending'
-          ? '尚未取得专线策略组的当前出站，暂时无法确认规则路径。'
+          ? biLocal(
+              '尚未取得专线策略组的当前出站，暂时无法确认规则路径。',
+              'Active policy group outbound is not loaded yet; cannot verify rule path.',
+            )
           : evidence.misses
-            ? '有绑定应用的活动连接未命中本线，请检查排除规则或重新联网。'
+            ? biLocal(
+                '有绑定应用的活动连接未命中本线，请检查排除规则或重新联网。',
+                'Active connections from bound apps missed this line. Check exclusions or reconnect.',
+              )
             : ''
   return {
     policy,
@@ -108,21 +121,30 @@ type Route = Pick<
   | 'localPort'
 > & { id?: string }
 export const configuredPath = (route: Route) => [
-  ['本机入口', route.localPort ? String(route.localPort) : '规则分流'],
+  [
+    bi('本机入口', 'Local entry'),
+    route.localPort ? String(route.localPort) : bi('规则分流', 'Rule routing'),
+  ],
   ...(route.useThreeHop
     ? [
         [
-          '订阅节点',
+          bi('订阅节点', 'Transit'),
           route.firstHopPool?.length
-            ? poolLabel(route.firstHopPool) + '自动优选'
+            ? bi(
+                `${poolLabel(route.firstHopPool)}自动优选`,
+                `${poolLabel(route.firstHopPool)} Auto`,
+              )
             : route.firstHopRegion
-              ? regionLabel(route.firstHopRegion) + '自动优选'
-              : route.firstHopTarget || '自动选择',
+              ? bi(
+                  `${regionLabel(route.firstHopRegion)}自动优选`,
+                  `${regionLabel(route.firstHopRegion)} Auto`,
+                )
+              : route.firstHopTarget || bi('自动选择', 'Auto'),
         ],
       ]
     : []),
-  ...(route.skipVpsHop ? [] : [['跳板 VPS', endpointAddress(route.vps)]]),
-  ['住宅代理', endpointAddress(route.residential)],
+  ...(route.skipVpsHop ? [] : [[bi('跳板 VPS', 'Jump VPS'), endpointAddress(route.vps)]]),
+  [bi('住宅代理', 'Residential'), endpointAddress(route.residential)],
 ]
 
 export function autoEntry(
@@ -133,21 +155,27 @@ export function autoEntry(
   upstream?: string,
 ) {
   const label =
-    (pool?.length ? poolLabel(pool) : regionLabel(code ?? '')) + '优选 · '
+    (pool?.length ? poolLabel(pool) : regionLabel(code ?? '')) +
+    bi('优选 · ', ' Auto · ')
   const target = pool?.length ? poolGroupName(id) : autoGroupName(code ?? '')
-  if (upstream !== target) return { status: label + '等待内核确认' }
+  if (upstream !== target)
+    return { status: label + bi('等待内核确认', 'Waiting for core') }
   const group = view?.groups.find(({ name }) => name === target)
-  if (!group) return { status: label + '等待内核更新' }
+  if (!group) return { status: label + bi('等待内核更新', 'Waiting for reload') }
   const node = group.now
   if (!node || /^(REJECT|REJECT-DROP|DIRECT|COMPATIBLE|PASS)$/i.test(node))
-    return { status: label + '暂无可用节点' }
+    return { status: label + bi('暂无可用节点', 'No available node') }
   const choices = pool?.length ? pool : [{ region: code ?? '', nodes: [] }]
-  if (!poolMatches(choices, node)) return { status: label + '节点不在已选范围' }
+  if (!poolMatches(choices, node))
+    return { status: label + bi('节点不在已选范围', 'Node outside selected pool') }
   const members = group.members.filter((m) => m.name === node)
-  if (members.length > 1) return { status: label + node + ' · 同名节点待确认' }
+  if (members.length > 1)
+    return {
+      status: label + node + bi(' · 同名节点待确认', ' · Duplicate node name'),
+    }
   const member = members[0]
   const record = member?.kind === 'node' && view?.records[member.recordId]
-  if (!record) return { status: label + '节点待确认' }
+  if (!record) return { status: label + bi('节点待确认', 'Node pending') }
   const sample = record.history.at(-1)
   const health = nodeHealth(sample, Date.now())
   const detail =
@@ -228,17 +256,18 @@ export function resolveEntry(
         : line.firstHopTarget)
   const node = memberName(view, target)
   const group = view?.groups.find((g) => g.name === node)
-  if (jump && !actual) return '未接入订阅'
-  if (!target) return '请选择订阅入口'
-  if (blockedMember(node)) return '已阻止直连'
-  if (group?.type === 'LoadBalance') return node + ' · 负载均衡'
-  if (group && !group.now) return node + ' · 等待选择'
+  if (jump && !actual) return bi('未接入订阅', 'Subscription not linked')
+  if (!target) return bi('请选择订阅入口', 'Select transit node')
+  if (blockedMember(node)) return bi('已阻止直连', 'Direct blocked')
+  if (group?.type === 'LoadBalance')
+    return node + bi(' · 负载均衡', ' · Load balance')
+  if (group && !group.now) return node + bi(' · 等待选择', ' · Pending selection')
   if (
     !actual &&
     node === target &&
     !Object.values(view?.records ?? {}).some((n) => n.name === target)
   )
-    return target + ' · 配置策略'
+    return target + bi(' · 配置策略', ' · Policy')
   return node
 }
 
@@ -279,7 +308,10 @@ export const sampleExit = async (
     const result = await verifyFixedIpExit(port, outbound, runtime, family)
     if ((result.sampledEntry ?? undefined) !== entry)
       return {
-        error: '当前入口与检测路径不同，请刷新后重新实测',
+        error: bi(
+          '当前入口与检测路径不同，请刷新后重新实测',
+          'Active transit differs from probe path; refresh and probe again',
+        ),
         startedAt,
         checkedAt: Date.now(),
         probeId,
@@ -297,10 +329,19 @@ export const sampleExit = async (
         : String(error)
     return {
       error: reason.includes('不同的公网 IP')
-        ? '两个来源返回不同的公网 IP，请核对出口或分别实测 IPv4、IPv6'
+        ? bi(
+            '两个来源返回不同的公网 IP，请核对出口或分别实测 IPv4、IPv6',
+            'Dual sources returned different public IPs; check the exit or probe IPv4 and IPv6 separately',
+          )
         : reason.includes('变更')
-          ? '检测期间线路已变更，请重新实测'
-          : '未取得有效公网 IP，请检查线路后重试',
+          ? bi(
+              '检测期间线路已变更，请重新实测',
+              'Route changed during probe; probe again',
+            )
+          : bi(
+              '未取得有效公网 IP，请检查线路后重试',
+              'Failed to obtain a valid public IP; check the line and retry',
+            ),
       startedAt,
       checkedAt: Date.now(),
       probeId,
@@ -402,10 +443,12 @@ export const probeFor = (
     ? {
         port: line.localPort,
         profileId: line.id === 'main' ? undefined : line.id,
+        ...(outbound ? { outbound } : {}),
       }
     : { outbound }
 
 export function useLinePath(line: FixedIpRouteProfile) {
+  const biLocal = useBi()
   const { proxyView, isProxyViewError } = useProxiesData()
   const result = useExitSample(probeFor(line))
   const entry = resolveEntry(
@@ -415,14 +458,16 @@ export function useLinePath(line: FixedIpRouteProfile) {
     isProxyViewError ? undefined : proxyView,
   )
   const steps = configuredPath(line).map((step, index) =>
-    index === 1 && entry ? ['当前入口', entry] : step,
+    index === 1 && entry ? [biLocal('当前入口', 'Current transit'), entry] : step,
   )
   const sample =
     result.data?.expectedIp === line.residential.server.trim()
       ? result.data
       : undefined
   const blocked =
-    result.blocked || entry === '已阻止直连' || entry === '未接入订阅'
+    result.blocked ||
+    entry === biLocal('已阻止直连', 'Direct blocked') ||
+    entry === biLocal('未接入订阅', 'Subscription not linked')
   return {
     ...result,
     steps,

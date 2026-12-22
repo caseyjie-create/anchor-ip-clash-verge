@@ -1,11 +1,13 @@
 import { Autocomplete, Box, MenuItem, TextField } from '@mui/material'
 import { useEffect, useMemo, useState } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
 import { nodeHealth } from '@/store/entry-history'
 import type { ProxyNodeView, ProxyViewV1 } from '@/types/proxy-view'
 import { classifyDelay, compareByDelay } from '@/utils/delay'
 import {
   automaticRegion,
+  displayRegionLabel,
   poolLabel,
   proxyRegion,
   regionCode,
@@ -30,12 +32,6 @@ import { EntryHistory, FirstHopPool } from './first-hop-pool'
 import './first-hop-picker.scss'
 
 type Method = 'region' | 'node' | 'group'
-
-const methods = [
-  ['region', '多地区优选'],
-  ['node', '固定一个节点'],
-  ['group', '跟随策略组'],
-] as const
 
 function collectOptions(view?: ProxyViewV1) {
   const groups = (view?.groups ?? []).filter(firstHopGroup)
@@ -86,6 +82,12 @@ export function FirstHopPicker({
   onChange,
   onRegionChange,
 }: FirstHopPickerProps) {
+  const biLocal = useBi()
+  const methods = [
+    ['region', biLocal('多地区优选', 'Auto Region Pool')],
+    ['node', biLocal('固定一个节点', 'Pin One Node')],
+    ['group', biLocal('跟随策略组', 'Follow Group')],
+  ] as const
   const { firstHopTarget: target } = selection
   const choices = entryRegions(selection)
   const history = usePoolHistory(choices, demo ? null : selection.id)
@@ -183,13 +185,29 @@ export function FirstHopPicker({
     !choices.length && (!target || (target === 'PROXY' && !group))
   const description =
     mode === 'region'
-      ? '勾选地区可用全部节点，点击地区名可单独勾选。只在已选范围内自动切换，指定节点按完整名称匹配，改名需重选。'
+      ? biLocal(
+          '勾选地区可用全部节点，点击地区名可单独勾选。只在已选范围内自动切换，指定节点按完整名称匹配，改名需重选。',
+          'Check a region to include all its nodes, or click a region name to pick individual nodes. Auto-failover stays strictly inside your selection.',
+        )
       : mode === 'node'
-        ? '始终通过指定节点。节点更名或失效后，需要重新选择。'
-        : '跟随组内选择。含直连、空成员或无法核对来源的组已禁用。'
+        ? biLocal(
+            '始终通过指定节点。节点更名或失效后，需要重新选择。',
+            'Always relays through one pinned node. Reselect if the node is renamed or removed.',
+          )
+        : biLocal(
+            '跟随组内选择。含直连、空成员或无法核对来源的组已禁用。',
+            'Follows the active member of a safe policy group. Groups containing DIRECT or unverified entries are disabled.',
+          )
   return (
-    <section className="hop-picker" aria-label="选择订阅入口">
-      <div className="hop-method" role="group" aria-label="查找入口">
+    <section
+      className="hop-picker"
+      aria-label={biLocal('选择订阅入口', 'Select transit entry')}
+    >
+      <div
+        className="hop-method"
+        role="group"
+        aria-label={biLocal('查找入口', 'Transit selection mode')}
+      >
         {methods.map(([id, label]) => (
           <button
             type="button"
@@ -218,7 +236,7 @@ export function FirstHopPicker({
             <TextField
               select
               size="small"
-              label="筛选地区"
+              label={biLocal('筛选地区', 'Region')}
               value={area}
               slotProps={{
                 inputLabel: { shrink: true },
@@ -227,10 +245,10 @@ export function FirstHopPicker({
               onChange={(e) => changeFilter(e.target.value)}
               sx={{ flex: '0 1 150px', minWidth: 118 }}
             >
-              <MenuItem value="">全部地区</MenuItem>
+              <MenuItem value="">{biLocal('全部地区', 'All Regions')}</MenuItem>
               {manual.map((r) => (
                 <MenuItem key={r} value={r}>
-                  {r}
+                  {displayRegionLabel(r)}
                 </MenuItem>
               ))}
             </TextField>
@@ -250,8 +268,11 @@ export function FirstHopPicker({
             onChange={(_, name) => pick(name)}
             noOptionsText={
               mode === 'node' && !nodes.size
-                ? '没有可固定的节点，请使用地区优选'
-                : '没有匹配的选项'
+                ? biLocal(
+                    '没有可固定的节点，请使用地区优选',
+                    'No pinnable nodes available; use Auto Region Pool',
+                  )
+                : biLocal('没有匹配的选项', 'No matching options')
             }
             filterOptions={(items, { inputValue }) => {
               const text = inputValue.trim().toLowerCase()
@@ -267,6 +288,8 @@ export function FirstHopPicker({
                     return (
                       name.toLowerCase().includes(text) ||
                       label?.includes(text) ||
+                      (label &&
+                        displayRegionLabel(label).toLowerCase().includes(text)) ||
                       (!!region && region === label)
                     )
                   })
@@ -279,18 +302,18 @@ export function FirstHopPicker({
                 mode === 'group'
                   ? allowedGroups.has(name)
                     ? memberName(view, name) === name
-                      ? '组内调度'
+                      ? biLocal('组内调度', 'Group policy')
                       : memberName(view, name)
-                    : '不可用于专线'
-                  : (node?.region ?? '') +
+                    : biLocal('不可用于专线', 'Not allowed')
+                  : (node?.region ? displayRegionLabel(node.region) : '') +
                     ' · ' +
                     (status === 'measured'
                       ? delay + ' ms'
                       : {
-                          testing: '测速中',
-                          timeout: '超时',
-                          error: '失败',
-                          untested: '未测',
+                          testing: biLocal('测速中', 'Testing'),
+                          timeout: biLocal('超时', 'Timeout'),
+                          error: biLocal('失败', 'Failed'),
+                          untested: biLocal('未测', 'Untested'),
                         }[status])
               return (
                 <li key={key} {...props}>
@@ -315,9 +338,15 @@ export function FirstHopPicker({
             renderInput={(params) => (
               <TextField
                 {...params}
-                label={mode === 'group' ? '选择安全策略组' : '选择订阅节点'}
+                label={
+                  mode === 'group'
+                    ? biLocal('选择安全策略组', 'Select Safe Group')
+                    : biLocal('选择订阅节点', 'Select Transit Node')
+                }
                 placeholder={
-                  mode === 'node' ? '搜索节点名称，如东京 02' : '输入名称搜索'
+                  mode === 'node'
+                    ? biLocal('搜索节点名称，如东京 02', 'Search node name, e.g. Tokyo 02')
+                    : biLocal('输入名称搜索', 'Search by name')
                 }
                 slotProps={{
                   ...params.slotProps,
@@ -329,10 +358,20 @@ export function FirstHopPicker({
         </div>
       )}
       {mode === 'region' && !regions.size && !choices.length && (
-        <p>没有识别出地区，请检查订阅或手动选择节点。</p>
+        <p>
+          {biLocal(
+            '没有识别出地区，请检查订阅或手动选择节点。',
+            'No regions detected; check your subscription or pin a node manually.',
+          )}
+        </p>
       )}
       {mode === 'group' && !allowedGroups.size && (
-        <p>暂无可用策略组，请按地区优选或固定一个节点。</p>
+        <p>
+          {biLocal(
+            '暂无可用策略组，请按地区优选或固定一个节点。',
+            'No safe policy groups available; use Auto Region Pool or pin a node.',
+          )}
+        </p>
       )}
       <div
         className="hop-result"
@@ -351,7 +390,11 @@ export function FirstHopPicker({
       >
         {issue ? (
           <>
-            <b>{defaultMissing ? '待选择' : '入口不可用'}</b>
+            <b>
+              {defaultMissing
+                ? biLocal('待选择', 'Not Selected')
+                : biLocal('入口不可用', 'Transit Unavailable')}
+            </b>
             <span>{issue}</span>
             {group && nodes.has(member) && !choices.length && (
               <button
@@ -365,38 +408,52 @@ export function FirstHopPicker({
                   setBrowsing(undefined)
                 }}
               >
-                固定使用 {member}
+                {biLocal(`固定使用 ${member}`, `Pin ${member}`)}
               </button>
             )}
           </>
         ) : (
           <>
-            <b>已选入口</b>
+            <b>{biLocal('已选入口', 'Selected Transit')}</b>
             <span>
               {choices.length
                 ? poolLabel(choices) +
                   ' · ' +
                   count +
-                  (duplicates.size ? ' 个候选名称' : ' 个候选节点')
+                  (duplicates.size
+                    ? biLocal(' 个候选名称', ' candidate name(s)')
+                    : biLocal(' 个候选节点', ' candidate node(s)'))
                 : target}
               {choices.length
                 ? !history
-                  ? ' · 应用后自动选择'
+                  ? biLocal(' · 应用后自动选择', ' · Auto-selected on apply')
                   : blocked
-                    ? ' · 暂无有效入口'
+                    ? biLocal(' · 暂无有效入口', ' · No valid node')
                     : current
-                      ? ' · 组内当前 ' +
+                      ? biLocal(' · 组内当前 ', ' · Active ') +
                         current +
-                        (warning ? ' · 探测失败' : '')
-                      : ' · 等待内核确认'
+                        (warning ? biLocal(' · 探测失败', ' · Probe failed') : '')
+                      : biLocal(' · 等待内核确认', ' · Waiting for core')
                 : group && member !== target
                   ? ' → ' + member
                   : ''}
             </span>
             {mode !== method ? (
-              <small>点选后才会替换当前入口</small>
+              <small>
+                {biLocal(
+                  '点选后才会替换当前入口',
+                  'Select an option to replace the current transit',
+                )}
+              </small>
             ) : (
-              count === 1 && <small>仅一个候选，暂时无法自动切换</small>
+              count === 1 && (
+                <small>
+                  {biLocal(
+                    '仅一个候选，暂时无法自动切换',
+                    'Only one candidate; failover unavailable',
+                  )}
+                </small>
+              )
             )}
           </>
         )}

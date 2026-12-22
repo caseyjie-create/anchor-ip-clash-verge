@@ -69,7 +69,18 @@ it('never reports protection for stale, pending, single-source or fallback resul
 })
 it('checks an explicitly confirmed address ahead of the gateway and detects subsequent drift', () => {
   const gateway = { ...sample, expectedIp: 'gateway.example', matched: false }
-  expect(protectionStatus({ ...input, sample: gateway }).tone).toBe('warn')
+  const domainRes = protectionStatus({ ...input, sample: gateway })
+  expect(domainRes.tone).toBe('warn')
+  expect(domainRes.canonicalState).toBe('unconfirmed')
+
+  const ipGateway = { ...sample, expectedIp: '203.0.113.18', exitIp: '203.0.113.89', matched: false }
+  const ipUnpinned = protectionStatus({ ...input, sample: ipGateway })
+  expect(ipUnpinned.tone).toBe('warn')
+  expect(ipUnpinned.canonicalState).toBe('unconfirmed')
+
+  expect(
+    protectionStatus({ ...input, sample: ipGateway, pinned: '203.0.113.89' }).tone,
+  ).toBe('ok')
   expect(
     protectionStatus({ ...input, sample: gateway, pinned: sample.exitIp }).tone,
   ).toBe('ok')

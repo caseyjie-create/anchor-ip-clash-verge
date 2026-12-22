@@ -16,10 +16,12 @@ import RuleItem from '@/components/rule/rule-item'
 import { usePageSearch } from '@/hooks/use-page-search'
 import { useVisibility } from '@/hooks/use-visibility'
 import { useAppRefreshers, useRulesData } from '@/providers/app-data-context'
+import { useBi } from '@/services/anchor-i18n'
 
 type RuleLaneFilter = 'all' | 'fixed' | 'proxy' | 'direct' | 'reject'
 
 const RulesPage = () => {
+  const bi = useBi()
   const { rules = [] } = useRulesData()
   const { refreshRules, refreshRuleProviders } = useAppRefreshers()
   const { searchState, match, onSearch } = usePageSearch('rules')
@@ -77,7 +79,10 @@ const RulesPage = () => {
       header={
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <span className="v2-badge v2-badge-cobalt">
-            共 {filteredRules.length} / {rules.length} 条
+            {bi(
+              `共 ${filteredRules.length} / ${rules.length} 条`,
+              `${filteredRules.length} / ${rules.length} rules`,
+            )}
           </span>
           <ProviderButton />
         </Box>
@@ -105,14 +110,18 @@ const RulesPage = () => {
             gap: 1.25,
           }}
         >
-          <div className="v2-segmented" role="group" aria-label="按目标出口筛选">
+          <div
+            className="v2-segmented"
+            role="group"
+            aria-label={bi('按目标出口筛选', 'Filter by target outbound')}
+          >
             {(
               [
-                ['all', '全部'],
-                ['fixed', '固定专线'],
-                ['proxy', '机场代理'],
-                ['direct', '直连'],
-                ['reject', '阻断'],
+                ['all', bi('全部', 'All')],
+                ['fixed', bi('固定专线', 'Fixed Lines')],
+                ['proxy', bi('机场代理', 'Proxy')],
+                ['direct', bi('直连', 'Direct')],
+                ['reject', bi('阻断', 'Blocked')],
               ] as const
             ).map(([key, label]) => (
               <button

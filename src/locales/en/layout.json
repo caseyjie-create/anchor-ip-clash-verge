@@ -21,6 +21,61 @@
         "lock": "Lock menu order",
         "collapseNavBar": "Collapse navigation bar",
         "expandNavBar": "Expand navigation bar"
+      },
+      "anchor": {
+        "overview": "Cockpit",
+        "fixedIp": "Fixed IP",
+        "portPool": "Port Pool",
+        "routing": "Routing & Guard",
+        "dailyProxies": "Proxies & Subs",
+        "trafficMonitor": "Traffic & Health",
+        "providers": "Providers",
+        "settings": "Settings",
+        "networkTest": "Network Test",
+        "subTabs": {
+          "mainLine": "Main Line",
+          "yamlPreview": "Config Preview",
+          "portPool": "Port Pool · Browsers",
+          "ruleCatalog": "Site Rules",
+          "appsScenes": "Apps & Scenes",
+          "coreRules": "Core Rules",
+          "appDispatch": "App Dispatch",
+          "nodes": "Proxy Nodes",
+          "subscriptions": "Subscriptions",
+          "trafficLedger": "Traffic Ledger",
+          "liveConnections": "Live Connections",
+          "networkTest": "Network Test",
+          "runtimeLogs": "Runtime Logs"
+        },
+        "sidebar": {
+          "coexistSidecar": "Sidecar · :{{port}}",
+          "serviceRunning": "Service Core :{{port}}",
+          "coreStopped": "Core Stopped",
+          "coexistTooltip": "Runs in an isolated data directory and port without interfering with original Clash Verge.",
+          "badgeNew": "New",
+          "badgePromo": "Promo"
+        },
+        "search": {
+          "trigger": "Quick Search",
+          "placeholder": "Search pages, apps, domains, or settings…",
+          "empty": "No matching actions",
+          "appsScenes": "App Routing · Scene Switcher",
+          "portPool": "Multi-Region · Dedicated Proxy Ports",
+          "wizardEntry": "Fixed IP Wizard · Transit Node Quality",
+          "vpsDeploy": "Jump VPS Setup · SSH Deploy",
+          "chainDiag": "Line Chain Diagnostics & Repair",
+          "lineStatus": "Line Status · Fixed IP Exit Monitor",
+          "networkTools": "Network Tools · Core & System Info",
+          "liveTraffic": "Real-Time Traffic Stats",
+          "importVerge": "Import Subscriptions from Clash Verge",
+          "yamlPreview": "YAML Injection Preview",
+          "ruleCatalogPrefix": "Rule Catalog / "
+        },
+        "notices": {
+          "portConflict": "Local port(s) {{ports}} are in use. If another Clash client is running, disable its System Proxy to avoid overwriting settings.",
+          "versionAlert": "Version Notice",
+          "announcement": "Notice"
+        }
       }
     },
     "serviceMigration": {

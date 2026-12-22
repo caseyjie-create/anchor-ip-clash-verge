@@ -32,6 +32,7 @@ import { writeTextFile } from '@tauri-apps/plugin-fs'
 import { useMemo, useState } from 'react'
 import useSWR from 'swr'
 
+import { useBi } from '@/services/anchor-i18n'
 import {
   getLocalLanIps,
   type FixedIpConfig,
@@ -41,6 +42,12 @@ import { errorDetail, showNotice } from '@/services/notice-service'
 import { configuredLines, isLineConfigured } from '@/utils/connection-route'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 
+import {
+  formatBatchModalExport,
+  selectBatchModalExportLines,
+  type BatchExportFormat,
+} from './port-pool-report'
+
 interface BatchResidentialModalProps {
   open: boolean
   initialTab?: 'import' | 'export'
@@ -48,6 +55,7 @@ interface BatchResidentialModalProps {
   mixedPort: number
   verifiedOnly?: boolean
   allowedLineIds?: string[]
+  scopeLabel?: string
   onClose: () => void
   onAppendProfiles: (created: FixedIpRouteProfile[]) => void
 }
@@ -79,9 +87,11 @@ export const BatchResidentialModal = ({
   mixedPort,
   verifiedOnly = false,
   allowedLineIds,
+  scopeLabel,
   onClose,
   onAppendProfiles,
 }: BatchResidentialModalProps) => {
+  const t = useBi()
   const [tab, setTab] = useState<'import' | 'export'>(initialTab)
   const [rawText, setRawText] = useState('')
   const [startPortText, setStartPortText] = useState(() => {
@@ -96,10 +106,12 @@ export const BatchResidentialModal = ({
   const [portUser, setPortUser] = useState('')
   const [portPass, setPortPass] = useState('')
 
-  const [exportFormat, setExportFormat] = useState<
-    'adspower' | 'bitbrowser' | 'csv'
-  >('adspower')
+  const [exportFormat, setExportFormat] =
+    useState<BatchExportFormat>('adspower')
   const [exportHost, setExportHost] = useState('127.0.0.1')
+  const [wantCredentials, setWantCredentials] = useState(false)
+  const [credentialsConfirmed, setCredentialsConfirmed] = useState(false)
+  const [showPreviewPasswords, setShowPreviewPasswords] = useState(false)
 
   const { data: lanIps } = useSWR(open ? 'getLocalLanIps' : null, getLocalLanIps, {
     revalidateOnFocus: false,
@@ -135,14 +147,14 @@ export const BatchResidentialModal = ({
       }
       const assignedPort = nextAvailablePort(usedPorts, cursor)
       if (assignedPort > 65535) {
-        invalid.push(`${trimmed}（端口超出范围）`)
+        invalid.push(`${trimmed}${t('（端口超出范围）', ' (port out of range)')}`)
         continue
       }
       usedPorts.add(assignedPort)
       cursor = assignedPort + 1
       rows.push({
         raw: trimmed,
-        name: customName || `住宅端口 #${index}`,
+        name: customName || t(`住宅端口 #${index}`, `Residential Port #${index}`),
         proxyType: parsed.proxyType ?? 'socks5',
         server: parsed.server,
         port: parsed.port,
@@ -153,67 +165,61 @@ export const BatchResidentialModal = ({
       index++
     }
     return { rows, invalid }
-  }, [rawText, startPortText, config.localPort, config.extraProfiles, mixedPort])
+  }, [rawText, startPortText, config.localPort, config.extraProfiles, mixedPort, t])
 
-  const exportLines = useMemo(() => {
-    const allowedSet =
-      verifiedOnly && allowedLineIds ? new Set(allowedLineIds) : null
-    return configuredLines(config).filter((line) => {
-      if (!line.enabled || !line.localPort || !isLineConfigured(line)) {
-        return false
-      }
-      if (allowedSet && !allowedSet.has(line.id)) return false
-      return true
-    })
-  }, [allowedLineIds, config, verifiedOnly])
+  const exportLines = useMemo(
+    () =>
+      selectBatchModalExportLines({
+        allLines: configuredLines(config),
+        allowedLineIds,
+        isConfigured: isLineConfigured,
+      }),
+    [allowedLineIds, config],
+  )
 
-  const exportOutput = useMemo(() => {
-    if (!exportLines.length) return ''
-    if (exportFormat === 'adspower') {
-      return exportLines
-        .map((line) => {
-          const auth =
-            line.localPortUsername?.trim() && line.localPortPassword
-              ? `${encodeURIComponent(line.localPortUsername.trim())}:${encodeURIComponent(line.localPortPassword)}@`
-              : ''
-          return `socks5://${auth}${exportHost}:${line.localPort}`
-        })
-        .join('\n')
-    }
-    if (exportFormat === 'bitbrowser') {
-      return exportLines
-        .map((line) => {
-          const user = line.localPortUsername?.trim() ?? ''
-          const pass = line.localPortPassword ?? ''
-          return user && pass
-            ? `${exportHost}:${line.localPort}:${user}:${pass}`
-            : `${exportHost}:${line.localPort}`
-        })
-        .join('\n')
-    }
-    const header =
-      'name,protocol,host,port,username,password,residential_server'
-    const csvEscape = (v: string) =>
-      /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
-    const rows = exportLines.map((line) =>
-      [
-        line.name,
-        'socks5',
-        exportHost,
-        String(line.localPort),
-        line.localPortUsername?.trim() ?? '',
-        line.localPortPassword ?? '',
-        `${line.residential.server}:${line.residential.port}`,
-      ]
-        .map(csvEscape)
-        .join(','),
-    )
-    return [header, ...rows].join('\n')
-  }, [exportLines, exportFormat, exportHost])
+  const hasExportPasswords = useMemo(
+    () =>
+      exportLines.some(
+        (line) =>
+          Boolean(line.localPortUsername?.trim()) &&
+          Boolean(line.localPortPassword),
+      ),
+    [exportLines],
+  )
+
+  const effectiveIncludeCredentials =
+    wantCredentials && (!hasExportPasswords || credentialsConfirmed)
+
+  const {
+    output: exportOutput,
+    preview: exportPreview,
+    includesPasswords,
+  } = useMemo(
+    () =>
+      formatBatchModalExport({
+        lines: exportLines,
+        format: exportFormat,
+        host: exportHost,
+        includeCredentials: effectiveIncludeCredentials,
+        showPasswords: showPreviewPasswords,
+      }),
+    [
+      exportLines,
+      exportFormat,
+      exportHost,
+      effectiveIncludeCredentials,
+      showPreviewPasswords,
+    ],
+  )
 
   const handleBatchAdd = () => {
     if (!parsedResult.rows.length) {
-      showNotice.warning('请先粘贴至少一条有效的住宅 IP 代理')
+      showNotice.warning(
+        t(
+          '请先粘贴至少一条有效的住宅 IP 代理',
+          'Paste at least one valid residential proxy first',
+        ),
+      )
       return
     }
     const nowTag = Date.now().toString(36).slice(-4)
@@ -259,7 +265,10 @@ export const BatchResidentialModal = ({
     }))
     onAppendProfiles(created)
     showNotice.success(
-      `已批量生成 ${created.length} 条附加专线与连续独立端口（请点击右上角「保存并应用」生效）`,
+      t(
+        `已批量生成 ${created.length} 条附加专线与连续独立端口（请点击右上角「保存并应用」生效）`,
+        `Added ${created.length} additional lines with sequential ports (click "Save & Apply" to activate)`,
+      ),
     )
     setRawText('')
     onClose()
@@ -275,10 +284,14 @@ export const BatchResidentialModal = ({
       })
       if (path) {
         await writeTextFile(path, exportOutput)
-        showNotice.success('已导出指纹浏览器批量代理清单！')
+        showNotice.success(
+          t('已导出指纹浏览器批量代理清单！', 'Exported browser proxy list.'),
+        )
       }
     } catch (err) {
-      showNotice.error(`导出失败：${errorDetail(err)}`)
+      showNotice.error(
+        t(`导出失败：${errorDetail(err)}`, `Export failed: ${errorDetail(err)}`),
+      )
     }
   }
 
@@ -298,7 +311,10 @@ export const BatchResidentialModal = ({
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <PlaylistAddRounded color="primary" />
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              批量住宅 IP 映射多端口 · 指纹浏览器清单
+              {t(
+                '批量住宅 IP 映射多端口 · 指纹浏览器清单',
+                'Batch Residential IP Port Mapping · Browser List',
+              )}
             </Typography>
           </Stack>
           <IconButton size="small" onClick={onClose}>
@@ -314,9 +330,15 @@ export const BatchResidentialModal = ({
               value={tab}
               onChange={(_, val: 'import' | 'export') => setTab(val)}
             >
-              <Tab label="批量导入住宅 IP → 连续端口" value="import" />
               <Tab
-                label={`导出指纹浏览器清单 (${exportLines.length})`}
+                label={t('批量导入住宅 IP → 连续端口', 'Batch Import → Sequential Ports')}
+                value="import"
+              />
+              <Tab
+                label={t(
+                  `导出指纹浏览器清单 (${exportLines.length})`,
+                  `Export Browser List (${exportLines.length})`,
+                )}
                 value="export"
               />
             </Tabs>
@@ -325,10 +347,18 @@ export const BatchResidentialModal = ({
           {tab === 'import' && (
             <Stack spacing={1.75}>
               <Alert severity="info">
-                每行一条静态住宅代理，支持 <code>IP:端口:用户:密码</code>、
-                <code>socks5://用户:密码@IP:端口</code>、
-                <code>http://...</code>；末尾可加 <code>#美区账号01</code>{' '}
-                自定义名称。导入后自动顺延分配独立端口，直接填给 AdsPower / 比特浏览器 / MoreLogin。
+                {t('每行一条静态住宅代理，支持 ', 'One static residential proxy per line. Supports ')}
+                <code>{t('IP:端口:用户:密码', 'host:port:user:pass')}</code>
+                {t('、', ', ')}
+                <code>{t('socks5://用户:密码@IP:端口', 'socks5://user:pass@host:port')}</code>
+                {t('、', ', ')}
+                <code>http://...</code>
+                {t('；末尾可加 ', '; append ')}
+                <code>{t('#美区账号01', '#US-Account-01')}</code>{' '}
+                {t(
+                  '自定义名称。导入后自动顺延分配独立端口，直接填给 AdsPower / 比特浏览器 / MoreLogin。',
+                  'for a custom label. Sequential local ports are assigned automatically for AdsPower, BitBrowser, or MoreLogin.',
+                )}
               </Alert>
 
               <TextField
@@ -337,10 +367,11 @@ export const BatchResidentialModal = ({
                 maxRows={9}
                 size="small"
                 fullWidth
-                label="批量粘贴静态住宅 IP（每行一条）"
-                placeholder={
-                  '104.222.10.1:8443:user1:pass1 #美区TikTok-01\nsocks5://user2:pass2@104.222.10.2:8443 #英区Shop-02'
-                }
+                label={t('批量粘贴静态住宅 IP（每行一条）', 'Paste static residential proxies (one per line)')}
+                placeholder={t(
+                  '104.222.10.1:8443:user1:pass1 #美区TikTok-01\nsocks5://user2:pass2@104.222.10.2:8443 #英区Shop-02',
+                  '198.51.100.1:8443:user1:pass1 #US-Shop-01\nsocks5://user2:pass2@198.51.100.2:8443 #UK-Shop-02',
+                )}
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
               />
@@ -351,7 +382,7 @@ export const BatchResidentialModal = ({
                     size="small"
                     fullWidth
                     type="number"
-                    label="起始独立端口"
+                    label={t('起始独立端口', 'Starting port')}
                     value={startPortText}
                     onChange={(e) => setStartPortText(e.target.value)}
                   />
@@ -367,8 +398,8 @@ export const BatchResidentialModal = ({
                     }
                     label={
                       skipVpsHop
-                        ? '免 VPS 极简两跳（推荐）'
-                        : '继承主专线跳板 VPS'
+                        ? t('免 VPS 极简两跳（推荐）', '2-Hop No-VPS (Recommended)')
+                        : t('继承主专线跳板 VPS', 'Inherit Primary Jump VPS')
                     }
                   />
                 </Grid>
@@ -381,14 +412,14 @@ export const BatchResidentialModal = ({
                         onChange={(e) => setAllowLan(e.target.checked)}
                       />
                     }
-                    label="端口允许局域网共享 (0.0.0.0)"
+                    label={t('端口允许局域网共享 (0.0.0.0)', 'Allow LAN sharing (0.0.0.0)')}
                   />
                 </Grid>
                 <Grid size={{ xs: 6, sm: 4 }}>
                   <TextField
                     size="small"
                     fullWidth
-                    label="统一本地端口用户（可选）"
+                    label={t('统一本地端口用户（可选）', 'Shared local port username (optional)')}
                     value={portUser}
                     onChange={(e) => setPortUser(e.target.value)}
                   />
@@ -397,7 +428,7 @@ export const BatchResidentialModal = ({
                   <TextField
                     size="small"
                     fullWidth
-                    label="统一本地端口密码（可选）"
+                    label={t('统一本地端口密码（可选）', 'Shared local port password (optional)')}
                     value={portPass}
                     onChange={(e) => setPortPass(e.target.value)}
                   />
@@ -406,8 +437,10 @@ export const BatchResidentialModal = ({
 
               {parsedResult.invalid.length > 0 && (
                 <Alert severity="warning">
-                  有 {parsedResult.invalid.length} 行未能识别，将被忽略：
-                  {parsedResult.invalid.slice(0, 3).join('；')}
+                  {t(
+                    `有 ${parsedResult.invalid.length} 行未能识别，将被忽略：${parsedResult.invalid.slice(0, 3).join('；')}`,
+                    `${parsedResult.invalid.length} unrecognized line(s) will be skipped: ${parsedResult.invalid.slice(0, 3).join('; ')}`,
+                  )}
                 </Alert>
               )}
 
@@ -426,7 +459,10 @@ export const BatchResidentialModal = ({
                     variant="caption"
                     sx={{ fontWeight: 700, display: 'block', mb: 0.75 }}
                   >
-                    解析预览（共 {parsedResult.rows.length} 条，将自动分配连续端口）：
+                    {t(
+                      `解析预览（共 ${parsedResult.rows.length} 条，将自动分配连续端口）：`,
+                      `Parsed preview (${parsedResult.rows.length} entries, sequential ports assigned):`,
+                    )}
                   </Typography>
                   <Stack spacing={0.5}>
                     {parsedResult.rows.map((row) => (
@@ -452,7 +488,9 @@ export const BatchResidentialModal = ({
                           sx={{ fontFamily: 'monospace' }}
                         >
                           {row.proxyType}://{row.server}:{row.port}
-                          {row.username ? ` (${row.username})` : ' (免密)'}
+                          {row.username
+                            ? ` (${row.username})`
+                            : t(' (免密)', ' (no auth)')}
                         </Typography>
                       </Stack>
                     ))}
@@ -464,16 +502,28 @@ export const BatchResidentialModal = ({
 
           {tab === 'export' && (
             <Stack spacing={1.5}>
-              {verifiedOnly && (
-                <Alert severity="info" sx={{ py: 0.25 }}>
-                  已启用「仅导出独立已验出口」筛选，重复、未检测及锁定暂停的端口已自动排除。
-                </Alert>
-              )}
+              <Alert severity="info" sx={{ py: 0.25 }}>
+                {t(
+                  `导出范围：${scopeLabel || '已启用端口'}（共 ${exportLines.length} 条）${verifiedOnly ? ' · 仅独立已验出口' : ''}。默认脱敏导出，不包含明文密码。`,
+                  `Export scope: ${scopeLabel || 'Enabled ports'} (${exportLines.length} line(s))${verifiedOnly ? ' · Unique verified exits only' : ''}. Sanitized by default with no plaintext passwords.`,
+                )}
+              </Alert>
               {!exportLines.length ? (
                 <Alert severity="warning">
-                  {verifiedOnly
-                    ? '当前没有已实测通过且无重复的独立出口可导出。请先点击「一键体检全部端口」，或关闭「仅独立已验」开关。'
-                    : '当前没有已启用且配置了「独立端口」的专线。请先为专线分配独立端口（或在左侧批量导入）。'}
+                  {allowedLineIds !== undefined
+                    ? verifiedOnly
+                      ? t(
+                          '当前筛选范围内没有已实测通过且无重复的独立出口可导出（共 0 条）。请调整搜索/筛选条件，先点击「一键体检全部端口」，或关闭「仅独立已验」开关。',
+                          '0 verified unique exits match the current filter/scope. Adjust search/filter, run "Audit All Ports", or turn off "Unique verified only".',
+                        )
+                      : t(
+                          '当前筛选或勾选范围匹配 0 条带独立端口的专线，已阻止回退导出其他专线。请清空搜索词或调整导出范围。',
+                          'Current search/selection matches 0 dedicated-port lines; fallback export of other lines is blocked. Clear search or change export scope.',
+                        )
+                    : t(
+                        '当前没有已启用且配置了「独立端口」的专线。请先为专线分配独立端口（或在左侧批量导入）。',
+                        'No enabled lines have a dedicated port yet. Assign a local port first or batch-import on the left tab.',
+                      )}
                 </Alert>
               ) : (
                 <>
@@ -483,22 +533,31 @@ export const BatchResidentialModal = ({
                         select
                         size="small"
                         fullWidth
-                        label="目标格式"
+                        label={t('目标格式', 'Target format')}
                         value={exportFormat}
                         onChange={(e) =>
                           setExportFormat(
-                            e.target.value as 'adspower' | 'bitbrowser' | 'csv',
+                            e.target.value as BatchExportFormat,
                           )
                         }
                       >
                         <MenuItem value="adspower">
-                          AdsPower / 通用 URI（socks5://host:port）
+                          {t(
+                            'AdsPower / 通用 URI（socks5://host:port）',
+                            'AdsPower / Generic URI (socks5://host:port)',
+                          )}
                         </MenuItem>
                         <MenuItem value="bitbrowser">
-                          比特浏览器 / MoreLogin（host:port:user:pass）
+                          {t(
+                            '比特浏览器 / MoreLogin（host:port）',
+                            'BitBrowser / MoreLogin (host:port)',
+                          )}
                         </MenuItem>
                         <MenuItem value="csv">
-                          通用 CSV 表格（含名称与上游 IP）
+                          {t(
+                            '通用 CSV 表格（含名称与上游 IP）',
+                            'Generic CSV (with line name & upstream IP)',
+                          )}
                         </MenuItem>
                       </TextField>
                     </Grid>
@@ -507,21 +566,93 @@ export const BatchResidentialModal = ({
                         select
                         size="small"
                         fullWidth
-                        label="接入地址（本机或局域网 IP）"
+                        label={t('接入地址（本机或局域网 IP）', 'Bind host (local or LAN IP)')}
                         value={exportHost}
                         onChange={(e) => setExportHost(e.target.value)}
                       >
                         <MenuItem value="127.0.0.1">
-                          127.0.0.1（本机指纹浏览器）
+                          {t('127.0.0.1（本机指纹浏览器）', '127.0.0.1 (local browser)')}
                         </MenuItem>
                         {(lanIps ?? []).map((ip) => (
                           <MenuItem key={ip} value={ip}>
-                            {ip}（局域网其他设备 / 云手机）
+                            {t(
+                              `${ip}（局域网其他设备 / 云手机）`,
+                              `${ip} (LAN devices / cloud phone)`,
+                            )}
                           </MenuItem>
                         ))}
                       </TextField>
                     </Grid>
                   </Grid>
+
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    useFlexGap
+                    sx={{
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <FormControlLabel
+                      sx={{ m: 0 }}
+                      control={
+                        <Switch
+                          size="small"
+                          checked={wantCredentials}
+                          onChange={(e) => {
+                            const checked = e.target.checked
+                            setWantCredentials(checked)
+                            if (!checked) {
+                              setCredentialsConfirmed(false)
+                              setShowPreviewPasswords(false)
+                            }
+                          }}
+                        />
+                      }
+                      label={
+                        <Typography variant="caption">
+                          {t(
+                            '包含端口账号密码（仅用于可信浏览器导入）',
+                            'Include port credentials (for trusted browser import only)',
+                          )}
+                        </Typography>
+                      }
+                    />
+                    {includesPasswords && (
+                      <Button
+                        size="small"
+                        color="inherit"
+                        onClick={() => setShowPreviewPasswords((v) => !v)}
+                      >
+                        {showPreviewPasswords
+                          ? t('隐藏预览密码', 'Mask Preview')
+                          : t('显示明文预览', 'Reveal Preview')}
+                      </Button>
+                    )}
+                  </Stack>
+
+                  {wantCredentials && hasExportPasswords && !credentialsConfirmed && (
+                    <Alert
+                      severity="warning"
+                      action={
+                        <Button
+                          size="small"
+                          color="warning"
+                          variant="contained"
+                          onClick={() => setCredentialsConfirmed(true)}
+                        >
+                          {t('确认包含明文密码', 'Confirm Plaintext')}
+                        </Button>
+                      }
+                    >
+                      {t(
+                        `即将导出 ${exportLines.length} 条专线的本地端口明文账号密码（范围：${scopeLabel || '已启用端口'}）。确认前仍仅导出脱敏清单。`,
+                        `About to include plaintext port credentials for ${exportLines.length} line(s) (${scopeLabel || 'Enabled ports'}). Output remains sanitized until confirmed.`,
+                      )}
+                    </Alert>
+                  )}
 
                   <Box
                     component="pre"
@@ -541,21 +672,40 @@ export const BatchResidentialModal = ({
                       border: `1px solid ${theme.palette.divider}`,
                     })}
                   >
-                    {exportOutput}
+                    {exportPreview}
                   </Box>
 
                   <Stack direction="row" spacing={1}>
                     <Button
                       size="small"
                       variant="contained"
+                      color={includesPasswords ? 'warning' : 'primary'}
                       startIcon={<ContentCopyRounded fontSize="small" />}
                       onClick={() =>
                         void writeText(exportOutput).then(() =>
-                          showNotice.success('已复制全部指纹浏览器代理清单'),
+                          showNotice.success(
+                            includesPasswords
+                              ? t(
+                                  `已复制含明文凭据清单（${exportLines.length} 条）`,
+                                  `Copied credentialed proxy list (${exportLines.length})`,
+                                )
+                              : t(
+                                  `已复制脱敏代理清单（${exportLines.length} 条）`,
+                                  `Copied sanitized proxy list (${exportLines.length})`,
+                                ),
+                          ),
                         )
                       }
                     >
-                      一键复制全部 ({exportLines.length} 条)
+                      {includesPasswords
+                        ? t(
+                            `复制含密码清单 (${exportLines.length} 条)`,
+                            `Copy with passwords (${exportLines.length})`,
+                          )
+                        : t(
+                            `复制脱敏清单 (${exportLines.length} 条)`,
+                            `Copy sanitized (${exportLines.length})`,
+                          )}
                     </Button>
                     <Button
                       size="small"
@@ -563,7 +713,7 @@ export const BatchResidentialModal = ({
                       startIcon={<DownloadRounded fontSize="small" />}
                       onClick={() => void handleExportFile()}
                     >
-                      导出文件
+                      {t('导出文件', 'Export file')}
                     </Button>
                   </Stack>
                 </>
@@ -574,7 +724,7 @@ export const BatchResidentialModal = ({
       </DialogContent>
 
       <DialogActions sx={{ px: 3, py: 1.5 }}>
-        <Button onClick={onClose}>关闭</Button>
+        <Button onClick={onClose}>{t('关闭', 'Close')}</Button>
         {tab === 'import' && (
           <Button
             variant="contained"
@@ -582,7 +732,10 @@ export const BatchResidentialModal = ({
             disabled={!parsedResult.rows.length}
             onClick={handleBatchAdd}
           >
-            批量添加 {parsedResult.rows.length} 条专线
+            {t(
+              `批量添加 ${parsedResult.rows.length} 条专线`,
+              `Add ${parsedResult.rows.length} line(s)`,
+            )}
           </Button>
         )}
       </DialogActions>

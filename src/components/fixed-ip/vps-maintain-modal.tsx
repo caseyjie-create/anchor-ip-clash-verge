@@ -29,6 +29,7 @@ import {
 } from '@mui/material'
 import { useState } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
 import {
   maintainVpsGost,
   type VpsAuthMethod,
@@ -83,6 +84,7 @@ const parseHostKeyChallenge = (
 export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
   const { open, initialHost, currentPort, mixedPort, onClose, onRotated } =
     props
+  const t = useBi()
 
   const [host, setHost] = useState(initialHost)
   const [sshPort, setSshPort] = useState('22')
@@ -115,12 +117,17 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
     confirmedFingerprint?: string,
   ) => {
     if (!host.trim() || !secret) {
-      showNotice.error('请填写 VPS IP 与 SSH 密码/私钥')
+      showNotice.error(
+        t(
+          '请填写 VPS IP 与 SSH 密码/私钥',
+          'Enter the VPS host and SSH password/private key',
+        ),
+      )
       return
     }
     setBusy(true)
     setHostKeyChallenge(null)
-    setOutput('正在经 SSH 执行维护操作...')
+    setOutput(t('正在经 SSH 执行维护操作...', 'Running maintenance via SSH...'))
     try {
       const res = await maintainVpsGost({
         host: host.trim(),
@@ -143,7 +150,10 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
       if (res.rotatedEndpoint) {
         onRotated(res.rotatedEndpoint)
         showNotice.success(
-          `${res.summary}。跳板设置已更新，请点击「保存并应用」。`,
+          t(
+            `${res.summary}。跳板设置已更新，请点击「保存并应用」。`,
+            `${res.summary}. Jump settings updated; click "Save & Apply".`,
+          ),
         )
       } else if (res.ok) {
         showNotice.success(res.summary)
@@ -160,12 +170,20 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
         setHostKeyChallenge(challenge)
         setOutput(
           challenge.mismatch
-            ? `警告：服务器 SSH 主机密钥已变更（原：${challenge.expected ?? '-'}，现：${challenge.fingerprint}），已中止发送凭据。`
-            : `首次连接，请核对 SSH 公钥指纹：${challenge.alg} ${challenge.fingerprint}`,
+            ? t(
+                `警告：服务器 SSH 主机密钥已变更（原：${challenge.expected ?? '-'}，现：${challenge.fingerprint}），已中止发送凭据。`,
+                `Warning: SSH host key changed (previous: ${challenge.expected ?? '-'}, current: ${challenge.fingerprint}). Credentials withheld.`,
+              )
+            : t(
+                `首次连接，请核对 SSH 公钥指纹：${challenge.alg} ${challenge.fingerprint}`,
+                `First connection—verify SSH host fingerprint: ${challenge.alg} ${challenge.fingerprint}`,
+              ),
         )
       } else {
-        setOutput(`执行失败：${detail}`)
-        showNotice.error(`VPS 维护失败：${detail}`)
+        setOutput(t(`执行失败：${detail}`, `Operation failed: ${detail}`))
+        showNotice.error(
+          t(`VPS 维护失败：${detail}`, `VPS maintenance failed: ${detail}`),
+        )
       }
     } finally {
       setBusy(false)
@@ -188,7 +206,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <BuildRounded color="primary" />
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              跳板 VPS 运维
+              {t('跳板 VPS 运维', 'Jump VPS Maintenance')}
             </Typography>
           </Stack>
           <IconButton size="small" onClick={handleClose} disabled={busy}>
@@ -200,7 +218,10 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
       <DialogContent dividers>
         <Stack spacing={2}>
           <Alert severity="info" icon={<LockOutlined fontSize="small" />}>
-            请先检查服务状态。重启或更换端口会中断使用此跳板的连接，换端口后请保存专线设置。
+            {t(
+              '请先检查服务状态。重启或更换端口会中断使用此跳板的连接，换端口后请保存专线设置。',
+              'Check service status first. Restarting or rotating the port drops active connections through this jump host; save line settings after rotating.',
+            )}
           </Alert>
 
           <Grid container spacing={1.5}>
@@ -218,7 +239,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
               <TextField
                 size="small"
                 fullWidth
-                label="SSH 端口"
+                label={t('SSH 端口', 'SSH Port')}
                 value={sshPort}
                 onChange={(e) => setSshPort(e.target.value)}
                 disabled={busy}
@@ -228,7 +249,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
               <TextField
                 size="small"
                 fullWidth
-                label="用户名"
+                label={t('用户名', 'User')}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 disabled={busy}
@@ -239,7 +260,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                 select
                 size="small"
                 fullWidth
-                label="方式"
+                label={t('方式', 'Auth')}
                 value={authMethod}
                 onChange={(e) => {
                   setAuthMethod(e.target.value as VpsAuthMethod)
@@ -248,8 +269,8 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                 }}
                 disabled={busy}
               >
-                <MenuItem value="password">密码</MenuItem>
-                <MenuItem value="privateKey">私钥</MenuItem>
+                <MenuItem value="password">{t('密码', 'Password')}</MenuItem>
+                <MenuItem value="privateKey">{t('私钥', 'Key')}</MenuItem>
               </TextField>
             </Grid>
 
@@ -258,7 +279,9 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                 size="small"
                 fullWidth
                 label={
-                  authMethod === 'password' ? 'SSH 密码' : 'OpenSSH 私钥 PEM'
+                  authMethod === 'password'
+                    ? t('SSH 密码', 'SSH Password')
+                    : t('OpenSSH 私钥 PEM', 'OpenSSH Private Key PEM')
                 }
                 type={
                   authMethod === 'password' && !showSecret ? 'password' : 'text'
@@ -307,7 +330,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                     disabled={busy}
                   />
                 }
-                label={`经本地代理 (:${mixedPort})`}
+                label={t(`经本地代理 (:${mixedPort})`, `Via local proxy (:${mixedPort})`)}
               />
             </Grid>
 
@@ -317,7 +340,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                   size="small"
                   fullWidth
                   type="password"
-                  label="私钥口令（未加密私钥可留空）"
+                  label={t('私钥口令（未加密私钥可留空）', 'Key passphrase (optional)')}
                   value={keyPassphrase}
                   onChange={(e) => setKeyPassphrase(e.target.value)}
                   disabled={busy}
@@ -337,7 +360,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
               disabled={busy}
               onClick={() => void runAction({ kind: 'checkStatus' })}
             >
-              巡检 gost 状态
+              {t('巡检 gost 状态', 'Check gost status')}
             </Button>
             <Button
               variant="outlined"
@@ -346,12 +369,12 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
               disabled={busy}
               onClick={() => void runAction({ kind: 'restartGost' })}
             >
-              一键重启 gost
+              {t('一键重启 gost', 'Restart gost')}
             </Button>
             <TextField
               size="small"
               type="number"
-              label="目标新端口"
+              label={t('目标新端口', 'New port')}
               value={newPort}
               onChange={(e) => setNewPort(e.target.value)}
               disabled={busy}
@@ -368,13 +391,18 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                   parsed < 1024 ||
                   parsed > 65535
                 ) {
-                  showNotice.error('新端口需为 1024-65535 之间的高位端口')
+                  showNotice.error(
+                    t(
+                      '新端口需为 1024-65535 之间的高位端口',
+                      'New port must be between 1024 and 65535',
+                    ),
+                  )
                   return
                 }
                 void runAction({ kind: 'rotatePort', new_port: parsed })
               }}
             >
-              换端口并轮换强密码
+              {t('换端口并轮换强密码', 'Rotate port & password')}
             </Button>
           </Stack>
 
@@ -399,7 +427,10 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
             })}
           >
             {output ||
-              '选择上方任意运维操作即可一键巡检或修复远程 VPS 的 gost 服务。'}
+              t(
+                '选择上方任意运维操作即可一键巡检或修复远程 VPS 的 gost 服务。',
+                'Select an action above to inspect, restart, or rotate credentials on the remote gost service.',
+              )}
           </Box>
 
           {hostKeyChallenge && (
@@ -420,8 +451,8 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                   }
                 >
                   {hostKeyChallenge.mismatch
-                    ? '确认更新指纹并继续'
-                    : '信任此指纹并继续'}
+                    ? t('确认更新指纹并继续', 'Update fingerprint & continue')
+                    : t('信任此指纹并继续', 'Trust fingerprint & continue')}
                 </Button>
               }
             >
@@ -430,10 +461,14 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
                 component="div"
                 sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}
               >
-                {hostKeyChallenge.host}（{hostKeyChallenge.alg}）当前指纹：
+                {hostKeyChallenge.host} ({hostKeyChallenge.alg}){' '}
+                {t('当前指纹：', 'Current fingerprint: ')}
                 {hostKeyChallenge.fingerprint}
                 {hostKeyChallenge.expected
-                  ? ` ｜ 原指纹：${hostKeyChallenge.expected}`
+                  ? t(
+                      ` ｜ 原指纹：${hostKeyChallenge.expected}`,
+                      ` | Previous: ${hostKeyChallenge.expected}`,
+                    )
                   : ''}
               </Typography>
             </Alert>
@@ -443,7 +478,7 @@ export const VpsMaintainModal = (props: VpsMaintainModalProps) => {
 
       <DialogActions sx={{ px: 3, py: 1.5 }}>
         <Button onClick={handleClose} disabled={busy}>
-          关闭
+          {t('关闭', 'Close')}
         </Button>
       </DialogActions>
     </Dialog>

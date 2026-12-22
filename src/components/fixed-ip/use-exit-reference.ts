@@ -3,16 +3,30 @@ import useSWR from 'swr'
 import type { FixedIpRouteProfile } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 
-export function useExitReference(line?: FixedIpRouteProfile) {
-  const key = line
+export function exitReferenceStorageKey(line?: FixedIpRouteProfile) {
+  return line
     ? 'anchor_ip_reference_' +
-      JSON.stringify([
-        line.id,
-        line.residential.server.trim(),
-        line.residential.port,
-        line.residential.username?.trim() ?? '',
-      ])
+        JSON.stringify([
+          line.id,
+          line.residential.server.trim(),
+          line.residential.port,
+          line.residential.username?.trim() ?? '',
+        ])
     : null
+}
+
+export function readExitReferenceIp(line?: FixedIpRouteProfile): string | null {
+  const key = exitReferenceStorageKey(line)
+  if (!key) return null
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+export function useExitReference(line?: FixedIpRouteProfile) {
+  const key = exitReferenceStorageKey(line)
   const { data, error, mutate } = useSWR(
     key,
     () => (key ? localStorage.getItem(key) : null),

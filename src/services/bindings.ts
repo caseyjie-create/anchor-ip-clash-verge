@@ -233,6 +233,7 @@ export const commands = {
     observedIp: string | null,
     expectedRegion: string | null,
     observedRegion: string | null,
+    expectedPausedAt: number | null,
   ) =>
     __TAURI_INVOKE<FixedIpLockPause_Serialize[]>('set_fixed_ip_lock_pause', {
       profileId,
@@ -242,7 +243,20 @@ export const commands = {
       observedIp,
       expectedRegion,
       observedRegion,
+      expectedPausedAt,
     }),
+  /**
+   *  Atomically updates the locked exit baseline (if provided) and clears the lock pause
+   *  inside a single config-write critical section. Any disk or core failure rolls back
+   *  `fixed_ip.yaml`, `fixed_ip_lock_pauses.json`, in-memory state, and Mihomo core.
+   */
+  confirmFixedIpExitSwap: (
+    request: ConfirmFixedIpExitSwapRequest_Deserialize,
+  ) =>
+    __TAURI_INVOKE<ConfirmFixedIpExitSwapResult_Serialize>(
+      'confirm_fixed_ip_exit_swap',
+      { request },
+    ),
   simulateFixedIpRoute: (query: RouteQuery_Deserialize) =>
     __TAURI_INVOKE<RouteSimulationResult_Serialize>('simulate_fixed_ip_route', {
       query,
@@ -453,6 +467,40 @@ export type CommandFailure_Serialize = {
   operation?: FailedOperation
 }
 
+export type ConfirmFixedIpExitSwapRequest =
+  | ConfirmFixedIpExitSwapRequest_Serialize
+  | ConfirmFixedIpExitSwapRequest_Deserialize
+
+export type ConfirmFixedIpExitSwapRequest_Deserialize = {
+  profileId: string
+  expectedPausedAt: number
+  newLockedExitIp?: string | null
+  newLockedExitRegion?: string | null
+  expectedRoute?: ExpectedSwapRoute_Deserialize | null
+}
+
+export type ConfirmFixedIpExitSwapRequest_Serialize = {
+  profileId: string
+  expectedPausedAt: number
+  newLockedExitIp: string | null
+  newLockedExitRegion: string | null
+  expectedRoute: ExpectedSwapRoute_Serialize | null
+}
+
+export type ConfirmFixedIpExitSwapResult =
+  | ConfirmFixedIpExitSwapResult_Serialize
+  | ConfirmFixedIpExitSwapResult_Deserialize
+
+export type ConfirmFixedIpExitSwapResult_Deserialize = {
+  config: FixedIpConfig_Deserialize
+  pauses: FixedIpLockPause_Deserialize[]
+}
+
+export type ConfirmFixedIpExitSwapResult_Serialize = {
+  config: FixedIpConfig_Serialize
+  pauses: FixedIpLockPause_Serialize[]
+}
+
 /**  Why the Core is not running, kept until a Core starts again. */
 export type CoreFailure =
   | { kind: 'startFailed'; detail: string }
@@ -585,6 +633,42 @@ export type ExitRoutes = {
   dialers: { [key in string]: string }
   targets: string[]
   safeGroups: string[]
+}
+
+export type ExpectedSwapRoute =
+  | ExpectedSwapRoute_Serialize
+  | ExpectedSwapRoute_Deserialize
+
+export type ExpectedSwapRoute_Deserialize = {
+  revision: string
+  outbound: string
+  useThreeHop: boolean
+  skipVpsHop: boolean
+  localPort?: number | null
+  firstHopTarget: string
+  firstHopRegion?: string | null
+  firstHopPool?: FirstHopRegionSelection[] | null
+  vps: HopEndpoint_Deserialize
+  residential: HopEndpoint_Deserialize
+  dialerTarget?: string | null
+  sampledEntry?: string | null
+  loadBalanceMembers?: string[] | null
+}
+
+export type ExpectedSwapRoute_Serialize = {
+  revision: string
+  outbound: string
+  useThreeHop: boolean
+  skipVpsHop: boolean
+  localPort: number | null
+  firstHopTarget: string
+  firstHopRegion: string | null
+  firstHopPool: FirstHopRegionSelection[] | null
+  vps: HopEndpoint_Serialize
+  residential: HopEndpoint_Serialize
+  dialerTarget: string | null
+  sampledEntry: string | null
+  loadBalanceMembers: string[] | null
 }
 
 /**  Operation associated with a pending failure. */
@@ -754,6 +838,8 @@ export type FixedIpLockPause_Deserialize = {
   observedIp?: string | null
   expectedRegion?: string | null
   observedRegion?: string | null
+  recoveryPending?: boolean
+  persistError?: string | null
 }
 
 export type FixedIpLockPause_Serialize = {
@@ -764,6 +850,8 @@ export type FixedIpLockPause_Serialize = {
   observedIp: string | null
   expectedRegion: string | null
   observedRegion: string | null
+  recoveryPending: boolean
+  persistError: string | null
 }
 
 /**  Additional fixed residential IP route profile for multi-region / per-app binding. */

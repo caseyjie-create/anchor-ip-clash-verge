@@ -1,5 +1,7 @@
 import useSWR, { mutate as swrMutate } from 'swr'
 
+import { bi } from '@/services/anchor-i18n'
+
 const STORAGE_KEY = 'anchor_ip_exit_history_v1'
 const WINDOW_MS = 30 * 24 * 60 * 60 * 1000
 const MAX_RECORDS_PER_LINE = 64
@@ -120,7 +122,7 @@ export const getExitDriftSummary = (lineId = 'main'): ExitDriftSummary => {
       spanMs: 0,
       records,
       level: 'untested',
-      label: '尚未检测',
+      label: bi('尚未检测', 'Untested'),
     }
   }
   if (uniqueIps === 1) {
@@ -131,7 +133,7 @@ export const getExitDriftSummary = (lineId = 'main'): ExitDriftSummary => {
         spanMs,
         records,
         level: 'observing',
-        label: '观察中 · 已测 1 次',
+        label: bi('观察中 · 已测 1 次', 'Observing · 1 check'),
       }
     }
     return {
@@ -140,7 +142,10 @@ export const getExitDriftSummary = (lineId = 'main'): ExitDriftSummary => {
       spanMs,
       records,
       level: 'ok',
-      label: `观察期内稳定 · 已测 ${totalChecks} 次`,
+      label: bi(
+        `观察期内稳定 · 已测 ${totalChecks} 次`,
+        `Steady · ${totalChecks} checks`,
+      ),
     }
   }
   if (uniqueIps <= 3) {
@@ -150,7 +155,10 @@ export const getExitDriftSummary = (lineId = 'main'): ExitDriftSummary => {
       spanMs,
       records,
       level: 'notice',
-      label: `30 天出现 ${uniqueIps} 个出口 · 检测到变化`,
+      label: bi(
+        `30 天出现 ${uniqueIps} 个出口 · 检测到变化`,
+        `${uniqueIps} exits in 30d · Drift observed`,
+      ),
     }
   }
   if (uniqueIps <= 6) {
@@ -160,7 +168,10 @@ export const getExitDriftSummary = (lineId = 'main'): ExitDriftSummary => {
       spanMs,
       records,
       level: 'warn',
-      label: `30 天出现 ${uniqueIps} 个出口 · 频繁变化`,
+      label: bi(
+        `30 天出现 ${uniqueIps} 个出口 · 频繁变化`,
+        `${uniqueIps} exits in 30d · Frequent drift`,
+      ),
     }
   }
   return {
@@ -169,7 +180,10 @@ export const getExitDriftSummary = (lineId = 'main'): ExitDriftSummary => {
     spanMs,
     records,
     level: 'danger',
-    label: `30 天出现 ${uniqueIps} 个出口 · 高危漂移`,
+    label: bi(
+      `30 天出现 ${uniqueIps} 个出口 · 高危漂移`,
+      `${uniqueIps} exits in 30d · High drift`,
+    ),
   }
 }
 
@@ -180,16 +194,20 @@ export const evaluateLineStability = (
   if (opts?.lockPaused || opts?.lockViolated) {
     return {
       state: 'lock_violated',
-      label: opts.lockPaused ? '锁定已暂停 · 出口不一致' : '与锁定出口不一致',
-      shortLabel: opts.lockPaused ? '锁定暂停' : '与锁定不符',
+      label: opts.lockPaused
+        ? bi('锁定已暂停 · 出口不一致', 'Lock Paused · Exit Mismatch')
+        : bi('与锁定出口不一致', 'Exit Lock Mismatch'),
+      shortLabel: opts.lockPaused
+        ? bi('锁定暂停', 'Lock Paused')
+        : bi('与锁定不符', 'Lock Mismatch'),
       color: 'error',
     }
   }
   if (summary.uniqueIps === 0) {
     return {
       state: 'untested',
-      label: '尚未检测',
-      shortLabel: '尚未检测',
+      label: bi('尚未检测', 'Untested'),
+      shortLabel: bi('尚未检测', 'Untested'),
       color: 'default',
     }
   }
@@ -200,22 +218,25 @@ export const evaluateLineStability = (
     ) {
       return {
         state: 'observing',
-        label: '观察中（仅实测 1 次）',
-        shortLabel: '观察中',
+        label: bi('观察中（仅实测 1 次）', 'Observing (1 probe)'),
+        shortLabel: bi('观察中', 'Observing'),
         color: 'info',
       }
     }
     return {
       state: 'stable',
-      label: '观察期内未发现变化',
-      shortLabel: '稳定',
+      label: bi('观察期内未发现变化', 'Steady in Observation'),
+      shortLabel: bi('稳定', 'Steady'),
       color: 'success',
     }
   }
   return {
     state: 'drifted',
-    label: `检测到出口变化（${summary.uniqueIps} 个 IP）`,
-    shortLabel: `${summary.uniqueIps} IP · 变化`,
+    label: bi(
+      `检测到出口变化（${summary.uniqueIps} 个 IP）`,
+      `Exit Drift (${summary.uniqueIps} IPs)`,
+    ),
+    shortLabel: bi(`${summary.uniqueIps} IP · 变化`, `${summary.uniqueIps} IPs · Drift`),
     color: 'warning',
   }
 }

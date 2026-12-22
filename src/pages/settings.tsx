@@ -13,12 +13,14 @@ import SettingVergeBasic from '@/components/setting/setting-verge-basic'
 import { SettingsSearch } from '@/components/setting/settings-search'
 import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
 import { useSystemState } from '@/hooks/use-system-state'
+import { useBi } from '@/services/anchor-i18n'
 import { showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
 import { version } from '@root/package.json'
 
 const SettingPage = () => {
   const { t } = useTranslation()
+  const bi = useBi()
   const { runningMode } = useSystemState()
   const mixedPort = useDisplayedMixedPort()
 
@@ -108,7 +110,10 @@ const SettingPage = () => {
                   sx={{ alignItems: 'center', flexWrap: 'wrap' }}
                 >
                   <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>
-                    AnchorIP 运行状态与共存隔离
+                    {bi(
+                      'AnchorIP 运行状态与共存隔离',
+                      'AnchorIP Runtime & Coexistence Isolation',
+                    )}
                   </Typography>
                   <span
                     className={
@@ -120,20 +125,29 @@ const SettingPage = () => {
                     }
                   >
                     {runningMode === 'Sidecar'
-                      ? '安全共存 · 独立 Sidecar 内核'
+                      ? bi(
+                          '安全共存 · 独立 Sidecar 内核',
+                          'Safe Coexist · Isolated Sidecar',
+                        )
                       : runningMode === 'Service'
-                        ? '系统服务模式 (TUN)'
-                        : '内核待就绪'}
+                        ? bi('系统服务模式 (TUN)', 'System Service Mode (TUN)')
+                        : bi('内核待就绪', 'Core Not Ready')}
                   </span>
                   <span className="v2-badge v2-badge-violet">
-                    混合端口 :{mixedPort}
+                    {bi(`混合端口 :${mixedPort}`, `Mixed Port :${mixedPort}`)}
                   </span>
                   <span className="v2-badge v2-badge-cyan">v{version}</span>
                 </Stack>
                 <Typography variant="caption" color="text.secondary">
                   {runningMode === 'Sidecar'
-                    ? '当前以独立命名管道与独立端口运行，与本机原版 Clash Verge Rev 零冲突共存，不抢占其服务或系统代理。'
-                    : '当前正在使用系统服务模式运行核心；如需与原版 Clash Verge 共存，关闭 TUN 模式即可自动切回独立 Sidecar。'}
+                    ? bi(
+                        '当前以独立命名管道与独立端口运行，与本机原版 Clash Verge Rev 零冲突共存，不抢占其服务或系统代理。',
+                        'Running on an isolated IPC pipe and port alongside original Clash Verge Rev without claiming its service or system proxy.',
+                      )
+                    : bi(
+                        '当前正在使用系统服务模式运行核心；如需与原版 Clash Verge 共存，关闭 TUN 模式即可自动切回独立 Sidecar。',
+                        'Core is running in System Service mode. Turn off TUN mode to switch back to isolated Sidecar for coexistence.',
+                      )}
                 </Typography>
               </Stack>
             </Box>

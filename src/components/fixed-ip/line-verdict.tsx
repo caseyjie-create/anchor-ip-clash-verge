@@ -1,6 +1,7 @@
 import { Button, Stack, Typography } from '@mui/material'
 
 import { useProxySelection } from '@/hooks/use-proxy-selection'
+import { useBi } from '@/services/anchor-i18n'
 import { showNotice } from '@/services/notice-service'
 
 import { evidenceLabel } from './line-evidence'
@@ -16,9 +17,16 @@ export function LineVerdict({
   stale?: boolean
   result: ReturnType<typeof useLineVerdict>
 }) {
+  const bi = useBi()
   const { evidence, policy, policyText, issue, fallback, outbound } = result
   const { select } = useProxySelection({
-    onError: () => showNotice.error('未能恢复住宅代理，请检查策略组。'),
+    onError: () =>
+      showNotice.error(
+        bi(
+          '未能恢复住宅代理，请检查策略组。',
+          'Failed to restore residential proxy; check the policy group.',
+        ),
+      ),
   })
   const group = policy.group
   const latest =
@@ -39,7 +47,7 @@ export function LineVerdict({
       }}
     >
       <Typography variant="body2" color="text.secondary">
-        规则出站{' '}
+        {bi('规则出站', 'Rule Outbound')}{' '}
         <Typography
           component="strong"
           variant="inherit"
@@ -55,7 +63,11 @@ export function LineVerdict({
         </Typography>
       </Typography>
       <Typography variant="body2" color="text.secondary">
-        {business ? '' : result.bound ? '已绑应用连接' : '本线应用连接'}{' '}
+        {business
+          ? ''
+          : result.bound
+            ? bi('已绑应用连接', 'Bound App Traffic')
+            : bi('本线应用连接', 'Line Traffic')}{' '}
         <Typography
           component="strong"
           variant="inherit"
@@ -77,7 +89,7 @@ export function LineVerdict({
           }
         >
           {stale
-            ? '等待内核更新连接'
+            ? bi('等待内核更新连接', 'Waiting for connection stream')
             : business
               ? businessLabel(business)
               : evidenceLabel(evidence)}
@@ -89,12 +101,12 @@ export function LineVerdict({
           color="text.secondary"
           sx={{ overflowWrap: 'anywhere' }}
         >
-          最近建立 {latest}
+          {bi('最近建立', 'Latest')} {latest}
         </Typography>
       )}
       {issue && group?.type === 'Selector' && outbound && (
         <Button size="small" onClick={() => select(group.name, outbound)}>
-          恢复本线住宅代理
+          {bi('恢复本线住宅代理', 'Restore Residential Proxy')}
         </Button>
       )}
     </Stack>

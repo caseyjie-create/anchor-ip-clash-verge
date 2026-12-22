@@ -1,6 +1,8 @@
 import { Box, Button, Tooltip } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
+
 interface ProxyGroupNavigatorProps {
   proxyGroupNames: string[]
   onGroupLocation: (groupName: string) => void
@@ -25,6 +27,7 @@ export const ProxyGroupNavigator = ({
   enableHoverJump = true,
   hoverDelay = DEFAULT_HOVER_DELAY,
 }: ProxyGroupNavigatorProps) => {
+  const bi = useBi()
   const lastHoveredRef = useRef<string | null>(null)
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -92,7 +95,7 @@ export const ProxyGroupNavigator = ({
   return (
     <Box
       component="nav"
-      aria-label="快速定位策略组"
+      aria-label={bi('快速定位策略组', 'Jump to proxy group')}
       sx={{
         position: 'absolute',
         right: 2,

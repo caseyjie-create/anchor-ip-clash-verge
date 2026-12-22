@@ -1,3 +1,4 @@
+import { bi } from '@/services/anchor-i18n'
 import type {
   FixedIpRouteProfile,
   PresetCatalogResponse,
@@ -38,16 +39,16 @@ type Business = ReturnType<typeof counts>
 export function businessLabel(b: Business) {
   return (
     [
-      b.total && '业务连接 ' + b.hits + '/' + b.total + ' 命中',
-      b.backup && b.backup + ' 条指定备用',
-      b.misses && b.misses + ' 条未命中',
-      b.blocked && b.blocked + ' 条已拦截',
-      b.previous && b.previous + ' 条仍走旧入口',
-      b.unknown && b.unknown + ' 条待确认',
-      b.outside && '其他请求 ' + b.outside + ' 条',
+      b.total && bi(`业务连接 ${b.hits}/${b.total} 命中`, `Protected ${b.hits}/${b.total} matched`),
+      b.backup && bi(`${b.backup} 条指定备用`, `${b.backup} backup`),
+      b.misses && bi(`${b.misses} 条未命中`, `${b.misses} missed`),
+      b.blocked && bi(`${b.blocked} 条已拦截`, `${b.blocked} blocked`),
+      b.previous && bi(`${b.previous} 条仍走旧入口`, `${b.previous} on old entry`),
+      b.unknown && bi(`${b.unknown} 条待确认`, `${b.unknown} pending`),
+      b.outside && bi(`其他请求 ${b.outside} 条`, `${b.outside} outside scope`),
     ]
       .filter(Boolean)
-      .join(' · ') || '等待业务连接'
+      .join(' · ') || bi('等待业务连接', 'Waiting for app traffic')
   )
 }
 
@@ -156,7 +157,7 @@ export function protectedApps(
     const name =
       metadata.process ||
       metadata.processPath ||
-      (port ? '独立端口 ' + port : '未知进程')
+      (port ? bi(`独立端口 ${port}`, `Dedicated port ${port}`) : bi('未知进程', 'Unknown process'))
     const item = app(name)
     const outcome = match(row, line.id)
     add(item.business, outcome)

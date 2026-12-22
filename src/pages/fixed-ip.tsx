@@ -61,11 +61,19 @@ import { BatchResidentialModal } from '@/components/fixed-ip/batch-residential-m
 import { ChainDiagnosticPanel } from '@/components/fixed-ip/chain-diagnostic-panel'
 import { CliGuardModal } from '@/components/fixed-ip/cli-guard-modal'
 import {
+  buildPlainLanguageDiagnosis,
+  hasIpQualityRisk,
+  type DiagnosticRepairActionId,
+} from '@/components/fixed-ip/diagnostic-report'
+import {
   recordExitIpObservation,
   useExitDriftSummary,
 } from '@/components/fixed-ip/exit-drift-history'
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
-import { evaluateExitLock } from '@/components/fixed-ip/exit-lock'
+import {
+  buildBrowserCheckUrl,
+  evaluateExitLock,
+} from '@/components/fixed-ip/exit-lock'
 import { ListField } from '@/components/fixed-ip/extra-profiles-panel'
 import { useEntryGeneration } from '@/components/fixed-ip/first-hop-history'
 import {
@@ -102,6 +110,7 @@ import { NodeQuality } from '@/components/fixed-ip/node-quality'
 import { PortPoolWorkspace } from '@/components/fixed-ip/port-pool-workspace'
 import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import {
+  invalidateCachedPurity,
   isPuritySnapshotValidForLine,
   lineEndpointFingerprint,
   saveCachedPurity,
@@ -110,6 +119,7 @@ import {
 import { RouteChangeAuditDialog } from '@/components/fixed-ip/route-change-audit-dialog'
 import { RoutingScenes } from '@/components/fixed-ip/routing-scenes'
 import { RuleCatalog } from '@/components/fixed-ip/rule-catalog'
+import { readExitReferenceIp } from '@/components/fixed-ip/use-exit-reference'
 import { useFixedIpLockPauses } from '@/components/fixed-ip/use-lock-pauses'
 import { VpsDeployModal } from '@/components/fixed-ip/vps-deploy-modal'
 import { VpsMaintainModal } from '@/components/fixed-ip/vps-maintain-modal'
@@ -117,6 +127,7 @@ import { RouteLocationEditor } from '@/components/home/route-locations'
 import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useSystemProxyState } from '@/hooks/use-system-proxy-state'
+import { bi, useBi } from '@/services/anchor-i18n'
 import {
   auditFixedIpChange,
   diagnoseFixedIpChain,
@@ -127,6 +138,7 @@ import {
   getFixedIpPresetCatalog,
   getProxyView,
   importProfile,
+  patchClashMode,
   patchProfilesConfig,
   previewFixedIpYaml,
   restartCore,
@@ -142,8 +154,10 @@ import {
 } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { errorDetail, showNotice } from '@/services/notice-service'
+import { setCacheData } from '@/services/query-client'
 import { configuredLines, isLineConfigured } from '@/utils/connection-route'
 import getSystem from '@/utils/get-system'
+import { openExternalUrl } from '@/utils/open-external-url'
 import { parseProxyEndpointString } from '@/utils/parse-proxy-string'
 import {
   editProcessBindings,
@@ -155,13 +169,14 @@ import { poolLabel, regionLabel } from '@/utils/proxy-region'
 import ResourcesPage from './resources'
 import '@/components/fixed-ip/line-guide.scss'
 
-const GUIDE = [
-  { id: 'airport', title: '选择入口' },
-  { id: 'vps', title: '跳板 VPS' },
-  { id: 'residential', title: '固定出口' },
-  { id: 'scope', title: '选择范围' },
-  { id: 'review', title: '确认启用' },
-] as const
+const getGuide = () =>
+  [
+    { id: 'airport', title: bi('选择入口', 'Transit Entry') },
+    { id: 'vps', title: bi('跳板 VPS', 'Jump VPS') },
+    { id: 'residential', title: bi('固定出口', 'Residential Exit') },
+    { id: 'scope', title: bi('选择范围', 'Scope') },
+    { id: 'review', title: bi('确认启用', 'Review & Enable') },
+  ] as const
 
 const DEFAULT_CONFIG: FixedIpConfig = {
   localPortAllowLan: false,
@@ -207,11 +222,12 @@ const DEFAULT_CONFIG: FixedIpConfig = {
   extraProfiles: [],
 }
 
-const PRESET_SOURCE_LABEL = {
-  remote: '云端规则',
-  cache: '本地缓存',
-  embedded: '内置规则',
-} as const
+const presetSourceLabel = (source: 'remote' | 'cache' | 'embedded') =>
+  ({
+    remote: bi('云端规则', 'Cloud Rules'),
+    cache: bi('本地缓存', 'Cached Rules'),
+    embedded: bi('内置规则', 'Built-in Rules'),
+  })[source]
 
 const parseCustomDomainLines = (text: string): string[] =>
   text
@@ -220,6 +236,7 @@ const parseCustomDomainLines = (text: string): string[] =>
     .filter(Boolean)
 
 const FixedIpPage = () => {
+  const biLocal = useBi()
   const { current: currentProfile } = useProfiles()
   const navigate = useNavigate()
   const [resource, setResource] = useState<'airport' | 'vps' | 'residential'>()
@@ -268,10 +285,58 @@ const FixedIpPage = () => {
   useEffect(() => {
     sectionRef.current?.closest('.base-container > section')?.scrollTo(0, 0)
   }, [subTab, requestedStep])
-  const [localDraft, setLocalDraft] = useState<FixedIpConfig | null>(null)
+  const [localDraft, setLocalDraft] = useState<FixedIpConfig | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('anchor_ip_fixed_draft_v1')
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object') return null
+      const restored = parsed as FixedIpConfig
+      // Never let a stale sessionStorage draft clobber a freshly chosen transit entry from /proxies.
+      return entryDraft
+        ? { ...restored, ...entryDraft, useThreeHop: true }
+        : restored
+    } catch {
+      return null
+    }
+  })
   const [localCustomDomainsText, setLocalCustomDomainsText] = useState<
     string | null
-  >(null)
+  >(() => {
+    try {
+      return sessionStorage.getItem('anchor_ip_fixed_domains_v1')
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    try {
+      if (localDraft) {
+        sessionStorage.setItem(
+          'anchor_ip_fixed_draft_v1',
+          JSON.stringify(localDraft),
+        )
+      } else {
+        sessionStorage.removeItem('anchor_ip_fixed_draft_v1')
+      }
+    } catch {
+      // Ignore sessionStorage errors.
+    }
+  }, [localDraft])
+  useEffect(() => {
+    try {
+      if (localCustomDomainsText !== null) {
+        sessionStorage.setItem(
+          'anchor_ip_fixed_domains_v1',
+          localCustomDomainsText,
+        )
+      } else {
+        sessionStorage.removeItem('anchor_ip_fixed_domains_v1')
+      }
+    } catch {
+      // Ignore sessionStorage errors.
+    }
+  }, [localCustomDomainsText])
   const [saving, setSaving] = useState(false)
   const [fixingLeak, setFixingLeak] = useState(false)
   const [diagnosing, setDiagnosing] = useState(false)
@@ -286,7 +351,20 @@ const FixedIpPage = () => {
     checkedAt: number
     generation: number
     revision: string
+    failedRun?: boolean
   } | null>(null)
+  const clearPersistedDraft = useCallback(() => {
+    try {
+      sessionStorage.removeItem('anchor_ip_fixed_draft_v1')
+      sessionStorage.removeItem('anchor_ip_fixed_domains_v1')
+    } catch {
+      // Ignore sessionStorage errors.
+    }
+    setEntryDraft(undefined)
+    setLocalDraft(null)
+    setLocalCustomDomainsText(null)
+    setLastReport(null)
+  }, [])
   const [showVpsPwd, setShowVpsPwd] = useState(false)
   const [showResPwd, setShowResPwd] = useState(false)
   const presetSearch = searchParams.get('q') ?? ''
@@ -318,9 +396,16 @@ const FixedIpPage = () => {
   const [batchExportFilter, setBatchExportFilter] = useState<{
     verifiedOnly?: boolean
     allowedLineIds?: string[]
+    scopeLabel?: string
   }>({})
   const [quickSubUrl, setQuickSubUrl] = useState('')
   const [importingSub, setImportingSub] = useState(false)
+  const [subImportState, setSubImportState] = useState<{
+    url: string
+    uid: string
+    failedStep: 'activate' | 'refresh'
+    detail: string
+  } | null>(null)
   const autoDiagTriggeredRef = useRef(false)
   const [localBridgeOpen, setLocalBridgeOpen] = useState(false)
   const [changeArchOpen, setChangeArchOpen] = useState(false)
@@ -440,13 +525,58 @@ const FixedIpPage = () => {
   }, [savedConfig, entryDraft, requestedMode])
   const draft = localDraft ?? baseline
   const configured = !!savedConfig && isLineConfigured(savedConfig)
+  const guideSteps = getGuide()
   const activeGuide = useMemo(
-    () => (draft.skipVpsHop ? GUIDE.filter((g) => g.id !== 'vps') : [...GUIDE]),
-    [draft.skipVpsHop],
+    () =>
+      draft.skipVpsHop && requestedStep !== 'vps'
+        ? guideSteps.filter((g) => g.id !== 'vps')
+        : [...guideSteps],
+    [draft.skipVpsHop, guideSteps, requestedStep],
   )
+  const latchedStepRef = useRef<string | null>(null)
+  if (requestedStep) {
+    latchedStepRef.current = requestedStep
+  } else if (requestedMode !== 'novps' && requestedMode !== 'three') {
+    latchedStepRef.current = null
+  }
+  // Infer the initial missing step from saved baseline (never live-typed draft)
+  // so typing the first character in residential/VPS inputs never jumps steps.
+  const inferredFirstMissingStep = !hasAirportNodes
+    ? 'airport'
+    : !baseline.skipVpsHop && !baseline.vps.server.trim()
+      ? 'vps'
+      : !baseline.residential.server.trim()
+        ? 'residential'
+        : 'review'
   const step = requestedStep
     ? (activeGuide.find(({ id }) => id === requestedStep)?.id ?? 'all')
-    : 'all'
+    : requestedMode === 'novps' || requestedMode === 'three'
+      ? (latchedStepRef.current ?? inferredFirstMissingStep)
+      : 'all'
+  useEffect(() => {
+    if (
+      requestedStep ||
+      (requestedMode !== 'novps' && requestedMode !== 'three') ||
+      !savedConfig ||
+      (proxyView === undefined && localDraft === null)
+    ) {
+      return
+    }
+    const targetStep = latchedStepRef.current ?? inferredFirstMissingStep
+    latchedStepRef.current = targetStep
+    const next = new URLSearchParams(searchParams)
+    next.set('step', targetStep)
+    setSearchParams(next, { replace: true })
+  }, [
+    requestedStep,
+    requestedMode,
+    savedConfig,
+    proxyView,
+    localDraft,
+    inferredFirstMissingStep,
+    searchParams,
+    setSearchParams,
+  ])
   const index = activeGuide.findIndex(({ id }) => id === step)
   const goToStep = (id: string) => {
     if (
@@ -455,6 +585,7 @@ const FixedIpPage = () => {
     ) {
       setLocalDraft(baseline)
     }
+    latchedStepRef.current = id
     setSearchParams({ step: id }, { replace: true })
   }
   const customDomainsText =
@@ -504,16 +635,24 @@ const FixedIpPage = () => {
       setDiagnosing(true)
       setLastReport(null)
       let key: ReturnType<typeof exitSampleKey> = null
+      let latestRevision = exitRoutes?.revision ?? ''
       const startedAt = Date.now()
       const probeId = nextProbeId('diag')
       try {
         const target = configuredLines(subject).find((l) => l.id === id)
         const outbound = lineTarget(subject, id)
-        if (!target || !outbound) throw new Error('请先保存并启用所选专线')
+        if (!target || !outbound)
+          throw new Error(
+            bi(
+              '请先保存并启用所选专线',
+              'Save and enable the selected fixed IP line first',
+            ),
+          )
         const [routes, freshView] = await Promise.all([
           getExitRoutes(),
           mutateProxyView().catch(() => proxyView),
         ])
+        latestRevision = routes.revision
         await publishSample('getExitRoutes', routes, { revalidate: false })
         const effectiveView = freshView ?? proxyView
         key = exitSampleKey(
@@ -561,7 +700,10 @@ const FixedIpPage = () => {
           latencyMs: exitLatencyMs,
           exitIp: intel?.confirmed ? intel.exitIp : undefined,
           note: lockEval?.violated
-            ? `${lockEval.reason}（正在等待内核确认暂停）`
+            ? bi(
+                `${lockEval.reason}（正在等待内核确认暂停）`,
+                `${lockEval.reason} (waiting for core pause confirmation)`,
+              )
             : report.overallOk
               ? undefined
               : report.summary,
@@ -571,6 +713,8 @@ const FixedIpPage = () => {
           if (intel.confirmed) {
             recordExitIpObservation(id, intel.exitIp, loc || undefined)
           }
+        } else {
+          invalidateCachedPurity(id)
         }
         if (key) {
           await publishSample(
@@ -598,7 +742,20 @@ const FixedIpPage = () => {
             { revalidate: false },
           )
         }
-        showNotice.info(target.name + ' · ' + report.summary)
+        const targetPinnedIp =
+          target.lockedExitIp?.trim() || readExitReferenceIp(target)?.trim() || null
+        const diagSummary = buildPlainLanguageDiagnosis(
+          report,
+          diagnostics,
+          lockPauses.get(id),
+          {
+            useThreeHop: target.useThreeHop,
+            skipVpsHop: target.skipVpsHop,
+            localPort: target.localPort,
+            pinnedIp: targetPinnedIp,
+          },
+        )
+        showNotice.info(target.name + ' · ' + diagSummary.headline)
       } catch (err) {
         const detail = errorDetail(err)
         const failNow = Date.now()
@@ -616,12 +773,36 @@ const FixedIpPage = () => {
             { revalidate: false },
           )
         }
-        showNotice.error(`专线分段诊断失败：${detail}`)
+        invalidateCachedPurity(id)
+        setLastReport({
+          id,
+          report: {
+            stages: [],
+            exitIntel: null,
+            overallOk: false,
+            summary: detail,
+          },
+          checkedAt: failNow,
+          generation: key?.[7] ?? 0,
+          revision: latestRevision,
+          failedRun: true,
+        })
+        showNotice.error(
+          bi(`专线分段诊断失败：${detail}`, `Chain diagnostics failed: ${detail}`),
+        )
       } finally {
         setDiagnosing(false)
       }
     },
-    [publishSample, savedConfig, mutateProxyView, proxyView],
+    [
+      publishSample,
+      savedConfig,
+      mutateProxyView,
+      proxyView,
+      exitRoutes?.revision,
+      diagnostics,
+      lockPauses,
+    ],
   )
 
   // Support deep-link `/fixed-ip?diag=1` from Home Cockpit (repeatable while mounted).
@@ -715,6 +896,44 @@ const FixedIpPage = () => {
   useEffect(() => {
     if (chainReport) resultRef.current?.scrollIntoView({ block: 'nearest' })
   }, [chainReport])
+  const checkLinePinnedIp =
+    checkLine.lockedExitIp?.trim() || readExitReferenceIp(checkLine)?.trim() || null
+  const checkExitPinnedMatch = Boolean(
+    chainReport?.exitIntel?.confirmed &&
+      checkLinePinnedIp &&
+      checkLinePinnedIp === chainReport.exitIntel.exitIp.trim(),
+  )
+  const checkExitBaselineOk = Boolean(
+    chainReport?.exitIntel?.confirmed &&
+      (chainReport.exitIntel.ipMatched || checkExitPinnedMatch),
+  )
+  const checkExitQualityRisk = hasIpQualityRisk(chainReport?.exitIntel)
+  const checkChainDiagnosis = useMemo(
+    () =>
+      chainReport
+        ? buildPlainLanguageDiagnosis(
+            chainReport,
+            diagnostics,
+            lockPauses.get(checkLine.id),
+            {
+              useThreeHop: checkLine.useThreeHop,
+              skipVpsHop: checkLine.skipVpsHop,
+              localPort: checkLine.localPort,
+              pinnedIp: checkLinePinnedIp,
+            },
+          )
+        : null,
+    [
+      chainReport,
+      checkLine.id,
+      checkLine.localPort,
+      checkLine.skipVpsHop,
+      checkLine.useThreeHop,
+      checkLinePinnedIp,
+      diagnostics,
+      lockPauses,
+    ],
+  )
   const checkOutbound = lineTarget(savedConfig, checkLine.id)
   const checkEntry = checkLine.useThreeHop
     ? resolveEntry(
@@ -724,8 +943,8 @@ const FixedIpPage = () => {
         proxyView,
       )
     : checkLine.skipVpsHop
-      ? '本机直连住宅代理'
-      : '本机直连 VPS'
+      ? biLocal('本机直连住宅代理', 'Direct to Residential Proxy')
+      : biLocal('本机直连 VPS', 'Direct to Jump VPS')
   const verdict = useLineVerdict(
     {
       ...checkLine,
@@ -849,10 +1068,7 @@ const FixedIpPage = () => {
       )
       if (!result.ok) return
       const persisted = result.value
-      setEntryDraft(undefined)
-      setLocalDraft(null)
-      setLocalCustomDomainsText(null)
-      setLastReport(null)
+      clearPersistedDraft()
       if (searchParams.has('mode')) {
         const next = new URLSearchParams(searchParams)
         next.delete('mode')
@@ -868,12 +1084,20 @@ const FixedIpPage = () => {
         void refreshExitRoutes().catch(() => {})
         showNotice.success(
           persisted.enabled
-            ? '配置已应用，规则对新连接生效'
-            : '配置已保存，专线未启用',
+            ? biLocal(
+                '配置已应用，规则对新连接生效',
+                'Configuration applied; rules apply to new connections',
+              )
+            : biLocal(
+                '配置已保存，专线未启用',
+                'Configuration saved (lines disabled)',
+              ),
         )
       }
     } catch (err) {
-      showNotice.error(`保存失败：${errorDetail(err)}`)
+      showNotice.error(
+        biLocal(`保存失败：${errorDetail(err)}`, `Save failed: ${errorDetail(err)}`),
+      )
     } finally {
       setSaving(false)
     }
@@ -882,33 +1106,199 @@ const FixedIpPage = () => {
   const handleQuickImportSub = async () => {
     const url = quickSubUrl.trim()
     if (!url) {
-      showNotice.error('请先粘贴机场订阅链接（http:// 或 https://）')
+      showNotice.error(
+        biLocal(
+          '请先粘贴机场订阅链接（http:// 或 https://）',
+          'Paste a subscription URL (http:// or https://) first',
+        ),
+      )
       return
     }
-    setImportingSub(true)
-    try {
-      const { value: uid } = await mutate(() => importProfile(url), {
-        id: 'import-profile',
-        errorNotice: false,
-      })
-      setQuickSubUrl('')
-      const { value: outcome } = await mutate(
-        () => patchProfilesConfig({ current: uid }),
-        { id: 'patch-profiles-config', errorNotice: false },
-      )
-      if (outcome.status !== 'valid') {
-        showNotice.warning('订阅已导入但未激活，请在订阅页检查并重试')
-        return
+    const activateAndRefresh = async (
+      uid: string,
+      sourceUrl: string,
+      skipActivate: boolean,
+    ) => {
+      if (!skipActivate) {
+        try {
+          const { value: outcome } = await mutate(
+            () => patchProfilesConfig({ current: uid }),
+            { id: 'patch-profiles-config', errorNotice: false },
+          )
+          if (outcome.status !== 'valid') {
+            const detail =
+              'detail' in outcome && outcome.detail
+                ? String(outcome.detail)
+                : biLocal(`校验状态：${outcome.status}`, `Status: ${outcome.status}`)
+            setSubImportState({
+              url: sourceUrl,
+              uid,
+              failedStep: 'activate',
+              detail,
+            })
+            showNotice.warning(
+              biLocal(
+                '订阅已保存（不会重复导入），但激活失败，请点击「仅重试激活」。',
+                'Subscription saved (will not duplicate), but activation failed. Click "Retry Activate".',
+              ),
+            )
+            return
+          }
+        } catch (err) {
+          const detail =
+            typeof err === 'object' && err !== null && 'detail' in err
+              ? String((err as { detail: unknown }).detail)
+              : String(err)
+          setSubImportState({
+            url: sourceUrl,
+            uid,
+            failedStep: 'activate',
+            detail,
+          })
+          showNotice.warning(
+            biLocal(
+              `订阅已保存（不会重复导入），但激活失败：${detail}`,
+              `Subscription saved (will not duplicate), but activation failed: ${detail}`,
+            ),
+          )
+          return
+        }
       }
 
-      await Promise.all([mutateProxyView(), refreshExitRoutes()])
-      showNotice.success('订阅已激活，请确认中转地区或具体节点。')
-    } catch (err) {
-      const detail =
-        typeof err === 'object' && err !== null && 'detail' in err
-          ? String((err as { detail: unknown }).detail)
-          : String(err)
-      showNotice.error(`导入订阅失败：${detail}`)
+      try {
+        // Fetch directly so refresh failures throw instead of being swallowed by SWR no-arg mutate().
+        const [freshView, freshRoutes] = await Promise.all([
+          getProxyView(),
+          getExitRoutes(),
+        ])
+        await Promise.all([
+          mutateProxyView(freshView, { revalidate: false }),
+          refreshExitRoutes(freshRoutes, { revalidate: false }),
+        ])
+        setSubImportState(null)
+        setQuickSubUrl('')
+        showNotice.success(
+          biLocal(
+            '订阅已保存、激活并刷新节点，请确认中转地区或节点。',
+            'Subscription saved, activated, and nodes refreshed. Choose your transit region or node.',
+          ),
+        )
+      } catch (err) {
+        const detail =
+          typeof err === 'object' && err !== null && 'detail' in err
+            ? String((err as { detail: unknown }).detail)
+            : String(err)
+        setSubImportState({
+          url: sourceUrl,
+          uid,
+          failedStep: 'refresh',
+          detail,
+        })
+        showNotice.warning(
+          biLocal(
+            `订阅已保存并激活，但刷新节点列表失败：${detail}，请点击「仅重试刷新」。`,
+            `Subscription saved and activated, but node refresh failed: ${detail}. Click "Retry Refresh".`,
+          ),
+        )
+      }
+    }
+
+    setImportingSub(true)
+    try {
+      // Only reuse a pending saved UID when retrying the exact same URL.
+      const matchingPending =
+        subImportState && subImportState.url === url ? subImportState : null
+      let uid = matchingPending?.uid
+      const skipActivate = matchingPending?.failedStep === 'refresh'
+      if (!uid) {
+        if (subImportState) setSubImportState(null)
+        try {
+          const res = await mutate(() => importProfile(url), {
+            id: 'import-profile',
+            errorNotice: false,
+          })
+          uid = res.value
+        } catch (err) {
+          const detail =
+            typeof err === 'object' && err !== null && 'detail' in err
+              ? String((err as { detail: unknown }).detail)
+              : String(err)
+          showNotice.error(
+            biLocal(`保存订阅失败：${detail}`, `Failed to save subscription: ${detail}`),
+          )
+          return
+        }
+      }
+      await activateAndRefresh(uid, url, skipActivate)
+    } finally {
+      setImportingSub(false)
+    }
+  }
+
+  const handleRetrySubImportStep = async () => {
+    if (!subImportState) return
+    setImportingSub(true)
+    try {
+      const { url, uid, failedStep } = subImportState
+      if (failedStep === 'activate') {
+        try {
+          const { value: outcome } = await mutate(
+            () => patchProfilesConfig({ current: uid }),
+            { id: 'patch-profiles-config', errorNotice: false },
+          )
+          if (outcome.status !== 'valid') {
+            const detail =
+              'detail' in outcome && outcome.detail
+                ? String(outcome.detail)
+                : biLocal(`校验状态：${outcome.status}`, `Status: ${outcome.status}`)
+            setSubImportState({ url, uid, failedStep: 'activate', detail })
+            showNotice.warning(
+              biLocal(
+                `重试激活仍未通过（${detail}），订阅仍已保留`,
+                `Activation retry failed (${detail}); saved subscription preserved`,
+              ),
+            )
+            return
+          }
+        } catch (err) {
+          const detail =
+            typeof err === 'object' && err !== null && 'detail' in err
+              ? String((err as { detail: unknown }).detail)
+              : String(err)
+          setSubImportState({ url, uid, failedStep: 'activate', detail })
+          showNotice.warning(
+            biLocal(`重试激活失败：${detail}`, `Activation retry failed: ${detail}`),
+          )
+          return
+        }
+      }
+      try {
+        const [freshView, freshRoutes] = await Promise.all([
+          getProxyView(),
+          getExitRoutes(),
+        ])
+        await Promise.all([
+          mutateProxyView(freshView, { revalidate: false }),
+          refreshExitRoutes(freshRoutes, { revalidate: false }),
+        ])
+        setSubImportState(null)
+        setQuickSubUrl('')
+        showNotice.success(
+          biLocal(
+            '订阅已激活并刷新节点列表。',
+            'Subscription activated and node list refreshed.',
+          ),
+        )
+      } catch (err) {
+        const detail =
+          typeof err === 'object' && err !== null && 'detail' in err
+            ? String((err as { detail: unknown }).detail)
+            : String(err)
+        setSubImportState({ url, uid, failedStep: 'refresh', detail })
+        showNotice.warning(
+          biLocal(`重试刷新节点失败：${detail}`, `Node refresh retry failed: ${detail}`),
+        )
+      }
     } finally {
       setImportingSub(false)
     }
@@ -926,14 +1316,34 @@ const FixedIpPage = () => {
       )
       await mutatePresetCatalog(fresh, false)
       if (fresh.pendingVersion) {
-        showNotice.warning('新规则尚未生效，已保留原版规则，将自动重试')
+        showNotice.warning(
+          biLocal(
+            '新规则尚未生效，已保留原版规则，将自动重试',
+            'New rules not active yet; kept previous version and will retry automatically',
+          ),
+        )
       } else if (!fresh.checkedRemote) {
-        showNotice.warning(`未能连接云端，继续使用本机规则库 v${fresh.version}`)
+        showNotice.warning(
+          biLocal(
+            `未能连接云端，继续使用本机规则库 v${fresh.version}`,
+            `Could not reach cloud; continuing with local rule catalog v${fresh.version}`,
+          ),
+        )
       } else {
-        showNotice.success(`规则库已同步至 v${fresh.version}`)
+        showNotice.success(
+          biLocal(
+            `规则库已同步至 v${fresh.version}`,
+            `Rule catalog synced to v${fresh.version}`,
+          ),
+        )
       }
     } catch (err) {
-      showNotice.error(`同步云端规则库失败：${errorDetail(err)}`)
+      showNotice.error(
+        biLocal(
+          `同步云端规则库失败：${errorDetail(err)}`,
+          `Failed to sync cloud rule catalog: ${errorDetail(err)}`,
+        ),
+      )
     } finally {
       setRefreshingPresets(false)
     }
@@ -965,13 +1375,24 @@ const FixedIpPage = () => {
       )
       showNotice.success(
         canVerify
-          ? '已修复分流与防泄漏设置，正在复检专线'
-          : '已修复分流与防泄漏设置，请在启用后验证专线。',
+          ? biLocal(
+              '已修复分流与防泄漏设置，正在复检专线',
+              'Anti-leak and routing settings hardened; re-probing line',
+            )
+          : biLocal(
+              '已修复分流与防泄漏设置，请在启用后验证专线。',
+              'Anti-leak and routing settings hardened; verify after enabling.',
+            ),
       )
       if (canVerify)
         await handleRunDiagnostics(refreshedConfig ?? savedConfig, checkLine.id)
     } catch (err) {
-      showNotice.error(`修复防泄漏配置失败：${errorDetail(err)}`)
+      showNotice.error(
+        biLocal(
+          `修复防泄漏配置失败：${errorDetail(err)}`,
+          `Failed to harden anti-leak settings: ${errorDetail(err)}`,
+        ),
+      )
     } finally {
       setFixingLeak(false)
     }
@@ -980,14 +1401,24 @@ const FixedIpPage = () => {
   const handleCopyVpsIp = async () => {
     const ip = draft.vps.server.trim()
     if (!ip) {
-      showNotice.info('请先填写跳板地址或部署 VPS')
+      showNotice.info(
+        biLocal(
+          '请先填写跳板地址或部署 VPS',
+          'Enter a jump VPS host or deploy one first',
+        ),
+      )
       return
     }
     try {
       await writeText(ip)
-      showNotice.success('已复制跳板地址。添加白名单前请核对实际出口公网 IP。')
+      showNotice.success(
+        biLocal(
+          '已复制跳板地址。添加白名单前请核对实际出口公网 IP。',
+          'Copied jump VPS address. Verify its actual outbound public IP before whitelisting.',
+        ),
+      )
     } catch {
-      showNotice.error('复制跳板地址失败')
+      showNotice.error(biLocal('复制跳板地址失败', 'Failed to copy VPS address'))
     }
   }
 
@@ -997,7 +1428,10 @@ const FixedIpPage = () => {
       const parsed = parseProxyEndpointString(text)
       if (!parsed) {
         showNotice.error(
-          '未能识别剪贴板内容，支持格式：IP:端口:用户名:密码 或 socks5://用户:密码@IP:端口',
+          biLocal(
+            '未能识别剪贴板内容，支持格式：IP:端口:用户名:密码 或 socks5://用户:密码@IP:端口',
+            'Could not parse clipboard; supports IP:Port:User:Pass or socks5://user:pass@ip:port',
+          ),
         )
         return
       }
@@ -1015,11 +1449,17 @@ const FixedIpPage = () => {
       }))
       showNotice.success(
         parsed.username
-          ? `已智能解析并回填住宅代理：${parsed.server}:${parsed.port}`
-          : `已回填住宅代理：${parsed.server}:${parsed.port}（已清空旧凭据，适用白名单免密模式）`,
+          ? biLocal(
+              `已智能解析并回填住宅代理：${parsed.server}:${parsed.port}`,
+              `Parsed residential proxy: ${parsed.server}:${parsed.port}`,
+            )
+          : biLocal(
+              `已回填住宅代理：${parsed.server}:${parsed.port}（已清空旧凭据，适用白名单免密模式）`,
+              `Filled residential proxy ${parsed.server}:${parsed.port} (cleared old credentials for whitelist mode)`,
+            ),
       )
     } catch {
-      showNotice.error('读取剪贴板失败')
+      showNotice.error(biLocal('读取剪贴板失败', 'Failed to read clipboard'))
     }
   }
 
@@ -1080,12 +1520,12 @@ const FixedIpPage = () => {
           !Number.isInteger(draft.vps.port) ||
           draft.vps.port < 1 ||
           draft.vps.port > 65535)
-      ? GUIDE[1]
+      ? guideSteps[1]
       : !draft.residential.server.trim() ||
           !Number.isInteger(draft.residential.port) ||
           draft.residential.port < 1 ||
           draft.residential.port > 65535
-        ? GUIDE[2]
+        ? guideSteps[2]
         : undefined
   const rendered =
     savedConfig?.enabled &&
@@ -1102,8 +1542,13 @@ const FixedIpPage = () => {
     : undefined
   const entryProblem =
     firstHopIssue(draft, proxyView, exitRoutes?.safeGroups) ??
-    (!dirty && (runningEntry === '已阻止直连' || runningEntry === '未接入订阅')
-      ? '当前中转未接入有效的订阅节点，请重选入口并重新应用。'
+    (!dirty &&
+    (runningEntry === biLocal('已阻止直连', 'Direct blocked') ||
+      runningEntry === biLocal('未接入订阅', 'Subscription not linked'))
+      ? biLocal(
+          '当前中转未接入有效的订阅节点，请重选入口并重新应用。',
+          'Current transit is not linked to a valid subscription node; reselect transit and re-apply.',
+        )
       : undefined)
   const needsEntrance = mainRequired && !!entryProblem
   const blockedExtra = draft.extraProfiles.find(
@@ -1150,14 +1595,17 @@ const FixedIpPage = () => {
   const quick = configured && savedConfig?.enabled
   const entry = !draft.useThreeHop
     ? draft.skipVpsHop
-      ? '直连住宅 · 仅经住宅代理'
-      : '两跳 · 本机直连 VPS'
+      ? biLocal('直连住宅 · 仅经住宅代理', 'Direct · Residential proxy only')
+      : biLocal('两跳 · 本机直连 VPS', '2-Hop · Direct to VPS')
     : needsEntrance
-      ? (draft.skipVpsHop ? '免 VPS 两跳' : '三跳') + ' · 请重选入口'
+      ? (draft.skipVpsHop
+          ? biLocal('免 VPS 两跳', 'No-VPS 2-Hop')
+          : biLocal('三跳', '3-Hop')) +
+        biLocal(' · 请重选入口', ' · Reselect transit')
       : runningEntry
-        ? '当前入口 · ' + runningEntry
+        ? biLocal('当前入口 · ', 'Active transit · ') + runningEntry
         : regions.length
-          ? poolLabel(regions) + '自动优选'
+          ? poolLabel(regions) + biLocal('自动优选', ' Auto')
           : chosen && chosen !== draft.firstHopTarget
             ? draft.firstHopTarget + ' · ' + chosen
             : draft.firstHopTarget
@@ -1179,22 +1627,25 @@ const FixedIpPage = () => {
             action={
               <>
                 <Button size="small" onClick={() => void mutateConfig()}>
-                  重试
+                  {biLocal('重试', 'Retry')}
                 </Button>
                 <Button
                   size="small"
                   onClick={() => void navigate('/settings?recovery=1')}
                 >
-                  恢复中心
+                  {biLocal('恢复中心', 'Recovery Center')}
                 </Button>
               </>
             }
           >
-            读取专线配置失败，已暂停编辑以保护现有配置。
+            {biLocal(
+              '读取专线配置失败，已暂停编辑以保护现有配置。',
+              'Failed to load fixed-IP config; editing paused to protect existing settings.',
+            )}
           </Alert>
         ) : (
           <Typography variant="body2" color="text.secondary">
-            正在读取专线配置…
+            {biLocal('正在读取专线配置…', 'Loading fixed-IP configuration…')}
           </Typography>
         )}
       </BasePage>
@@ -1205,10 +1656,10 @@ const FixedIpPage = () => {
         subTab === 'multi' ? (
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <Typography sx={{ fontSize: 16, fontWeight: 750 }}>
-              端口池 · 指纹浏览器
+              {biLocal('端口池 · 指纹浏览器', 'Port Pool · Browser Matrix')}
             </Typography>
             <span className="v2-badge v2-badge-violet">
-              ProxyCat 独立端口矩阵
+              {biLocal('ProxyCat 独立端口矩阵', 'Dedicated Port Matrix')}
             </span>
           </Stack>
         ) : (
@@ -1224,7 +1675,7 @@ const FixedIpPage = () => {
         >
           {dirty && (
             <Typography variant="caption" color="text.secondary">
-              未保存
+              {biLocal('未保存', 'Unsaved')}
             </Typography>
           )}
           {!guided && (
@@ -1245,7 +1696,7 @@ const FixedIpPage = () => {
               }
               label={
                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  全部专线（保存后生效）
+                  {biLocal('全部专线（保存后生效）', 'All Lines (Save to apply)')}
                 </Typography>
               }
             />
@@ -1257,7 +1708,7 @@ const FixedIpPage = () => {
             disabled={busy}
             onClick={() => setLocalBridgeOpen(true)}
           >
-            CLI / MCP / 助手
+            {biLocal('CLI / MCP / 助手', 'CLI / MCP / Ext')}
           </Button>
           <Button
             variant="outlined"
@@ -1266,7 +1717,7 @@ const FixedIpPage = () => {
             disabled={busy || dirty}
             onClick={() => setBackupModalOpen(true)}
           >
-            加密备份
+            {biLocal('加密备份', 'Backup')}
           </Button>
           {!guided && (
             <Button
@@ -1284,11 +1735,11 @@ const FixedIpPage = () => {
             >
               {draft.enabled
                 ? savedConfig?.enabled
-                  ? '保存并应用'
-                  : '保存并启用'
+                  ? biLocal('保存并应用', 'Save & Apply')
+                  : biLocal('保存并启用', 'Save & Enable')
                 : savedConfig?.enabled
-                  ? '保存并暂停全部专线'
-                  : '仅保存配置'}
+                  ? biLocal('保存并暂停全部专线', 'Save & Pause All')
+                  : biLocal('仅保存配置', 'Save Draft')}
             </Button>
           )}
         </Stack>
@@ -1310,11 +1761,11 @@ const FixedIpPage = () => {
               severity="warning"
               action={
                 <Button size="small" onClick={() => goToStep('airport')}>
-                  重选中转
+                  {biLocal('重选中转', 'Reselect Transit')}
                 </Button>
               }
             >
-              主专线 · {entryProblem}
+              {biLocal('主专线', 'Primary Line')} · {entryProblem}
             </Alert>
           )}
         {blockedExtra && (
@@ -1326,26 +1777,40 @@ const FixedIpPage = () => {
                   size="small"
                   onClick={() => setSearchParams({ tab: 'multi' })}
                 >
-                  检查附加专线
+                  {biLocal('检查附加专线', 'Check Lines')}
                 </Button>
               )
             }
           >
-            「{blockedExtra.name}
-            」的中转入口不可用。请重新选择入口或暂停这条附加专线。
+            {biLocal(
+              `「${blockedExtra.name}」的中转入口不可用。请重新选择入口或暂停这条附加专线。`,
+              `"${blockedExtra.name}" has an unavailable transit node. Reselect transit or disable this line.`,
+            )}
           </Alert>
         )}
         {blocker.state === 'blocked' && (
           <Dialog open onClose={blocker.reset}>
-            <DialogTitle>有未保存的更改</DialogTitle>
+            <DialogTitle>{biLocal('有未保存的更改', 'Unsaved Changes')}</DialogTitle>
             <DialogContent>
-              离开后会丢失本次修改的线路和分流规则。
+              {biLocal(
+                '离开后会丢失本次修改的线路和分流规则。',
+                'Leaving now will discard your unsaved line and rule changes.',
+              )}
               {blocker.location.pathname === '/proxies' &&
-                '只想更换主专线中转节点？可保留草稿，直接回到第一步选择入口。'}
+                biLocal(
+                  '只想更换主专线中转节点？可保留草稿，直接回到第一步选择入口。',
+                  ' Want to change the primary transit node? Keep your draft and jump to Step 1.',
+                )}
             </DialogContent>
             <DialogActions>
-              <Button color="inherit" onClick={blocker.proceed}>
-                放弃修改并离开
+              <Button
+                color="inherit"
+                onClick={() => {
+                  clearPersistedDraft()
+                  blocker.proceed()
+                }}
+              >
+                {biLocal('放弃修改并离开', 'Discard & Leave')}
               </Button>
               <Button
                 variant={
@@ -1355,7 +1820,7 @@ const FixedIpPage = () => {
                 }
                 onClick={blocker.reset}
               >
-                继续编辑
+                {biLocal('继续编辑', 'Keep Editing')}
               </Button>
               {blocker.location.pathname === '/proxies' && (
                 <Button
@@ -1365,7 +1830,7 @@ const FixedIpPage = () => {
                     goToStep('airport')
                   }}
                 >
-                  保留草稿并重选入口
+                  {biLocal('保留草稿并重选入口', 'Keep Draft & Pick Transit')}
                 </Button>
               )}
             </DialogActions>
@@ -1391,29 +1856,59 @@ const FixedIpPage = () => {
           </Dialog>
         )}
         <Dialog open={confirmRepair} onClose={() => setConfirmRepair(false)}>
-          <DialogTitle>要应用以下防泄漏设置吗？</DialogTitle>
+          <DialogTitle>
+            {biLocal('要应用以下防泄漏设置吗？', 'Apply Anti-Leak Hardening?')}
+          </DialogTitle>
           <DialogContent>
             <ul>
-              <li>关闭内核与 DNS IPv6，防止双栈出口泄漏或 502。</li>
-              <li>将代理模式切换为规则模式。</li>
               <li>
-                将全部已启用线路改为严格保护，取消备用专线和普通代理回退。
+                {biLocal(
+                  '关闭内核与 DNS IPv6，防止双栈出口泄漏或 502。',
+                  'Disable core & DNS IPv6 to prevent dual-stack leaks and 502 errors.',
+                )}
               </li>
-              <li>开启阻断 HTTP/3 QUIC（UDP/443）与拦截 Anthropic IPv6。</li>
+              <li>
+                {biLocal(
+                  '将代理模式切换为规则模式。',
+                  'Switch proxy mode to Rule mode.',
+                )}
+              </li>
+              <li>
+                {biLocal(
+                  '将全部已启用线路改为严格保护，取消备用专线和普通代理回退。',
+                  'Set all enabled lines to Fail-Closed, disabling backup and general-proxy fallback.',
+                )}
+              </li>
+              <li>
+                {biLocal(
+                  '开启阻断 HTTP/3 QUIC（UDP/443）与拦截 Anthropic IPv6。',
+                  'Block HTTP/3 QUIC (UDP/443) and Anthropic IPv6 ranges.',
+                )}
+              </li>
             </ul>
-            TUN 虚拟网卡和系统代理开关保持原样。
+            {biLocal(
+              'TUN 虚拟网卡和系统代理开关保持原样。',
+              'TUN and System Proxy switches remain unchanged.',
+            )}
             {canVerify &&
-              '修复后将通过所选专线访问外部 IP 查询服务，核对实际出口。'}
+              biLocal(
+                '修复后将通过所选专线访问外部 IP 查询服务，核对实际出口。',
+                ' Afterward, the selected line will be probed to verify its exit IP.',
+              )}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setConfirmRepair(false)}>取消</Button>
+            <Button onClick={() => setConfirmRepair(false)}>
+              {biLocal('取消', 'Cancel')}
+            </Button>
             <Button
               onClick={() => {
                 setConfirmRepair(false)
                 void handleFixLeakSettings()
               }}
             >
-              {canVerify ? '确认修改并复检' : '确认修改'}
+              {canVerify
+                ? biLocal('确认修改并复检', 'Apply & Re-probe')
+                : biLocal('确认修改', 'Apply')}
             </Button>
           </DialogActions>
         </Dialog>
@@ -1424,18 +1919,27 @@ const FixedIpPage = () => {
               variant="contained"
               onClick={() => goToStep(requestedStep!)}
             >
-              完成选择，返回向导
+              {biLocal('完成选择，返回向导', 'Done · Back to Wizard')}
             </Button>
-            已保留在本次草稿中，最后一步统一应用
+            {biLocal(
+              '已保留在本次草稿中，最后一步统一应用',
+              'Saved in this draft; applied together in the final step',
+            )}
           </div>
         )}
         {subTab === 'nodes' && (
           <div className="line-guide">
             {step === 'all' ? (
-              <strong>主专线设置</strong>
+              <strong>{biLocal('主专线设置', 'Primary Fixed IP Setup')}</strong>
             ) : (
-              <nav aria-label={quick ? '快速修改' : '固定 IP 设置步骤'}>
-                {quick && <strong>快速修改</strong>}
+              <nav
+                aria-label={
+                  quick
+                    ? biLocal('快速修改', 'Quick Edit')
+                    : biLocal('固定 IP 设置步骤', 'Fixed IP Setup Steps')
+                }
+              >
+                {quick && <strong>{biLocal('快速修改', 'Quick Edit')}</strong>}
                 {activeGuide.map(({ id, title }, n) => (
                   <button
                     key={id}
@@ -1444,7 +1948,9 @@ const FixedIpPage = () => {
                     onClick={() => goToStep(id)}
                   >
                     {!quick && <span>{n + 1}</span>}
-                    {quick && id === 'review' ? '预览与验证' : title}
+                    {quick && id === 'review'
+                      ? biLocal('预览与验证', 'Preview & Verify')
+                      : title}
                   </button>
                 ))}
               </nav>
@@ -1459,11 +1965,11 @@ const FixedIpPage = () => {
             >
               {step === 'all'
                 ? quick
-                  ? '快速修改'
-                  : '分步设置'
+                  ? biLocal('快速修改', 'Quick Edit')
+                  : biLocal('分步设置', 'Step-by-Step')
                 : quick
-                  ? '完整设置与总开关'
-                  : '展开全部'}
+                  ? biLocal('完整设置与总开关', 'Full Settings')
+                  : biLocal('展开全部', 'Show All')}
             </Button>
           </div>
         )}
@@ -1476,10 +1982,16 @@ const FixedIpPage = () => {
               badgeClass: 'v2-badge v2-badge-emerald',
               useThreeHop: true,
               skipVpsHop: true,
-              title: '免 VPS 极简两跳',
-              badge: '小白推荐 · 零成本',
-              flow: '本机 → 订阅节点 → 账密静态住宅 IP',
-              desc: '无需购买和维护跳板 VPS，粘贴住宅代理 1 分钟可用',
+              title: biLocal('免 VPS 极简两跳', 'No-VPS 2-Hop'),
+              badge: biLocal('推荐 · 免另购 VPS', 'Recommended · No VPS'),
+              flow: biLocal(
+                '本机 → 订阅节点 → 账密静态住宅 IP',
+                'Local → Transit Node → Residential Proxy',
+              ),
+              desc: biLocal(
+                '无需购买和维护跳板 VPS，粘贴住宅代理 1 分钟可用',
+                'No jump VPS required; paste a credential-based residential proxy to get started in 1 minute',
+              ),
             },
             {
               key: 'three',
@@ -1487,10 +1999,16 @@ const FixedIpPage = () => {
               badgeClass: 'v2-badge v2-badge-cobalt',
               useThreeHop: true,
               skipVpsHop: false,
-              title: '三跳白名单架构',
-              badge: '高阶稳固',
-              flow: '本机 → 订阅节点 → 跳板 VPS → 固定 IP',
-              desc: '支持 IP 白名单免密住宅与一键 SSH 部署跳板',
+              title: biLocal('三跳白名单架构', '3-Hop Whitelist'),
+              badge: biLocal('高阶稳固', 'IP Whitelist'),
+              flow: biLocal(
+                '本机 → 订阅节点 → 跳板 VPS → 固定 IP',
+                'Local → Transit → Jump VPS → Residential IP',
+              ),
+              desc: biLocal(
+                '支持 IP 白名单免密住宅与一键 SSH 部署跳板',
+                'Supports IP-whitelisted residential proxies and one-click SSH GOST deployment',
+              ),
             },
             {
               key: 'direct_vps',
@@ -1498,10 +2016,16 @@ const FixedIpPage = () => {
               badgeClass: 'v2-badge v2-badge-violet',
               useThreeHop: false,
               skipVpsHop: false,
-              title: '直连跳板两跳',
-              badge: '海外直连',
-              flow: '本机 → 跳板 VPS → 固定 IP',
-              desc: '适合海外直连环境，跳过机场订阅节点',
+              title: biLocal('直连跳板两跳', 'Direct-to-VPS 2-Hop'),
+              badge: biLocal('海外直连', 'Direct'),
+              flow: biLocal(
+                '本机 → 跳板 VPS → 固定 IP',
+                'Local → Jump VPS → Residential IP',
+              ),
+              desc: biLocal(
+                '适合海外直连环境，跳过机场订阅节点',
+                'Connects directly to your jump VPS without a subscription transit node',
+              ),
             },
           ] as const
           const currentArch =
@@ -1513,9 +2037,9 @@ const FixedIpPage = () => {
               key: 'direct_res',
               tone: 'emerald',
               badgeClass: 'v2-badge v2-badge-emerald',
-              title: '直连静态住宅',
-              badge: '海外直连',
-              flow: '本机 → 静态住宅 IP',
+              title: biLocal('直连静态住宅', 'Direct Residential'),
+              badge: biLocal('海外直连', 'Direct'),
+              flow: biLocal('本机 → 静态住宅 IP', 'Local → Static Residential IP'),
             }
 
           if (!changeArchOpen) {
@@ -1539,7 +2063,8 @@ const FixedIpPage = () => {
                   sx={{ alignItems: 'center', flexWrap: 'wrap' }}
                 >
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                    接入方式：{currentArch.title}
+                    {biLocal('接入方式：', 'Topology: ')}
+                    {currentArch.title}
                   </Typography>
                   <span className={currentArch.badgeClass}>
                     {currentArch.badge}
@@ -1553,7 +2078,7 @@ const FixedIpPage = () => {
                   variant="outlined"
                   onClick={() => setChangeArchOpen(true)}
                 >
-                  更改接入方式
+                  {biLocal('更改接入方式', 'Change Topology')}
                 </Button>
               </Box>
             )
@@ -1567,14 +2092,24 @@ const FixedIpPage = () => {
               >
                 <Typography variant="caption" color="text.secondary">
                   {alreadyConfigured
-                    ? '选择要切换的链路架构（修改后点击右上角「保存并应用」生效）：'
-                    : '默认推荐「免 VPS 极简两跳」；如需 IP 白名单可切换为三跳架构：'}
+                    ? biLocal(
+                        '选择要切换的链路架构（修改后点击右上角「保存并应用」生效）：',
+                        'Choose a chain topology (click "Save & Apply" to activate):',
+                      )
+                    : biLocal(
+                        '默认推荐「免 VPS 极简两跳」；如需 IP 白名单可切换为三跳架构：',
+                        'No-VPS 2-Hop is recommended by default; switch to 3-Hop if you need IP whitelisting:',
+                      )}
                 </Typography>
                 <Button size="small" onClick={() => setChangeArchOpen(false)}>
-                  收起接入方式
+                  {biLocal('收起接入方式', 'Collapse')}
                 </Button>
               </Stack>
-              <div className="v2-mode-grid" role="group" aria-label="选择固定 IP 链路架构">
+              <div
+                className="v2-mode-grid"
+                role="group"
+                aria-label={biLocal('选择固定 IP 链路架构', 'Select Fixed IP Topology')}
+              >
                 {archOptions.map((option) => {
                   const pressed =
                     draft.useThreeHop === option.useThreeHop &&
@@ -1610,9 +2145,12 @@ const FixedIpPage = () => {
         })()}
         {subTab === 'nodes' && step === 'scope' && (
           <section className="setup-brief">
-            <h2>哪些流量使用固定 IP？</h2>
+            <h2>{biLocal('哪些流量使用固定 IP？', 'Which Traffic Uses Fixed IP?')}</h2>
             <p>
-              两种方式可以同时使用。整应用绑定优先于普通网站规则。省流域名优先走订阅，缺少安全入口时阻断。
+              {biLocal(
+                '两种方式可以同时使用。整应用绑定优先于普通网站规则。省流域名优先走订阅，缺少安全入口时阻断。',
+                'Both options can be combined. Process bindings take priority over domain rules. Excluded domains route through your subscription or block when no safe entry exists.',
+              )}
             </p>
             <button
               className="setup-choice"
@@ -1620,12 +2158,15 @@ const FixedIpPage = () => {
               onClick={() => setSearchParams({ tab: 'rules', step })}
             >
               <span>
-                <b>按网站和服务选择</b>
+                <b>{biLocal('按网站和服务选择', 'By Website & Service')}</b>
                 <small>
-                  例如只让浏览器访问 ChatGPT 时走专线，其他网页照常分流。
+                  {biLocal(
+                    '例如只让浏览器访问 ChatGPT 时走专线，其他网页照常分流。',
+                    'Route only selected domains (e.g. ChatGPT) through this line while other sites follow normal rules.',
+                  )}
                 </small>
               </span>
-              <strong>{activeRuleCount} 条规则 ›</strong>
+              <strong>{biLocal(`${activeRuleCount} 条规则 ›`, `${activeRuleCount} rules ›`)}</strong>
             </button>
             <button
               className="setup-choice"
@@ -1633,19 +2174,32 @@ const FixedIpPage = () => {
               onClick={() => setSearchParams({ tab: 'apps', step })}
             >
               <span>
-                <b>绑定整个应用</b>
+                <b>{biLocal('绑定整个应用', 'Bind Whole App')}</b>
                 <small>
-                  选择正在联网的进程，或从常用应用中添加。登录、同步等请求也会按进程匹配。
+                  {biLocal(
+                    '选择正在联网的进程，或从常用应用中添加。登录、同步等请求也会按进程匹配。',
+                    'Bind active or common apps so login, sync, and API requests from that process use this line.',
+                  )}
                 </small>
               </span>
-              <strong>{draft.processNames.length} 个进程 ›</strong>
+              <strong>
+                {biLocal(`${draft.processNames.length} 个进程 ›`, `${draft.processNames.length} app(s) ›`)}
+              </strong>
             </button>
             {scopedLines.some((l) => l.id !== 'main') && (
-              <p>附加专线已分配给应用、网站或端口，可直接进入下一步。</p>
+              <p>
+                {biLocal(
+                  '附加专线已分配给应用、网站或端口，可直接进入下一步。',
+                  'Additional lines already have assigned scopes; you can proceed to the next step.',
+                )}
+              </p>
             )}
             {!scopedLines.length && (
               <Alert severity="warning">
-                尚未选择分流范围。仅使用独立端口时，请在下一步指定端口。
+                {biLocal(
+                  '尚未选择分流范围。仅使用独立端口时，请在下一步指定端口。',
+                  'No routing scope selected yet. If using a dedicated port only, assign the port in the next step.',
+                )}
               </Alert>
             )}
           </section>
@@ -1659,8 +2213,8 @@ const FixedIpPage = () => {
                     {checkId ? checkEntry : entry}
                     {checkLine.skipVpsHop
                       ? ''
-                      : ` → ${checkLine.vps.server || '跳板 VPS'}`}{' '}
-                    → {checkLine.residential.server || '住宅 IP'}
+                      : ` → ${checkLine.vps.server || biLocal('跳板 VPS', 'Jump VPS')}`}{' '}
+                    → {checkLine.residential.server || biLocal('住宅 IP', 'Residential IP')}
                   </span>
                   <RouteLocationEditor route={checkLine} />
                   {checkLine.residential.server.trim() && (
@@ -1671,7 +2225,7 @@ const FixedIpPage = () => {
                         startIcon={<TerminalRounded fontSize="small" />}
                         onClick={() => setCliGuardLine(checkLine)}
                       >
-                        终端 / Claude 防封
+                        {biLocal('终端 / Claude 防封', 'Terminal / Claude Guard')}
                       </Button>
                       <Button
                         size="small"
@@ -1679,7 +2233,7 @@ const FixedIpPage = () => {
                         startIcon={<DevicesRounded fontSize="small" />}
                         onClick={() => setMultiDeviceLine(checkLine)}
                       >
-                        多设备导出
+                        {biLocal('多设备导出', 'Multi-Device')}
                       </Button>
                     </>
                   )}
@@ -1688,7 +2242,7 @@ const FixedIpPage = () => {
                       size="small"
                       onClick={() => setSearchParams({ tab: 'rules' })}
                     >
-                      分流规则 · {activeRuleCount}
+                      {biLocal(`分流规则 · ${activeRuleCount}`, `Rules · ${activeRuleCount}`)}
                     </Button>
                   )}
                   {step === 'all' && (
@@ -1703,16 +2257,19 @@ const FixedIpPage = () => {
                         )
                       }
                       disabled={busy || !canVerify}
-                      title="通过这条专线访问外部 IP 查询服务并检查各跳状态"
+                      title={biLocal(
+                        '通过这条专线访问外部 IP 查询服务并检查各跳状态',
+                        'Probes external IP services and checks each hop on this line',
+                      )}
                       onClick={() =>
                         void handleRunDiagnostics(savedConfig, checkLine.id)
                       }
                     >
                       {diagnosing
-                        ? '分段体检中…'
+                        ? biLocal('分段体检中…', 'Diagnosing…')
                         : dirty
-                          ? '保存后可诊断'
-                          : '体检所选专线'}
+                          ? biLocal('保存后可诊断', 'Save to Diagnose')
+                          : biLocal('体检所选专线', 'Diagnose Line')}
                     </Button>
                   )}
                 </div>
@@ -1726,7 +2283,9 @@ const FixedIpPage = () => {
                       gap: 1,
                     }}
                   >
-                    <Typography variant="body2">体检线路</Typography>
+                    <Typography variant="body2">
+                      {biLocal('体检线路', 'Target Line')}
+                    </Typography>
                     {checkLines.map((l) => (
                       <Button
                         key={l.id}
@@ -1741,7 +2300,11 @@ const FixedIpPage = () => {
                           setLastReport(null)
                         }}
                       >
-                        {l.name} · {l.processNames.length} 个应用
+                        {l.name} ·{' '}
+                        {biLocal(
+                          `${l.processNames.length} 个应用`,
+                          `${l.processNames.length} app(s)`,
+                        )}
                         {l.localPort ? ' · ' + l.localPort : ''}
                       </Button>
                     ))}
@@ -1752,7 +2315,9 @@ const FixedIpPage = () => {
                     {!checkId && draft.useThreeHop && regions.length > 0 && (
                       <div>
                         <strong>
-                          {dirty && !rendered ? '待应用中转' : '中转范围'}
+                          {dirty && !rendered
+                            ? biLocal('待应用中转', 'Pending Transit')
+                            : biLocal('中转范围', 'Transit Pool')}
                         </strong>
                         <span
                           style={{
@@ -1763,20 +2328,21 @@ const FixedIpPage = () => {
                           {regions
                             .map(({ region, nodes }) => {
                               const label = regionLabel(region)
-                              if (!nodes.length) return label + '全部节点'
+                              if (!nodes.length)
+                                return label + biLocal('全部节点', ' (all nodes)')
                               return (
                                 (nodes.every((node) => node.includes(label))
                                   ? ''
-                                  : label + ' · ') + nodes.join('、')
+                                  : label + ' · ') + nodes.join(biLocal('、', ', '))
                               )
                             })
-                            .join('　')}
+                            .join('  ')}
                         </span>
                         <Button
                           size="small"
                           onClick={() => goToStep('airport')}
                         >
-                          修改中转
+                          {biLocal('修改中转', 'Edit Transit')}
                         </Button>
                         {!!duplicates.length && (
                           <Alert
@@ -1785,8 +2351,11 @@ const FixedIpPage = () => {
                           >
                             {duplicates
                               .map(([name, total]) => name + ' × ' + total)
-                              .join('、')}
-                            。同名节点会一起参与优选，单独指定前请先在订阅中区分名称。
+                              .join(biLocal('、', ', '))}
+                            {biLocal(
+                              '。同名节点会一起参与优选，单独指定前请先在订阅中区分名称。',
+                              '. Duplicate node names join auto-selection together; rename them in your subscription to pin individually.',
+                            )}
                           </Alert>
                         )}
                       </div>
@@ -1794,41 +2363,52 @@ const FixedIpPage = () => {
                     {checkId ? (
                       <>
                         <div>
-                          <strong>分流范围</strong>
+                          <strong>{biLocal('分流范围', 'Scope')}</strong>
                           <span>
-                            {checkLine.processNames.join('、') ||
-                              '未绑定整个应用'}{' '}
-                            · {checkLine.presetIds.length} 项服务 ·{' '}
-                            {checkLine.customDomains.length} 个自定义域名
+                            {checkLine.processNames.join(biLocal('、', ', ')) ||
+                              biLocal('未绑定整个应用', 'No bound apps')}{' '}
+                            ·{' '}
+                            {biLocal(
+                              `${checkLine.presetIds.length} 项服务`,
+                              `${checkLine.presetIds.length} preset(s)`,
+                            )}{' '}
+                            ·{' '}
+                            {biLocal(
+                              `${checkLine.customDomains.length} 个自定义域名`,
+                              `${checkLine.customDomains.length} custom domain(s)`,
+                            )}
                           </span>
                           <Button
                             size="small"
                             onClick={() => setSearchParams({ tab: 'multi' })}
                           >
-                            管理附加专线
+                            {biLocal('管理附加专线', 'Manage Lines')}
                           </Button>
                         </div>
                         <div>
-                          <strong>断线保护</strong>
+                          <strong>{biLocal('断线保护', 'Fail-Closed')}</strong>
                           <span>
                             {protectionLabel(checkLine)} ·{' '}
                             {checkLine.localPort
-                              ? '独立端口 ' + checkLine.localPort
-                              : '规则分流'}
+                              ? biLocal(
+                                  `独立端口 ${checkLine.localPort}`,
+                                  `Port ${checkLine.localPort}`,
+                                )
+                              : biLocal('规则分流', 'Rule Routing')}
                           </span>
                         </div>
                       </>
                     ) : (
                       <>
                         <div>
-                          <strong>分流范围</strong>
+                          <strong>{biLocal('分流范围', 'Scope')}</strong>
                           <Button
                             size="small"
                             onClick={() =>
                               setSearchParams({ tab: 'rules', step })
                             }
                           >
-                            网站规则 · {activeRuleCount}
+                            {biLocal(`网站规则 · ${activeRuleCount}`, `Domain Rules · ${activeRuleCount}`)}
                           </Button>
                           <Button
                             size="small"
@@ -1836,11 +2416,14 @@ const FixedIpPage = () => {
                               setSearchParams({ tab: 'apps', step })
                             }
                           >
-                            整应用绑定 · {draft.processNames.length}
+                            {biLocal(
+                              `整应用绑定 · ${draft.processNames.length}`,
+                              `Bound Apps · ${draft.processNames.length}`,
+                            )}
                           </Button>
                         </div>
                         <div>
-                          <strong>断线保护</strong>
+                          <strong>{biLocal('断线保护', 'Fail-Closed')}</strong>
                           <Button
                             size="small"
                             onClick={() => goToStep('residential')}
@@ -1850,25 +2433,30 @@ const FixedIpPage = () => {
                           {diagnostics && (
                             <span>
                               {diagnostics.tunEnabled
-                                ? 'TUN 已开'
+                                ? biLocal('TUN 已开', 'TUN On')
                                 : proxyOn
-                                  ? '系统代理已开'
-                                  : '未检测到系统接管'}{' '}
+                                  ? biLocal('系统代理已开', 'System Proxy On')
+                                  : biLocal('未检测到系统接管', 'System Proxy Off')}{' '}
                               ·{' '}
-                              {diagnostics.ruleMode ? '规则模式' : '非规则模式'}{' '}
+                              {diagnostics.ruleMode
+                                ? biLocal('规则模式', 'Rule Mode')
+                                : biLocal('非规则模式', 'Non-Rule Mode')}{' '}
                               ·{' '}
                               {diagnostics.ipv6Disabled
-                                ? 'IPv6 已关'
-                                : 'IPv6 已开，需核对双栈出口'}
+                                ? biLocal('IPv6 已关', 'IPv6 Off')
+                                : biLocal('IPv6 已开，需核对双栈出口', 'IPv6 On · Verify dual-stack')}
                             </span>
                           )}
                         </div>
                         <div>
-                          <strong>独立端口</strong>
+                          <strong>{biLocal('独立端口', 'Dedicated Port')}</strong>
                           {draft.localPort !== undefined ? (
                             <>
                               <span>
-                                通过本机独立端口核对这条专线的公网出口
+                                {biLocal(
+                                  '通过本机独立端口核对这条专线的公网出口',
+                                  'Verify this line via its dedicated local proxy port',
+                                )}
                               </span>
                               <Button
                                 size="small"
@@ -1879,13 +2467,16 @@ const FixedIpPage = () => {
                                   }))
                                 }
                               >
-                                取消独立端口
+                                {biLocal('取消独立端口', 'Remove Port')}
                               </Button>
                             </>
                           ) : (
                             <>
                               <span>
-                                可直接实测专线出口。需要让其他软件单独接入时再分配端口。
+                                {biLocal(
+                                  '可直接实测专线出口。需要让其他软件单独接入时再分配端口。',
+                                  'You can probe this line directly, or assign a dedicated port for browsers and CLI tools.',
+                                )}
                               </span>
                               <Button
                                 size="small"
@@ -1897,7 +2488,7 @@ const FixedIpPage = () => {
                                   }))
                                 }
                               >
-                                分配独立端口
+                                {biLocal('分配独立端口', 'Assign Port')}
                               </Button>
                             </>
                           )}
@@ -1926,56 +2517,68 @@ const FixedIpPage = () => {
                           size="small"
                           onClick={() => goToStep('airport')}
                         >
-                          重选中转
+                          {biLocal('重选中转', 'Reselect Transit')}
                         </Button>
                       </Alert>
                     )}
                     {invalidPort && (
                       <Alert severity="error">
-                        请在 1024 到 65535 之间指定未被使用的独立端口。
+                        {biLocal(
+                          '请在 1024 到 65535 之间指定未被使用的独立端口。',
+                          'Specify an unused port between 1024 and 65535.',
+                        )}
                       </Alert>
                     )}
                     {!scopedLines.length && (
                       <Alert severity="warning">
-                        未选择网站或应用，也没有独立端口。请先选择使用范围。
+                        {biLocal(
+                          '未选择网站或应用，也没有独立端口。请先选择使用范围。',
+                          'No websites, apps, or dedicated port selected. Choose a scope first.',
+                        )}
                       </Alert>
                     )}
                     {missing ? (
                       <p>
-                        请检查{missing.title}的地址与端口。
+                        {biLocal(
+                          `请检查${missing.title}的地址与端口。`,
+                          `Check the host and port for ${missing.title}.`,
+                        )}
                         <Button
                           size="small"
                           onClick={() => goToStep(missing.id)}
                         >
-                          去填写
+                          {biLocal('去填写', 'Edit')}
                         </Button>
                       </p>
                     ) : (
                       <p>
                         {dirty
-                          ? '还未应用本次修改。'
+                          ? biLocal('还未应用本次修改。', 'Draft not applied yet. ')
                           : savedConfig?.enabled
-                            ? '专线已启用。'
-                            : '配置尚未启用。'}
-                        将通过「{checkLine.name}」
-                        {checkLine.localPort
-                          ? '的独立端口 ' + checkLine.localPort
-                          : ''}
-                        访问外部 IP 查询服务。 应用分流对新连接生效。
+                            ? biLocal('专线已启用。', 'Line is enabled. ')
+                            : biLocal('配置尚未启用。', 'Line is disabled. ')}
+                        {biLocal(
+                          `将通过「${checkLine.name}」${checkLine.localPort ? '的独立端口 ' + checkLine.localPort : ''}访问外部 IP 查询服务。应用分流对新连接生效。`,
+                          `Will probe external IP endpoints via "${checkLine.name}"${checkLine.localPort ? ` (port ${checkLine.localPort})` : ''}. App rules apply to new connections.`,
+                        )}
                       </p>
                     )}
                     {!savedConfig?.enabled && extraCount > 0 && (
                       <Alert severity="info">
-                        启用主专线时，将同时恢复 {extraCount}{' '}
-                        条已勾选的附加专线。
+                        {biLocal(
+                          `启用主专线时，将同时恢复 ${extraCount} 条已勾选的附加专线。`,
+                          `Enabling the primary line will also reactivate ${extraCount} enabled additional line(s).`,
+                        )}
                       </Alert>
                     )}
                     {diagnostics &&
                       (!diagnostics.ruleMode ||
                         (!diagnostics.tunEnabled && !proxyOn)) && (
                         <Alert severity="warning">
-                          请核对概览右上角的规则模式及系统代理或
-                          TUN。独立端口可单独使用，启用专线不会自动更改系统接管方式。
+                          {biLocal(
+                            '请核对概览右上角的规则模式及系统代理或 TUN。独立端口可单独使用，启用专线不会自动更改系统接管方式。',
+                            'Check Rule mode and System Proxy/TUN in the top bar. Dedicated ports work standalone; enabling a line never alters your system proxy or TUN switches.',
+                          )}
                         </Alert>
                       )}
                   </div>
@@ -1998,7 +2601,7 @@ const FixedIpPage = () => {
                       variant="subtitle1"
                       sx={{ mt: 2, fontWeight: 650 }}
                     >
-                      专线体检 · {checkLine.name}
+                      {biLocal('专线体检', 'Line Diagnostics')} · {checkLine.name}
                     </Typography>
                     <LineVerdict result={verdict} />
                     {verdict.warning && (
@@ -2016,45 +2619,166 @@ const FixedIpPage = () => {
                         !verdict.evidence.hits ||
                         verdict.evidence.misses ||
                         verdict.evidence.waiting ||
-                        !chainReport.overallOk ||
-                        !chainReport.exitIntel?.confirmed ||
-                        !chainReport.exitIntel.ipMatched
+                        !checkExitBaselineOk ||
+                        checkExitQualityRisk ||
+                        checkChainDiagnosis?.severity !== 'success'
                           ? 'warning'
                           : 'success'
                       }
                     >
                       {!savedConfig?.enabled || !isLineConfigured(savedConfig)
-                        ? '主专线未就绪，本次未进行检测。'
+                        ? biLocal(
+                            '主专线未就绪，本次未进行检测。',
+                            'Primary line is not ready; probe skipped.',
+                          )
                         : !chainReport.exitIntel
-                          ? '已启用，暂时无法确认公网出口。请查看下方诊断。'
-                          : '住宅代理检测出口 ' +
+                          ? biLocal(
+                              '已启用，暂时无法确认公网出口。请查看下方诊断。',
+                              'Line enabled, but public exit IP could not be verified. See diagnostics below.',
+                            )
+                          : biLocal('住宅代理检测出口 ', 'Residential probed exit ') +
                             chainReport.exitIntel.exitIp +
                             (!chainReport.exitIntel.confirmed
-                              ? ' · 仅单一来源，未验证'
+                              ? biLocal(' · 仅单一来源，未验证', ' · Single source, unverified')
                               : chainReport.exitIntel.ipMatched
-                                ? ' · 与配置一致'
-                                : ' · 与代理地址不同或使用域名，请向服务商核对。')}
+                                ? biLocal(' · 与配置一致', ' · Matches configured host') +
+                                  (checkExitQualityRisk
+                                    ? biLocal(
+                                        ' · 检测到 IP 质量风险（见下方诊断）',
+                                        ' · IP quality risks detected (see diagnostics below)',
+                                      )
+                                    : '')
+                                : checkExitPinnedMatch
+                                  ? biLocal(
+                                      ' · 与已确认固定出口基准一致',
+                                      ' · Matches confirmed fixed exit baseline',
+                                    ) +
+                                    (checkExitQualityRisk
+                                      ? biLocal(
+                                          ' · 检测到 IP 质量风险（见下方诊断）',
+                                          ' · IP quality risks detected (see diagnostics below)',
+                                        )
+                                      : '')
+                                  : biLocal(
+                                      ' · 与代理地址不同或使用域名，请向服务商核对。',
+                                      ' · Differs from proxy host or domain; verify with provider.',
+                                    ))}
                     </Alert>
                     {savedConfig?.enabled && (
-                      <Stack
-                        direction="row"
-                        spacing={1}
-                        useFlexGap
-                        sx={{ alignItems: 'center', flexWrap: 'wrap', mt: 1 }}
+                      <Box
+                        sx={{
+                          mt: 1.25,
+                          p: 1.25,
+                          borderRadius: 1.5,
+                          border: '1px solid',
+                          borderColor: 'divider',
+                          bgcolor: 'var(--v2-surface-tint)',
+                        }}
                       >
-                        <Typography variant="body2">
-                          请让目标应用重新联网，再检查新连接是否命中专线。
+                        <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 0.75 }}>
+                          {biLocal(
+                            '三项完成验收（不擅自更改系统代理或 TUN）',
+                            '3-Step Completion Checklist (System Proxy / TUN untouched)',
+                          )}
                         </Typography>
-                        <Button
-                          size="small"
-                          onClick={() => void navigate('/?view=apps')}
-                        >
-                          查看应用路径
-                        </Button>
-                        <Button size="small" onClick={() => void navigate('/')}>
-                          返回概览
-                        </Button>
-                      </Stack>
+                        <Stack spacing={0.5} sx={{ fontSize: 12.5 }}>
+                          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                            <Chip
+                              size="small"
+                              color={!dirty && isLineConfigured(savedConfig) ? 'success' : 'warning'}
+                              label={
+                                !dirty && isLineConfigured(savedConfig)
+                                  ? biLocal('1. 配置已应用', '1. Config Applied')
+                                  : biLocal('1. 配置待保存应用', '1. Save & Apply Pending')
+                              }
+                            />
+                            <Chip
+                              size="small"
+                              color={
+                                checkExitBaselineOk && !checkExitQualityRisk
+                                  ? 'success'
+                                  : 'warning'
+                              }
+                              label={
+                                chainReport.exitIntel?.confirmed
+                                  ? checkExitBaselineOk && checkExitQualityRisk
+                                    ? biLocal(
+                                        '2. 基准一致但存在 IP 质量风险',
+                                        '2. Baseline Matched · IP Quality Risk',
+                                      )
+                                    : chainReport.exitIntel.ipMatched
+                                      ? biLocal('2. 专线出口双源一致', '2. Dual-Source Exit Verified')
+                                      : checkExitPinnedMatch
+                                        ? biLocal(
+                                            '2. 已确认固定出口基准',
+                                            '2. Confirmed Exit Baseline Verified',
+                                          )
+                                        : biLocal('2. 出口待确认基准', '2. Confirm Exit Baseline')
+                                  : biLocal('2. 出口待双源核验', '2. Dual-Source Probe Pending')
+                              }
+                            />
+                            <Chip
+                              size="small"
+                              color={
+                                verdict.evidence.misses > 0
+                                  ? 'error'
+                                  : verdict.evidence.hits > 0
+                                    ? 'success'
+                                    : 'info'
+                              }
+                              label={
+                                verdict.evidence.misses > 0
+                                  ? biLocal(
+                                      `3. 目标应用有 ${verdict.evidence.misses} 条未命中`,
+                                      `3. ${verdict.evidence.misses} Missed Connection(s)`,
+                                    )
+                                  : verdict.evidence.hits > 0
+                                    ? biLocal(
+                                        `3. 已观测 ${verdict.evidence.hits} 条应用新连接`,
+                                        `3. ${verdict.evidence.hits} New App Connection(s) Verified`,
+                                      )
+                                    : biLocal('3. 等待目标应用新连接', '3. Waiting for New App Traffic')
+                              }
+                            />
+                          </Stack>
+                          <Stack
+                            direction="row"
+                            spacing={1}
+                            useFlexGap
+                            sx={{ alignItems: 'center', flexWrap: 'wrap', pt: 0.5 }}
+                          >
+                            <Typography variant="caption" color="text.secondary">
+                              {verdict.evidence.misses > 0
+                                ? biLocal(
+                                    '检测到受保护应用有连接未命中该专线，请直达应用调度核对规则与连接。',
+                                    'Some protected app connections missed this line; open App Dispatch to inspect.',
+                                  )
+                                : verdict.evidence.hits > 0
+                                  ? biLocal(
+                                      '目标应用新连接已命中该专线，可返回总览持续观察。',
+                                      'New target app traffic matched this line; return to Overview to monitor.',
+                                    )
+                                  : biLocal(
+                                      '请打开目标应用发起新请求，再检查连接是否命中专线。',
+                                      'Open your target app and make a new request to confirm it routes through this line.',
+                                    )}
+                            </Typography>
+                            <Button
+                              size="small"
+                              variant={verdict.evidence.misses > 0 ? 'contained' : 'outlined'}
+                              color={verdict.evidence.misses > 0 ? 'error' : 'primary'}
+                              onClick={() => void navigate('/?view=apps')}
+                            >
+                              {verdict.evidence.misses > 0
+                                ? biLocal('直达异常连接记录', 'Inspect Missed Traffic')
+                                : biLocal('查看应用路径', 'View App Routing')}
+                            </Button>
+                            <Button size="small" onClick={() => void navigate('/')}>
+                              {biLocal('返回概览', 'Back to Overview')}
+                            </Button>
+                          </Stack>
+                        </Stack>
+                      </Box>
                     )}
                     <Box sx={{ mt: 1.5 }}>
                       <ChainDiagnosticPanel
@@ -2062,22 +2786,145 @@ const FixedIpPage = () => {
                         lineName={checkLine.name}
                         diagnostics={diagnostics}
                         lockPause={lockPauses.get(checkLine.id)}
+                        topology={{
+                          useThreeHop: checkLine.useThreeHop,
+                          skipVpsHop: checkLine.skipVpsHop,
+                          localPort: checkLine.localPort,
+                          pinnedIp: checkLinePinnedIp,
+                        }}
+                        retesting={diagnosing}
+                        onRetest={() =>
+                          void handleRunDiagnostics(savedConfig, checkLine.id)
+                        }
+                        onRepairAction={(action: DiagnosticRepairActionId) => {
+                          if (action === 'restart_core') {
+                            void (async () => {
+                              try {
+                                await mutate(restartCore, {
+                                  id: 'restart-core',
+                                })
+                                await mutateDiagnostics()
+                                await handleRunDiagnostics(
+                                  savedConfig,
+                                  checkLine.id,
+                                )
+                              } catch {
+                                // The command reports the restart error.
+                              }
+                            })()
+                          } else if (action === 'switch_entry') {
+                            if (checkLine.id === 'main') {
+                              const next = new URLSearchParams(searchParams)
+                              next.delete('tab')
+                              next.set('step', 'airport')
+                              setSearchParams(next, { replace: true })
+                            } else {
+                              void navigate('/fixed-ip?tab=multi')
+                            }
+                          } else if (action === 'edit_vps') {
+                            if (checkLine.id === 'main') {
+                              const next = new URLSearchParams(searchParams)
+                              next.delete('tab')
+                              next.set('step', 'vps')
+                              setSearchParams(next, { replace: true })
+                            } else {
+                              void navigate('/fixed-ip?tab=multi')
+                            }
+                          } else if (action === 'edit_residential') {
+                            if (checkLine.id === 'main') {
+                              const next = new URLSearchParams(searchParams)
+                              next.delete('tab')
+                              next.set('step', 'residential')
+                              setSearchParams(next, { replace: true })
+                            } else {
+                              void navigate('/fixed-ip?tab=multi')
+                            }
+                          } else if (action === 'switch_rule_mode') {
+                            void (async () => {
+                              try {
+                                const res = await mutate(
+                                  () => patchClashMode('rule'),
+                                  {
+                                    id: 'patch-clash-mode',
+                                    onFulfilled: () => {
+                                      void setCacheData(['getClashMode'], 'rule')
+                                      void setCacheData<Record<string, unknown>>(
+                                        ['getClashConfig'],
+                                        (old) =>
+                                          old ? { ...old, mode: 'rule' } : old,
+                                      )
+                                    },
+                                  },
+                                )
+                                if (!res.ok) return
+                                await mutateDiagnostics()
+                                showNotice.success(
+                                  biLocal(
+                                    '已切回规则模式（Rule），原有专线与备用设置未改动',
+                                    'Switched to Rule mode; existing line and backup settings were preserved',
+                                  ),
+                                )
+                                if (savedConfig) {
+                                  await handleRunDiagnostics(
+                                    savedConfig,
+                                    checkLine.id,
+                                  )
+                                }
+                              } catch {
+                                // mutate already reports the failed command.
+                              }
+                            })()
+                          } else if (action === 'open_browser_check') {
+                            void openExternalUrl(
+                              buildBrowserCheckUrl(
+                                chainReport.exitIntel?.exitIp ??
+                                  checkLine.lockedExitIp,
+                                checkLine.name,
+                              ),
+                            )
+                          }
+                        }}
                       />
                     </Box>
                   </>
                 )}
-                {!chainReport && !dirty && cachedPurity?.intel && (
+                {!chainReport &&
+                  !(lastReport?.id === checkLine.id && lastReport.failedRun) &&
+                  !dirty &&
+                  cachedPurity?.intel && (
                   <Box sx={{ mt: 1.5 }}>
                     <ChainDiagnosticPanel
                       report={{
                         stages: [],
                         exitIntel: cachedPurity.intel,
-                        overallOk: cachedPurity.confirmed,
-                        summary: '上次五项纯净度体检缓存结果',
+                        overallOk:
+                          cachedPurity.confirmed &&
+                          !hasIpQualityRisk(cachedPurity.intel) &&
+                          (cachedPurity.intel.ipMatched !== false ||
+                            Boolean(
+                              checkLinePinnedIp &&
+                                checkLinePinnedIp === cachedPurity.intel.exitIp.trim(),
+                            )),
+                        summary: biLocal(
+                          '上次五项纯净度体检缓存结果',
+                          'Cached result from last 5-point purity check',
+                        ),
                       }}
                       lineName={checkLine.name}
                       diagnostics={diagnostics}
                       lockPause={lockPauses.get(checkLine.id)}
+                      topology={{
+                        useThreeHop: checkLine.useThreeHop,
+                        skipVpsHop: checkLine.skipVpsHop,
+                        localPort: checkLine.localPort,
+                        pinnedIp:
+                          checkLine.lockedExitIp ||
+                          readExitReferenceIp(checkLine),
+                      }}
+                      retesting={diagnosing}
+                      onRetest={() =>
+                        void handleRunDiagnostics(savedConfig, checkLine.id)
+                      }
                     />
                   </Box>
                 )}
@@ -2098,7 +2945,10 @@ const FixedIpPage = () => {
                       }
                     }}
                   >
-                    本地代理未就绪，重启内核并复检（短暂断网）
+                    {biLocal(
+                      '本地代理未就绪，重启内核并复检（短暂断网）',
+                      'Local proxy not ready — Restart Core & Re-probe (brief disconnect)',
+                    )}
                   </Button>
                 )}
               </CardContent>
@@ -2125,10 +2975,16 @@ const FixedIpPage = () => {
                 >
                   <SecurityRounded fontSize="small" color="primary" />
                   <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                    防泄漏四盾默认已开启（严格保护 · QUIC 阻断 · Anthropic IPv6）
+                    {biLocal(
+                      '防泄漏四盾默认已开启（严格保护 · QUIC 阻断 · Anthropic IPv6）',
+                      '4-Layer Anti-Leak Shields enabled by default (Fail-Closed · QUIC Block · Anthropic IPv6)',
+                    )}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    先在下方完成「选择订阅 → 粘贴住宅代理 → 保存并启用」
+                    {biLocal(
+                      '先在下方完成「选择订阅 → 粘贴住宅代理 → 保存并启用」',
+                      'Complete Transit → Residential Proxy → Save & Enable below',
+                    )}
                   </Typography>
                 </Stack>
                 <Button
@@ -2136,7 +2992,7 @@ const FixedIpPage = () => {
                   variant="text"
                   onClick={() => setLeakShieldsExpanded(true)}
                 >
-                  展开防泄漏参数
+                  {biLocal('展开防泄漏参数', 'Show Anti-Leak Options')}
                 </Button>
               </Box>
             ) : (
@@ -2160,7 +3016,7 @@ const FixedIpPage = () => {
                   >
                     <SecurityRounded fontSize="small" color="primary" />
                     <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                      防泄漏四盾策略
+                      {biLocal('防泄漏四盾策略', '4-Layer Anti-Leak Policy')}
                     </Typography>
                     <Chip
                       size="small"
@@ -2174,7 +3030,9 @@ const FixedIpPage = () => {
                       color={diagnostics?.tunEnabled ? 'success' : 'default'}
                       variant="outlined"
                       label={
-                        diagnostics?.tunEnabled ? 'TUN 模式已开' : 'TUN 未开启'
+                        diagnostics?.tunEnabled
+                          ? biLocal('TUN 模式已开', 'TUN Active')
+                          : biLocal('TUN 未开启', 'TUN Off')
                       }
                     />
                     <Chip
@@ -2190,8 +3048,8 @@ const FixedIpPage = () => {
                       variant="outlined"
                       label={
                         diagnostics?.ipv6Disabled
-                          ? 'IPv6 已关闭'
-                          : 'IPv6 已开，需核对双栈出口'
+                          ? biLocal('IPv6 已关闭', 'IPv6 Disabled')
+                          : biLocal('IPv6 已开，需核对双栈出口', 'IPv6 On · Verify dual-stack')
                       }
                     />
                     <Chip
@@ -2207,8 +3065,11 @@ const FixedIpPage = () => {
                       variant="outlined"
                       label={
                         diagnostics?.ruleMode
-                          ? '规则模式'
-                          : `当前模式：${diagnostics?.currentMode ?? 'unknown'}`
+                          ? biLocal('规则模式', 'Rule Mode')
+                          : biLocal(
+                              `当前模式：${diagnostics?.currentMode ?? 'unknown'}`,
+                              `Mode: ${diagnostics?.currentMode ?? 'unknown'}`,
+                            )
                       }
                     />
                     <Chip
@@ -2255,7 +3116,9 @@ const FixedIpPage = () => {
                     disabled={fixingLeak || diagnosing || saving}
                     onClick={() => setConfirmRepair(true)}
                   >
-                    {fixingLeak ? '修复中…' : '一键防泄漏加固'}
+                    {fixingLeak
+                      ? biLocal('修复中…', 'Hardening…')
+                      : biLocal('一键防泄漏加固', 'Harden Anti-Leak')}
                   </Button>
                 </Stack>
 
@@ -2285,8 +3148,13 @@ const FixedIpPage = () => {
                     }
                     label={
                       <Typography variant="caption">
-                        <strong>阻断 HTTP/3 QUIC (UDP/443)</strong>
-                        （强制浏览器回退 TCP，防止绕过域名分流泄漏）
+                        <strong>
+                          {biLocal('阻断 HTTP/3 QUIC (UDP/443)', 'Block HTTP/3 QUIC (UDP/443)')}
+                        </strong>
+                        {biLocal(
+                          '（强制浏览器回退 TCP，防止绕过域名分流泄漏）',
+                          ' (Forces browsers onto TCP to avoid bypassing domain rules)',
+                        )}
                       </Typography>
                     }
                   />
@@ -2306,8 +3174,16 @@ const FixedIpPage = () => {
                     }
                     label={
                       <Typography variant="caption">
-                        <strong>拦截 Anthropic IPv6 (2607:6bc0::/32)</strong>
-                        （防止纯 IPv4 住宅代理访问 Claude 报 502）
+                        <strong>
+                          {biLocal(
+                            '拦截 Anthropic IPv6 (2607:6bc0::/32)',
+                            'Block Anthropic IPv6 (2607:6bc0::/32)',
+                          )}
+                        </strong>
+                        {biLocal(
+                          '（防止纯 IPv4 住宅代理访问 Claude 报 502）',
+                          ' (Prevents HTTP 502 when using IPv4-only residential proxies with Claude)',
+                        )}
                       </Typography>
                     }
                   />
@@ -2319,7 +3195,7 @@ const FixedIpPage = () => {
                       variant="text"
                       onClick={() => setLeakShieldsExpanded(false)}
                     >
-                      收起防泄漏参数
+                      {biLocal('收起防泄漏参数', 'Hide Anti-Leak Options')}
                     </Button>
                   </Box>
                 )}
@@ -2348,14 +3224,25 @@ const FixedIpPage = () => {
                 >
                   <Box>
                     <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                      {draft.useThreeHop ? '选择订阅入口' : '本机直连 VPS'}
+                      {draft.useThreeHop
+                        ? biLocal('选择订阅入口', 'Select Transit Entry')
+                        : biLocal('本机直连 VPS', 'Direct to Jump VPS')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
                       {draft.useThreeHop
                         ? (currentProfile?.name
-                            ? '当前订阅 · ' + currentProfile.name + '。'
-                            : '') + '选中后写入草稿，应用时生效。'
-                        : '已跳过订阅节点。请确认本机可直接连接跳板。'}
+                            ? biLocal('当前订阅 · ', 'Active profile · ') +
+                              currentProfile.name +
+                              biLocal('。', '. ')
+                            : '') +
+                          biLocal(
+                            '选中后写入草稿，应用时生效。',
+                            'Saved in draft; takes effect after applying.',
+                          )
+                        : biLocal(
+                            '已跳过订阅节点。请确认本机可直接连接跳板。',
+                            'Subscription transit skipped. Confirm your machine can reach the jump VPS directly.',
+                          )}
                     </Typography>
                   </Box>
                   {(draft.useThreeHop || step === 'all') && (
@@ -2365,7 +3252,7 @@ const FixedIpPage = () => {
                       endIcon={<OpenInNewRounded fontSize="small" />}
                       onClick={() => jumpToResource('airport')}
                     >
-                      推荐机场
+                      {biLocal('推荐机场', 'Transit Providers')}
                     </Button>
                   )}
                 </Stack>
@@ -2388,7 +3275,9 @@ const FixedIpPage = () => {
                   {draft.useThreeHop && proxyView && hasAirportNodes && (
                     <Grid size={{ xs: 12 }}>
                       <details className="setup-advanced">
-                        <summary>测速对比并固定节点</summary>
+                        <summary>
+                          {biLocal('测速对比并固定节点', 'Benchmark & Pin a Specific Node')}
+                        </summary>
                         <NodeQuality
                           region={
                             qualityRegion ||
@@ -2426,7 +3315,10 @@ const FixedIpPage = () => {
                           color="primary"
                           sx={{ display: 'block', fontWeight: 700, mb: 1 }}
                         >
-                          粘贴订阅链接，导入并设为当前订阅后即可选择节点。
+                          {biLocal(
+                            '粘贴订阅链接，导入并设为当前订阅后即可选择节点。',
+                            'Paste a subscription URL to import, activate, and select transit nodes.',
+                          )}
                         </Typography>
                         <Stack
                           direction={{ xs: 'column', sm: 'row' }}
@@ -2437,7 +3329,16 @@ const FixedIpPage = () => {
                             fullWidth
                             placeholder="https://your-airport.example/api/v1/client/subscribe?token=..."
                             value={quickSubUrl}
-                            onChange={(e) => setQuickSubUrl(e.target.value)}
+                            onChange={(e) => {
+                              const nextUrl = e.target.value
+                              setQuickSubUrl(nextUrl)
+                              if (
+                                subImportState &&
+                                nextUrl.trim() !== subImportState.url
+                              ) {
+                                setSubImportState(null)
+                              }
+                            }}
                             disabled={importingSub}
                           />
                           <Button
@@ -2454,9 +3355,50 @@ const FixedIpPage = () => {
                             onClick={() => void handleQuickImportSub()}
                             sx={{ flexShrink: 0 }}
                           >
-                            {importingSub ? '导入中...' : '导入并激活订阅'}
+                            {importingSub
+                              ? biLocal('处理中...', 'Importing…')
+                              : biLocal('导入并激活订阅', 'Import & Activate')}
                           </Button>
                         </Stack>
+                        {subImportState && (
+                          <Alert
+                            severity="warning"
+                            sx={{ mt: 1 }}
+                            action={
+                              <Stack direction="row" spacing={0.5}>
+                                <Button
+                                  size="small"
+                                  color="inherit"
+                                  variant="outlined"
+                                  disabled={importingSub}
+                                  onClick={() => void handleRetrySubImportStep()}
+                                >
+                                  {subImportState.failedStep === 'activate'
+                                    ? biLocal('仅重试激活', 'Retry Activate')
+                                    : biLocal('仅重试刷新', 'Retry Refresh')}
+                                </Button>
+                                <Button
+                                  size="small"
+                                  color="inherit"
+                                  disabled={importingSub}
+                                  onClick={() => setSubImportState(null)}
+                                >
+                                  {biLocal('关闭', 'Dismiss')}
+                                </Button>
+                              </Stack>
+                            }
+                          >
+                            {subImportState.failedStep === 'activate'
+                              ? biLocal(
+                                  `订阅已保存（不会重复创建），但激活失败：${subImportState.detail}`,
+                                  `Subscription saved (will not duplicate), but activation failed: ${subImportState.detail}`,
+                                )
+                              : biLocal(
+                                  `订阅已保存并激活，但刷新节点列表失败：${subImportState.detail}`,
+                                  `Subscription saved and activated, but node refresh failed: ${subImportState.detail}`,
+                                )}
+                          </Alert>
+                        )}
                       </Box>
                     </Grid>
                   )}
@@ -2466,7 +3408,7 @@ const FixedIpPage = () => {
 
             {/* Hop 2: VPS */}
             <Card
-              hidden={(step !== 'vps' && step !== 'all') || (step === 'vps' && draft.skipVpsHop)}
+              hidden={step !== 'vps' && step !== 'all'}
               data-hop="vps"
               variant="outlined"
               sx={{ borderRadius: 2.5 }}
@@ -2483,10 +3425,16 @@ const FixedIpPage = () => {
                   >
                     <Box>
                       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                        跳板 VPS（当前为免 VPS 极简两跳，已跳过）
+                        {biLocal(
+                          '跳板 VPS（当前为免 VPS 极简两跳，已跳过）',
+                          'Jump VPS (Skipped in No-VPS 2-Hop Mode)',
+                        )}
                       </Typography>
                       <Typography variant="caption" color="text.secondary">
-                        订阅节点将直接链式连接你的账密静态住宅代理，无需购买或维护 VPS。
+                        {biLocal(
+                          '订阅节点将直接链式连接你的账密静态住宅代理，无需购买或维护 VPS。',
+                          'Transit nodes chain directly to your credential-based residential proxy with no jump VPS required.',
+                        )}
                       </Typography>
                     </Box>
                     <Button
@@ -2500,7 +3448,7 @@ const FixedIpPage = () => {
                         }))
                       }
                     >
-                      启用跳板 VPS（切换为三跳）
+                      {biLocal('启用跳板 VPS（切换为三跳）', 'Enable Jump VPS (3-Hop)')}
                     </Button>
                   </Stack>
                 ) : (
@@ -2516,11 +3464,13 @@ const FixedIpPage = () => {
                 >
                   <Box>
                     <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                      跳板 VPS
+                      {biLocal('跳板 VPS', 'Jump VPS')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      已有代理请在下方填 SOCKS5 或 HTTP 代理端口。只有 SSH
-                      登录信息时，先部署 VPS。
+                      {biLocal(
+                        '已有代理请在下方填 SOCKS5 或 HTTP 代理端口。只有 SSH 登录信息时，先部署 VPS。',
+                        'Enter your SOCKS5/HTTP jump proxy below, or deploy one over SSH first.',
+                      )}
                     </Typography>
                   </Box>
                   <Stack
@@ -2535,7 +3485,7 @@ const FixedIpPage = () => {
                       startIcon={<BoltRounded />}
                       onClick={() => setDeployModalOpen(true)}
                     >
-                      只有 SSH · 部署 VPS
+                      {biLocal('只有 SSH · 部署 VPS', 'SSH Deploy VPS')}
                     </Button>
                     <Button
                       size="small"
@@ -2543,9 +3493,14 @@ const FixedIpPage = () => {
                       startIcon={<BuildRounded fontSize="small" />}
                       onClick={() => setMaintainModalOpen(true)}
                     >
-                      VPS 运维
+                      {biLocal('VPS 运维', 'VPS Ops')}
                     </Button>
-                    <Tooltip title="如需白名单，请向服务商核对 VPS 的公网出口地址">
+                    <Tooltip
+                      title={biLocal(
+                        '如需白名单，请向服务商核对 VPS 的公网出口地址',
+                        'Confirm your VPS public outbound IP before adding it to a provider whitelist',
+                      )}
+                    >
                       <Button
                         size="small"
                         variant="outlined"
@@ -2553,7 +3508,7 @@ const FixedIpPage = () => {
                         disabled={!draft.vps.server.trim()}
                         onClick={() => void handleCopyVpsIp()}
                       >
-                        复制跳板地址
+                        {biLocal('复制跳板地址', 'Copy VPS Host')}
                       </Button>
                     </Tooltip>
                     <Button
@@ -2562,7 +3517,7 @@ const FixedIpPage = () => {
                       endIcon={<OpenInNewRounded fontSize="small" />}
                       onClick={() => jumpToResource('vps')}
                     >
-                      推荐 VPS
+                      {biLocal('推荐 VPS', 'VPS Providers')}
                     </Button>
                   </Stack>
                 </Stack>
@@ -2573,7 +3528,7 @@ const FixedIpPage = () => {
                       select
                       size="small"
                       fullWidth
-                      label="协议类型"
+                      label={biLocal('协议类型', 'Protocol')}
                       value={draft.vps.proxyType}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2593,8 +3548,8 @@ const FixedIpPage = () => {
                     <TextField
                       size="small"
                       fullWidth
-                      label="跳板代理 IP / 域名"
-                      placeholder="例如 vps.example.com"
+                      label={biLocal('跳板代理 IP / 域名', 'Jump VPS IP / Host')}
+                      placeholder={biLocal('例如 vps.example.com', 'e.g. vps.example.com')}
                       value={draft.vps.server}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2609,7 +3564,7 @@ const FixedIpPage = () => {
                       size="small"
                       fullWidth
                       type="number"
-                      label="端口"
+                      label={biLocal('端口', 'Port')}
                       value={draft.vps.port || ''}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2626,7 +3581,7 @@ const FixedIpPage = () => {
                     <TextField
                       size="small"
                       fullWidth
-                      label="用户名（可选）"
+                      label={biLocal('用户名（可选）', 'Username (optional)')}
                       value={draft.vps.username ?? ''}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2640,7 +3595,7 @@ const FixedIpPage = () => {
                     <TextField
                       size="small"
                       fullWidth
-                      label="密码（可选）"
+                      label={biLocal('密码（可选）', 'Password (optional)')}
                       type={showVpsPwd ? 'text' : 'password'}
                       value={draft.vps.password ?? ''}
                       onChange={(e) =>
@@ -2692,8 +3647,8 @@ const FixedIpPage = () => {
                       }
                       label={
                         draft.vps.proxyType === 'http'
-                          ? 'HTTP 不启用 UDP'
-                          : '开启 UDP'
+                          ? biLocal('HTTP 不启用 UDP', 'No UDP on HTTP')
+                          : biLocal('开启 UDP', 'Enable UDP')
                       }
                     />
                   </Grid>
@@ -2722,11 +3677,13 @@ const FixedIpPage = () => {
                 >
                   <Box>
                     <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                      住宅 IP
+                      {biLocal('住宅 IP', 'Residential IP')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      填写服务商提供的地址、端口和凭据。若需白名单，请添加跳板的公网出口
-                      IP。
+                      {biLocal(
+                        '填写服务商提供的地址、端口和凭据。若需白名单，请添加跳板的公网出口 IP。',
+                        'Enter your provider host, port, and credentials. For IP whitelisting, whitelist your jump VPS outbound IP.',
+                      )}
                     </Typography>
                   </Box>
                   <Stack direction="row" spacing={1}>
@@ -2740,7 +3697,7 @@ const FixedIpPage = () => {
                       startIcon={<ContentPasteGoRounded fontSize="small" />}
                       onClick={() => void handlePasteResidential()}
                     >
-                      一键粘贴解析
+                      {biLocal('一键粘贴解析', 'Paste Proxy URI')}
                     </Button>
                     <Button
                       size="small"
@@ -2748,7 +3705,7 @@ const FixedIpPage = () => {
                       endIcon={<OpenInNewRounded fontSize="small" />}
                       onClick={() => jumpToResource('residential')}
                     >
-                      推荐住宅 IP
+                      {biLocal('推荐住宅 IP', 'Residential Providers')}
                     </Button>
                   </Stack>
                 </Stack>
@@ -2759,7 +3716,7 @@ const FixedIpPage = () => {
                       select
                       size="small"
                       fullWidth
-                      label="协议类型"
+                      label={biLocal('协议类型', 'Protocol')}
                       value={draft.residential.proxyType}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2779,8 +3736,8 @@ const FixedIpPage = () => {
                     <TextField
                       size="small"
                       fullWidth
-                      label="静态住宅服务器 IP / 域名"
-                      placeholder="例如 proxy.example.com"
+                      label={biLocal('静态住宅服务器 IP / 域名', 'Residential Host / IP')}
+                      placeholder={biLocal('例如 proxy.example.com', 'e.g. proxy.example.com')}
                       value={draft.residential.server}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2798,7 +3755,7 @@ const FixedIpPage = () => {
                       size="small"
                       fullWidth
                       type="number"
-                      label="端口"
+                      label={biLocal('端口', 'Port')}
                       value={draft.residential.port || ''}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2815,7 +3772,7 @@ const FixedIpPage = () => {
                     <TextField
                       size="small"
                       fullWidth
-                      label="用户名（白名单可留空）"
+                      label={biLocal('用户名（白名单可留空）', 'Username (blank if whitelisted)')}
                       value={draft.residential.username ?? ''}
                       onChange={(e) =>
                         updateDraft((prev) => ({
@@ -2832,7 +3789,7 @@ const FixedIpPage = () => {
                     <TextField
                       size="small"
                       fullWidth
-                      label="密码（白名单可留空）"
+                      label={biLocal('密码（白名单可留空）', 'Password (blank if whitelisted)')}
                       type={showResPwd ? 'text' : 'password'}
                       value={draft.residential.password ?? ''}
                       onChange={(e) =>
@@ -2891,8 +3848,8 @@ const FixedIpPage = () => {
                       }
                       label={
                         draft.residential.proxyType === 'http'
-                          ? 'HTTP 不启用 UDP'
-                          : '开启 UDP'
+                          ? biLocal('HTTP 不启用 UDP', 'No UDP on HTTP')
+                          : biLocal('开启 UDP', 'Enable UDP')
                       }
                     />
                   </Grid>
@@ -2928,17 +3885,24 @@ const FixedIpPage = () => {
                   >
                     <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                       <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                        独立端口 & 局域网共享
+                        {biLocal('独立端口 & 局域网共享', 'Dedicated Port & LAN Sharing')}
                       </Typography>
                       <span className="v2-badge v2-badge-violet">
-                        {draft.localPort ? `:${draft.localPort}` : 'ProxyCat 模式'}
+                        {draft.localPort
+                          ? `:${draft.localPort}`
+                          : biLocal('ProxyCat 模式', 'Standalone Port')}
                       </span>
                       {draft.localPortAllowLan && (
-                        <span className="v2-badge v2-badge-cyan">LAN 已开启</span>
+                        <span className="v2-badge v2-badge-cyan">
+                          {biLocal('LAN 已开启', 'LAN On')}
+                        </span>
                       )}
                     </Stack>
                     <Typography variant="caption" color="text.secondary">
-                      供指纹浏览器、终端 CLI、同 Wi-Fi 手机或 iPad 直连此固定住宅出口
+                      {biLocal(
+                        '供指纹浏览器、终端 CLI、同 Wi-Fi 手机或 iPad 直连此固定住宅出口',
+                        'Expose this fixed residential exit directly to antidetect browsers, CLI tools, or LAN devices',
+                      )}
                     </Typography>
                   </Stack>
                   <LocalPortField
@@ -2967,27 +3931,37 @@ const FixedIpPage = () => {
                 size="small"
                 onClick={() => goToStep(activeGuide[index - 1].id)}
               >
-                上一步
+                {biLocal('上一步', 'Back')}
               </Button>
             )}
             <span>
               {hopIncomplete
                 ? step === 'airport'
                   ? hasAirportNodes
-                    ? '请选择有效的订阅入口'
-                    : '先导入订阅，或选「本机直连 VPS」'
-                  : '请填写有效的地址和端口'
+                    ? biLocal('请选择有效的订阅入口', 'Select a valid transit entry')
+                    : biLocal(
+                        '先导入订阅，或选「本机直连 VPS」',
+                        'Import a subscription first, or switch to Direct-to-VPS',
+                      )
+                  : biLocal('请填写有效的地址和端口', 'Enter a valid host and port')
                 : step === 'airport'
                   ? draft.useThreeHop
                     ? entry
-                    : '本机直连 VPS'
+                    : biLocal('本机直连 VPS', 'Direct to Jump VPS')
                   : step === 'review'
-                    ? scopedLines.length +
-                      ' 条专线已分配用途 · 体检' +
-                      checkLine.name
+                    ? biLocal(
+                        `${scopedLines.length} 条专线已分配用途 · 体检${checkLine.name}`,
+                        `${scopedLines.length} scoped line(s) · Diagnosing ${checkLine.name}`,
+                      )
                     : step === 'scope'
-                      ? '未选中的请求按其他规则处理'
-                      : '已填内容暂存在本次向导中'}
+                      ? biLocal(
+                          '未选中的请求按其他规则处理',
+                          'Unselected traffic follows your normal proxy rules',
+                        )
+                      : biLocal(
+                          '已填内容暂存在本次向导中',
+                          'Changes are kept in your wizard draft',
+                        )}
             </span>
             {!quick &&
               step !== 'review' &&
@@ -2995,7 +3969,7 @@ const FixedIpPage = () => {
               dirty &&
               !incomplete && (
                 <Button size="small" onClick={() => goToStep('review')}>
-                  直接去确认
+                  {biLocal('直接去确认', 'Skip to Review')}
                 </Button>
               )}
             {step === 'review' ? (
@@ -3006,7 +3980,9 @@ const FixedIpPage = () => {
                     disabled={busy || invalidPort}
                     onClick={() => void handleSave('store')}
                   >
-                    {savedConfig?.enabled ? '保存并暂停全部专线' : '仅保存配置'}
+                    {savedConfig?.enabled
+                      ? biLocal('保存并暂停全部专线', 'Save & Pause All')
+                      : biLocal('仅保存配置', 'Save Draft')}
                   </Button>
                 )}
                 <Button
@@ -3020,14 +3996,14 @@ const FixedIpPage = () => {
                   }}
                 >
                   {diagnosing
-                    ? '验证中…'
+                    ? biLocal('验证中…', 'Verifying…')
                     : saving
-                      ? '正在应用…'
+                      ? biLocal('正在应用…', 'Applying…')
                       : savedConfig?.enabled
                         ? dirty
-                          ? '应用修改并验证'
-                          : '重新验证'
-                        : '启用并验证专线'}
+                          ? biLocal('应用修改并验证', 'Apply & Verify')
+                          : biLocal('重新验证', 'Re-verify')
+                        : biLocal('启用并验证专线', 'Enable & Verify')}
                 </Button>
               </>
             ) : quick ? (
@@ -3037,7 +4013,9 @@ const FixedIpPage = () => {
                 disabled={busy || hopIncomplete}
                 onClick={() => goToStep('review')}
               >
-                {dirty ? '预览修改' : '返回预览'}
+                {dirty
+                  ? biLocal('预览修改', 'Review Changes')
+                  : biLocal('返回预览', 'Back to Review')}
               </Button>
             ) : (
               <Button
@@ -3046,7 +4024,7 @@ const FixedIpPage = () => {
                 disabled={busy || hopIncomplete}
                 onClick={() => goToStep(activeGuide[index + 1].id)}
               >
-                下一步 · {activeGuide[index + 1].title}
+                {biLocal('下一步', 'Next')} · {activeGuide[index + 1].title}
               </Button>
             )}
           </div>
@@ -3056,15 +4034,18 @@ const FixedIpPage = () => {
         {subTab === 'rules' && (
           <Stack spacing={2}>
             <div className="workspace-heading">
-              <b>主专线分流</b>
+              <b>{biLocal('主专线分流', 'Primary Line Routing')}</b>
               <span>
-                已选 {draft.presetIds.length} 项 · {activeRuleCount} 条规则
+                {biLocal(
+                  `已选 ${draft.presetIds.length} 项 · ${activeRuleCount} 条规则`,
+                  `${draft.presetIds.length} preset(s) · ${activeRuleCount} rule(s)`,
+                )}
               </span>
               <Button
                 size="small"
                 onClick={() => setSearchParams({ tab: 'multi' })}
               >
-                其他专线绑定
+                {biLocal('其他专线绑定', 'Other Lines')}
               </Button>
             </div>
             <Stack
@@ -3089,19 +4070,19 @@ const FixedIpPage = () => {
                   disabled={!presets.length}
                   onClick={() => selectCategory()}
                 >
-                  推荐组合
+                  {biLocal('推荐组合', 'Recommended')}
                 </Button>
                 <TextField
                   select
                   size="small"
                   sx={{ minWidth: 165 }}
                   value=""
-                  label="按分类快速选择"
+                  label={biLocal('按分类快速选择', 'Quick Pick Category')}
                   onChange={(e) => selectCategory(e.target.value)}
                 >
                   {presets.map((c) => (
                     <MenuItem key={c.id} value={c.id}>
-                      仅 {c.title}
+                      {biLocal(`仅 ${c.title}`, `Only ${c.title}`)}
                     </MenuItem>
                   ))}
                 </TextField>
@@ -3112,7 +4093,7 @@ const FixedIpPage = () => {
                     updateDraft((prev) => ({ ...prev, presetIds: [] }))
                   }
                 >
-                  清空勾选
+                  {biLocal('清空勾选', 'Clear All')}
                 </Button>
                 <Button
                   size="small"
@@ -3129,19 +4110,22 @@ const FixedIpPage = () => {
                       ? 'v' +
                         presetCatalog.version +
                         ' · ' +
-                        PRESET_SOURCE_LABEL[presetCatalog.source]
+                        presetSourceLabel(presetCatalog.source)
                       : undefined
                   }
                   disabled={refreshingPresets}
                   onClick={() => void handleRefreshPresets()}
                 >
-                  同步
+                  {biLocal('同步', 'Sync')}
                 </Button>
               </Stack>
 
               <TextField
                 size="small"
-                placeholder="搜索服务、域名、网段或进程…"
+                placeholder={biLocal(
+                  '搜索服务、域名、网段或进程…',
+                  'Search services, domains, CIDRs, or apps…',
+                )}
                 value={presetSearch}
                 onChange={(e) => setPresetSearch(e.target.value)}
                 onKeyDown={(event) => {
@@ -3150,7 +4134,9 @@ const FixedIpPage = () => {
                 }}
                 sx={{ minWidth: 218, flex: '1 0 232px' }}
                 slotProps={{
-                  htmlInput: { 'aria-label': '搜索分流规则' },
+                  htmlInput: {
+                    'aria-label': biLocal('搜索分流规则', 'Search routing presets'),
+                  },
                   input: {
                     startAdornment: (
                       <InputAdornment position="start">
@@ -3162,7 +4148,7 @@ const FixedIpPage = () => {
                         <IconButton
                           size="small"
                           edge="end"
-                          aria-label="清空搜索"
+                          aria-label={biLocal('清空搜索', 'Clear search')}
                           onClick={() => setPresetSearch('')}
                         >
                           <CloseRounded fontSize="small" />
@@ -3176,19 +4162,26 @@ const FixedIpPage = () => {
 
             {!draft.enabled && (
               <Typography variant="caption" color="text.secondary">
-                专线未启用。可先保存选择，启用后对新连接生效。
+                {biLocal(
+                  '专线未启用。可先保存选择，启用后对新连接生效。',
+                  'Fixed IP is disabled; selections take effect for new connections once enabled.',
+                )}
               </Typography>
             )}
             {presetCatalog?.pendingVersion && (
               <Alert severity="warning">
-                v{presetCatalog.pendingVersion} 已下载，内核尚未应用。当前保留 v
-                {presetCatalog.version}，下次同步会自动重试。
+                {biLocal(
+                  `v${presetCatalog.pendingVersion} 已下载，内核尚未应用。当前保留 v${presetCatalog.version}，下次同步会自动重试。`,
+                  `v${presetCatalog.pendingVersion} downloaded but not yet applied. Keeping v${presetCatalog.version}; next sync will retry.`,
+                )}
               </Alert>
             )}
             {presetError && !presetCatalog ? (
-              <Alert severity="warning">规则读取失败，请重试同步。</Alert>
+              <Alert severity="warning">
+                {biLocal('规则读取失败，请重试同步。', 'Failed to load rule presets; try syncing again.')}
+              </Alert>
             ) : !presetCatalog ? (
-              <Typography>正在读取规则库…</Typography>
+              <Typography>{biLocal('正在读取规则库…', 'Loading rule catalog…')}</Typography>
             ) : (
               <RuleCatalog
                 categories={presets}
@@ -3208,10 +4201,16 @@ const FixedIpPage = () => {
                     sx={{ alignItems: 'center', mb: 1 }}
                   >
                     <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                      省流排除域名（优先走订阅，点击 × 恢复）
+                      {biLocal(
+                        '省流排除域名（优先走订阅，点击 × 恢复）',
+                        'Excluded Domains (Route via subscription; click × to restore)',
+                      )}
                     </Typography>
                     <span className="v2-badge v2-badge-amber">
-                      {draft.excludedDomains.length} 条省流
+                      {biLocal(
+                        `${draft.excludedDomains.length} 条省流`,
+                        `${draft.excludedDomains.length} excluded`,
+                      )}
                     </span>
                   </Stack>
                   <Stack
@@ -3254,10 +4253,16 @@ const FixedIpPage = () => {
                   }}
                 >
                   <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                    自定义锁定住宅 IP 域名（每行一个）
+                    {biLocal(
+                      '自定义锁定住宅 IP 域名（每行一个）',
+                      'Custom Fixed-IP Domains (one per line)',
+                    )}
                   </Typography>
                   <span className="v2-badge v2-badge-cobalt">
-                    {parseCustomDomainLines(customDomainsText).length} 条自定义
+                    {biLocal(
+                      `${parseCustomDomainLines(customDomainsText).length} 条自定义`,
+                      `${parseCustomDomainLines(customDomainsText).length} custom`,
+                    )}
                   </span>
                 </Stack>
                 <TextField
@@ -3266,10 +4271,14 @@ const FixedIpPage = () => {
                   maxRows={8}
                   fullWidth
                   size="small"
-                  placeholder={
-                    '例如：\nhttps://stripe.com/dashboard\n*.midjourney.com\nupwork.com'
-                  }
-                  helperText="自动去除 https://、路径与 *. 前缀，置顶注入为 DOMAIN-SUFFIX,<域名>,固定住宅IP"
+                  placeholder={biLocal(
+                    '例如：\nhttps://stripe.com/dashboard\n*.midjourney.com\nupwork.com',
+                    'e.g.\nhttps://stripe.com/dashboard\n*.midjourney.com\nupwork.com',
+                  )}
+                  helperText={biLocal(
+                    '自动去除 https://、路径与 *. 前缀，置顶注入为 DOMAIN-SUFFIX,<域名>,固定住宅IP',
+                    'Automatically strips https://, paths, and *. prefixes into top-priority DOMAIN-SUFFIX rules',
+                  )}
                   value={customDomainsText}
                   onChange={(e) => {
                     const val = e.target.value
@@ -3315,14 +4324,20 @@ const FixedIpPage = () => {
                 >
                   <Box>
                     <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                      主专线快捷进程绑定
+                      {biLocal('主专线快捷进程绑定', 'Quick Process Bindings (Primary Line)')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      一键勾选常用开发工具 / 指纹浏览器绑定主专线，优先于普通网站规则。
+                      {biLocal(
+                        '一键勾选常用开发工具 / 指纹浏览器绑定主专线，优先于普通网站规则。',
+                        'Click common dev tools or browsers to bind them to the primary line (takes priority over domain rules).',
+                      )}
                     </Typography>
                   </Box>
                   <span className="v2-badge v2-badge-cobalt">
-                    {draft.processNames.length} 个进程
+                    {biLocal(
+                      `${draft.processNames.length} 个进程`,
+                      `${draft.processNames.length} app(s)`,
+                    )}
                   </span>
                 </Stack>
 
@@ -3357,11 +4372,20 @@ const FixedIpPage = () => {
                 </Stack>
 
                 <ListField
-                  label="自定义绑定进程名（逗号分隔，自动提取可执行文件名）"
+                  label={biLocal(
+                    '自定义绑定进程名（逗号分隔，自动提取可执行文件名）',
+                    'Custom Process Names (comma-separated, basename auto-extracted)',
+                  )}
                   placeholder={
                     isWindows
-                      ? '例如：Cursor.exe, AdsPower Global.exe, chrome.exe'
-                      : '例如：Cursor, AdsPower Global, Google Chrome'
+                      ? biLocal(
+                          '例如：Cursor.exe, AdsPower Global.exe, chrome.exe',
+                          'e.g. Cursor.exe, AdsPower Global.exe, chrome.exe',
+                        )
+                      : biLocal(
+                          '例如：Cursor, AdsPower Global, Google Chrome',
+                          'e.g. Cursor, AdsPower Global, Google Chrome',
+                        )
                   }
                   values={draft.processNames}
                   update={(names) => updateProcesses('main', names, true)}
@@ -3425,11 +4449,16 @@ const FixedIpPage = () => {
               >
                 <Box>
                   <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                    原生渲染注入预览（密码已脱敏）
+                    {biLocal(
+                      '原生渲染注入预览（密码已脱敏）',
+                      'Native Rendered YAML Preview (Passwords Redacted)',
+                    )}
                   </Typography>
                   <Typography variant="caption" color="text.secondary">
-                    由 Rust
-                    更新订阅或重载配置时，自动加入主专线与已启用的附加专线。
+                    {biLocal(
+                      '由 Rust 更新订阅或重载配置时，自动加入主专线与已启用的附加专线。',
+                      'Automatically injected by the Rust engine on profile updates and config reloads.',
+                    )}
                   </Typography>
                 </Box>
                 <Button
@@ -3440,11 +4469,13 @@ const FixedIpPage = () => {
                   onClick={() => {
                     if (!yamlPreview) return
                     void writeText(yamlPreview).then(() =>
-                      showNotice.success('已复制脱敏 YAML 片段'),
+                      showNotice.success(
+                        biLocal('已复制脱敏 YAML 片段', 'Copied redacted YAML snippet'),
+                      ),
                     )
                   }}
                 >
-                  复制 YAML
+                  {biLocal('复制 YAML', 'Copy YAML')}
                 </Button>
               </Stack>
 
@@ -3467,8 +4498,12 @@ const FixedIpPage = () => {
                 })}
               >
                 {yamlPreview === null
-                  ? '暂时无法生成预览，请稍后重试。'
-                  : (yamlPreview ?? '正在生成配置预览…')}
+                  ? biLocal(
+                      '暂时无法生成预览，请稍后重试。',
+                      'Unable to render YAML preview right now; please try again.',
+                    )
+                  : (yamlPreview ??
+                    biLocal('正在生成配置预览…', 'Generating YAML preview…'))}
               </Box>
             </CardContent>
           </Card>
@@ -3478,13 +4513,24 @@ const FixedIpPage = () => {
       {dirty && !guided && (
         <div className="v2-dirty-bar" role="status">
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <span className="v2-badge v2-badge-amber">有未保存修改</span>
+            <span className="v2-badge v2-badge-amber">
+              {biLocal('有未保存修改', 'Unsaved Changes')}
+            </span>
             <Typography variant="body2" color="text.secondary">
               {draft.enabled
                 ? incomplete
-                  ? '请先补全必填的住宅出口或入口节点后再应用'
-                  : '保存后将热重载内核，立即对新连接生效'
-                : '当前总开关未开启，保存将仅写入草稿'}
+                  ? biLocal(
+                      '请先补全必填的住宅出口或入口节点后再应用',
+                      'Complete the required residential exit or transit entry before applying',
+                    )
+                  : biLocal(
+                      '保存后将热重载内核，立即对新连接生效',
+                      'Saving reloads the core immediately for new connections',
+                    )
+                : biLocal(
+                    '当前总开关未开启，保存将仅写入草稿',
+                    'Master switch is off; saving stores draft configuration only',
+                  )}
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1}>
@@ -3493,10 +4539,7 @@ const FixedIpPage = () => {
               color="inherit"
               disabled={busy}
               onClick={() => {
-                setEntryDraft(undefined)
-                setLocalDraft(null)
-                setLocalCustomDomainsText(null)
-                setLastReport(null)
+                clearPersistedDraft()
                 if (searchParams.has('mode')) {
                   const next = new URLSearchParams(searchParams)
                   next.delete('mode')
@@ -3504,7 +4547,7 @@ const FixedIpPage = () => {
                 }
               }}
             >
-              放弃修改
+              {biLocal('放弃修改', 'Discard')}
             </Button>
             <Button
               size="small"
@@ -3520,10 +4563,10 @@ const FixedIpPage = () => {
               onClick={() => void handleSave('apply')}
             >
               {saving
-                ? '正在应用…'
+                ? biLocal('正在应用…', 'Applying…')
                 : draft.enabled
-                  ? '保存并应用'
-                  : '仅保存草稿'}
+                  ? biLocal('保存并应用', 'Save & Apply')
+                  : biLocal('仅保存草稿', 'Save Draft')}
             </Button>
           </Stack>
         </div>
@@ -3561,12 +4604,10 @@ const FixedIpPage = () => {
       {effectiveBackupOpen && (
         <BackupBundleModal
           open={effectiveBackupOpen}
+          initialTab={searchParams.get('restore') === '1' ? 'import' : 'export'}
           onClose={closeBackupModal}
           onImported={(imported) => {
-            setEntryDraft(undefined)
-            setLocalDraft(null)
-            setLocalCustomDomainsText(null)
-            setLastReport(null)
+            clearPersistedDraft()
             void mutateConfig(imported, false)
             void mutateDiagnostics()
           }}
@@ -3627,6 +4668,7 @@ const FixedIpPage = () => {
           mixedPort={diagnostics?.mixedPort ?? 17897}
           verifiedOnly={batchExportFilter.verifiedOnly}
           allowedLineIds={batchExportFilter.allowedLineIds}
+          scopeLabel={batchExportFilter.scopeLabel}
           onClose={closeBatchModal}
           onAppendProfiles={(created) =>
             updateDraft((prev) => ({

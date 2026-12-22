@@ -1,5 +1,6 @@
 import { Alert } from '@mui/material'
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 import { useResourceCatalog } from '@/hooks/use-resource-catalog'
 import { getProxyConflictPorts } from '@/services/cmds'
@@ -14,6 +15,7 @@ const bannerStyle = {
 } as const
 
 const ProxyWarning = () => {
+  const { t } = useTranslation()
   const [ports, setPorts] = useState<number[]>([])
   useEffect(() => {
     let active = true
@@ -30,13 +32,15 @@ const ProxyWarning = () => {
   if (!ports.length) return null
   return (
     <Alert severity="warning" sx={bannerStyle} onClose={() => setPorts([])}>
-      本机端口 {ports.join('、')} 正在使用。若同时运行了其他 Clash
-      客户端，请关闭其系统代理，避免代理设置被覆盖。
+      {t('layout.components.navigation.anchor.notices.portConflict', {
+        ports: ports.join(', '),
+      })}
     </Alert>
   )
 }
 
 const AnnouncementBar = () => {
+  const { t } = useTranslation()
   const { data } = useResourceCatalog()
   const notice = data?.catalog.announcement
   const [dismissed, setDismissed] = useState(() => {
@@ -69,7 +73,11 @@ const AnnouncementBar = () => {
   }
   return (
     <Alert severity="info" role="status" sx={bannerStyle} onClose={dismiss}>
-      <strong>{notice.kind === 'version' ? '版本提醒' : '公告'}</strong>
+      <strong>
+        {notice.kind === 'version'
+          ? t('layout.components.navigation.anchor.notices.versionAlert')
+          : t('layout.components.navigation.anchor.notices.announcement')}
+      </strong>
       {' · '}
       {notice.message}
     </Alert>

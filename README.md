@@ -6,7 +6,7 @@
 
 让 Claude Code 走美国住宅代理，浏览器使用日本出口，其他应用沿用原来的网络。AnchorIP 基于 Clash Verge Rev 和 Mihomo，保留订阅、节点、策略组、规则、连接与日志，并提供固定专线、按应用分流和出口监测。
 
-**[下载 Windows x64 V2.3.2 安装包](https://dl.anchor-ip.cc/releases/2.3.2/AnchorIP_2.3.2_x64-setup.exe)**　·　[macOS V2.1.0](https://anchor-ip.cc/download/)　·　[官网](https://anchor-ip.cc/)　·　[快速上手](https://anchor-ip.cc/guide/)　·　[版本记录](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases)
+**[下载 Windows x64 V2.4.0 安装包](https://dl.anchor-ip.cc/releases/2.4.0/AnchorIP_2.4.0_x64-setup.exe)**　·　[macOS V2.1.0](https://anchor-ip.cc/download/)　·　[官网](https://anchor-ip.cc/)　·　[快速上手](https://anchor-ip.cc/guide/)　·　[版本记录](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases)
 
 > 客户端免费开源，需要自备订阅或代理资源。已有账号可以直接使用。[看看还缺什么](https://anchor-ip.cc/#prepare)
 
@@ -18,7 +18,7 @@
 
 | 系统 | 官网直连 | 版本与校验 |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [V2.3.2 安装程序](https://dl.anchor-ip.cc/releases/2.3.2/AnchorIP_2.3.2_x64-setup.exe) | [GitHub 发行页](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.3.2) |
+| Windows 10 / 11 x64 | [V2.4.0 安装程序](https://dl.anchor-ip.cc/releases/2.4.0/AnchorIP_2.4.0_x64-setup.exe) | [GitHub 发行页](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.4.0) |
 | macOS Apple Silicon | [V2.1.0 DMG](https://dl.anchor-ip.cc/releases/2.1.0/AnchorIP_2.1.0_aarch64.dmg) | [Mac 安装指南](https://anchor-ip.cc/macos-fixed-ip/) |
 | macOS Intel | [V2.1.0 DMG](https://dl.anchor-ip.cc/releases/2.1.0/AnchorIP_2.1.0_x64.dmg) | [SHA-256 校验](https://anchor-ip.cc/download/#checks) |
 

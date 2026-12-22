@@ -17,6 +17,7 @@ import { useMemoryData } from '@/hooks/use-memory-data'
 import { useTrafficData } from '@/hooks/use-traffic-data'
 import { useVerge } from '@/hooks/use-verge'
 import { useVisibility } from '@/hooks/use-visibility'
+import { useBi } from '@/services/anchor-i18n'
 import parseTraffic from '@/utils/parse-traffic'
 
 import { TrafficGraph, type TrafficRef } from './traffic-graph'
@@ -79,6 +80,7 @@ const unitStyle: Pick<TypographyProps, 'component' | 'color' | 'sx'> = {
 }
 
 export function TrafficBar() {
+  const bi = useBi()
   const { pathname, search } = useLocation()
   const { verge } = useVerge()
   const port = useDisplayedMixedPort()
@@ -88,8 +90,17 @@ export function TrafficBar() {
   if (home && new URLSearchParams(search).get('demo') === '1')
     return (
       <footer className="flight-footer demo-footer">
-        <b>本地演示</b>仅模拟线路、IP 和流量，不接管应用网络
-        <span>离开概览与应用调度后结束</span>
+        <b>{bi('本地演示', 'Local Demo')}</b>
+        {bi(
+          '仅模拟线路、IP 和流量，不接管应用网络',
+          ' Simulates routes, IPs, and traffic only; does not modify real network traffic',
+        )}
+        <span>
+          {bi(
+            '离开概览与应用调度后结束',
+            'Ends when leaving Cockpit or Application Dispatch',
+          )}
+        </span>
       </footer>
     )
   const stats = home && new URLSearchParams(search).get('view') === 'traffic'
@@ -102,9 +113,11 @@ export function TrafficBar() {
   return (
     <footer className="flight-footer">
       <LayoutTraffic />
-      <span>本地端口 {home && masked ? '••••' : port || '—'}</span>
+      <span>
+        {bi('本地端口', 'Local Port')} {home && masked ? '••••' : port || '—'}
+      </span>
       <button onClick={() => void navigate(stats ? '/' : '/?view=traffic')}>
-        {stats ? '返回概览' : '流量统计'} ›
+        {stats ? bi('返回概览', 'Back to Cockpit') : bi('流量统计', 'Traffic Stats')} ›
       </button>
     </footer>
   )

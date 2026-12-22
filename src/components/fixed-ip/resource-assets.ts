@@ -1,5 +1,6 @@
 import useSWR, { mutate as swrMutate } from 'swr'
 
+import { bi } from '@/services/anchor-i18n'
 import type { FixedIpConfig } from '@/services/cmds'
 import { configuredLines } from '@/utils/connection-route'
 
@@ -171,13 +172,17 @@ export function classifyExpiry(days: number | null): {
   urgency: ExpiryUrgency
   label: string
 } {
-  if (days === null) return { urgency: 'none', label: '未设到期日' }
-  if (days < 0) return { urgency: 'expired', label: `已过期 ${Math.abs(days)} 天` }
-  if (days === 0) return { urgency: 'day1', label: '今日到期' }
-  if (days <= 1) return { urgency: 'day1', label: '剩余 1 天' }
-  if (days <= 3) return { urgency: 'day3', label: `剩余 ${days} 天` }
-  if (days <= 7) return { urgency: 'day7', label: `剩余 ${days} 天` }
-  return { urgency: 'ok', label: `剩余 ${days} 天` }
+  if (days === null) return { urgency: 'none', label: bi('未设到期日', 'No expiry') }
+  if (days < 0)
+    return {
+      urgency: 'expired',
+      label: bi(`已过期 ${Math.abs(days)} 天`, `Expired ${Math.abs(days)}d ago`),
+    }
+  if (days === 0) return { urgency: 'day1', label: bi('今日到期', 'Expires today') }
+  if (days <= 1) return { urgency: 'day1', label: bi('剩余 1 天', '1d left') }
+  if (days <= 3) return { urgency: 'day3', label: bi(`剩余 ${days} 天`, `${days}d left`) }
+  if (days <= 7) return { urgency: 'day7', label: bi(`剩余 ${days} 天`, `${days}d left`) }
+  return { urgency: 'ok', label: bi(`剩余 ${days} 天`, `${days}d left`) }
 }
 
 /**
@@ -200,8 +205,8 @@ export function extractProfileExpiryAssets(
     items.push({
       id: `profile_auto_${p.uid}`,
       kind: 'airport',
-      name: p.name || '机场订阅',
-      provider: '订阅自动读取',
+      name: p.name || bi('机场订阅', 'Subscription'),
+      provider: bi('订阅自动读取', 'Auto-read from subscription'),
       expiresAt: formatLocalIsoDate(d),
       expiresAtMs: ms,
       currency: 'CNY',

@@ -9,12 +9,12 @@ use crate::core::vps_deploy::{VpsDeployRequest, VpsDeployResult, VpsMaintainRequ
 use crate::core::{CoreManager, handle};
 use crate::feat;
 use clash_verge_config_render::{
-    FixedIpConfig, PresetCategory, ProtectedRouteImpact, RouteQuery, RouteSimulationResult,
-    apply_fixed_ip_chain_with_options, audit_protected_routes, preset_categories, render_preview_yaml_with_presets,
-    sanitize_domain, simulate_route, strip_anchor_generated_rules_for,
+    FixedIpConfig, HopEndpoint, PresetCategory, ProtectedRouteImpact, RouteQuery, RouteSimulationResult,
+    apply_fixed_ip_chain_with_options, audit_protected_routes, fixed_ip::FirstHopRegionSelection, preset_categories,
+    render_preview_yaml_with_presets, sanitize_domain, simulate_route, strip_anchor_generated_rules_for,
 };
 use clash_verge_logging::{Type, logging};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 use tauri::AppHandle;
 
@@ -261,6 +261,11 @@ pub async fn diagnose_fixed_ip_chain(
         if after != expected || current != entry {
             return Err(route_changed());
         }
+        if let Some(entry_name) = entry.as_deref()
+            && let Some(stage) = report.stages.iter_mut().find(|s| s.id == "entry_hop")
+        {
+            stage.detail = format!("当前经订阅中转节点「{entry_name}」转发。");
+        }
         if let Some(intel) = report.exit_intel.as_mut() {
             intel.sampled_entry = entry;
         }
@@ -479,13 +484,7 @@ async fn probe_path(
     } else {
         selected_proxy(revision, outbound).await?
     };
-    let entry_target = routes.dialers.get(outbound).and_then(|hop| {
-        if hop == "US_VPS_Jump" || hop.starts_with("AnchorIP_VPS_") {
-            routes.dialers.get(hop)
-        } else {
-            Some(hop)
-        }
-    });
+    let entry_target = entry_dialer_target(&routes, outbound);
     let entry = if let Some(target) = entry_target {
         let runtime = Config::runtime().await.data_arc();
         let mihomo = handle::Handle::mihomo();
@@ -793,6 +792,7 @@ pub async fn set_fixed_ip_lock_pause(
     observed_ip: Option<String>,
     expected_region: Option<String>,
     observed_region: Option<String>,
+    expected_paused_at: Option<i64>,
 ) -> CmdResult<Vec<fixed_ip::FixedIpLockPause>> {
     let line_id = if profile_id.trim().is_empty() {
         "main".to_owned()
@@ -808,12 +808,18 @@ pub async fn set_fixed_ip_lock_pause(
             "固定专线总开关未启用，跳过记录锁定暂停",
         ));
     }
+    if !paused && let Err(stale_msg) = fixed_ip::check_resume_not_stale(&line_id, expected_paused_at) {
+        drop(lock);
+        return Err(super::coded_error(
+            "FIXED_IP_LOCK_STALE_RESUME",
+            format!("检测到更新的暂停记录，已忽略过期恢复请求（{stale_msg}）"),
+        ));
+    }
     let was_paused = fixed_ip::is_line_paused(&line_id);
-    let previous_entry = fixed_ip::list_lock_pauses()
-        .into_iter()
-        .find(|item| item.profile_id == line_id);
+    let previous_snapshot = fixed_ip::snapshot_lock_pauses();
+    let previous_entry = previous_snapshot.get(&line_id).cloned();
 
-    let updated = if paused {
+    let (updated, persist_err) = if paused {
         fixed_ip::set_line_lock_pause(fixed_ip::FixedIpLockPause {
             profile_id: line_id.clone(),
             paused_at: chrono::Utc::now().timestamp_millis(),
@@ -825,10 +831,23 @@ pub async fn set_fixed_ip_lock_pause(
             observed_ip: observed_ip.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
             expected_region: expected_region.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
             observed_region: observed_region.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            recovery_pending: false,
+            persist_error: None,
         })
     } else {
         fixed_ip::clear_line_lock_pause(&line_id)
     };
+
+    // Fail-closed on resume: never unlock the core if updating the persisted pause file failed.
+    // Restore in-memory state so kernel, memory, disk file, and UI remain strictly consistent.
+    if !paused && let Some(err_msg) = persist_err {
+        fixed_ip::restore_lock_pauses_in_memory_only(previous_snapshot);
+        drop(lock);
+        return Err(super::coded_error(
+            "FIXED_IP_LOCK_PERSIST_FAILED",
+            format!("更新本地暂停记录文件失败，已保持专线暂停以确保状态一致：{err_msg}"),
+        ));
+    }
 
     if cfg.enabled && was_paused != paused {
         let mut apply_res = CoreManager::global().update_config_forced().await;
@@ -845,9 +864,9 @@ pub async fn set_fixed_ip_lock_pause(
             }
             other => {
                 if let Some(prev) = previous_entry {
-                    fixed_ip::set_line_lock_pause(prev);
+                    let _ = fixed_ip::set_line_lock_pause(prev);
                 } else {
-                    fixed_ip::clear_line_lock_pause(&line_id);
+                    let _ = fixed_ip::clear_line_lock_pause(&line_id);
                 }
                 let needs_resync = matches!(other, Err(_))
                     || matches!(
@@ -879,6 +898,550 @@ pub async fn set_fixed_ip_lock_pause(
 
     drop(lock);
     Ok(updated)
+}
+
+fn entry_dialer_target<'a>(routes: &'a exit_probe::ExitRoutes, outbound: &str) -> Option<&'a str> {
+    routes.dialers.get(outbound).and_then(|hop| {
+        if hop == "US_VPS_Jump" || hop.starts_with("AnchorIP_VPS_") {
+            routes.dialers.get(hop).map(String::as_str)
+        } else {
+            Some(hop.as_str())
+        }
+    })
+}
+
+fn normalize_opt_upper(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase)
+}
+
+fn canonical_first_hop_pool(pool: Option<&[FirstHopRegionSelection]>) -> Vec<(String, Vec<String>)> {
+    let mut rows: Vec<(String, Vec<String>)> = pool
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|item| {
+            let region = item.region.trim().to_ascii_uppercase();
+            if region.is_empty() {
+                return None;
+            }
+            let mut nodes: Vec<String> = item
+                .nodes
+                .iter()
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+                .collect();
+            nodes.sort();
+            nodes.dedup();
+            Some((region, nodes))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+fn normalized_hop_endpoint(ep: &HopEndpoint) -> (clash_verge_config_render::HopProxyType, String, u16, String, String, bool) {
+    (
+        ep.proxy_type,
+        ep.server.trim().to_ascii_lowercase(),
+        ep.port,
+        ep.username.as_deref().unwrap_or_default().trim().to_owned(),
+        ep.password.as_deref().unwrap_or_default().to_owned(),
+        ep.udp,
+    )
+}
+
+fn load_balance_members_for_group(
+    view: &clash_verge_proxy_view::ProxyViewV1,
+    group_name: &str,
+) -> Option<Vec<String>> {
+    use clash_verge_proxy_view::ProxyMemberRef;
+    let group = view.groups.iter().find(|g| g.name.as_str() == group_name)?;
+    if group.proxy_type != "LoadBalance" {
+        return None;
+    }
+    let mut members: Vec<String> = group
+        .members
+        .iter()
+        .map(|m| match m {
+            ProxyMemberRef::Group { name }
+            | ProxyMemberRef::Node { name, .. }
+            | ProxyMemberRef::Unresolved { name, .. } => name.to_string(),
+        })
+        .collect();
+    members.sort();
+    members.dedup();
+    Some(members)
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedSwapRoute {
+    pub revision: String,
+    pub outbound: String,
+    pub use_three_hop: bool,
+    pub skip_vps_hop: bool,
+    pub local_port: Option<u16>,
+    pub first_hop_target: String,
+    pub first_hop_region: Option<String>,
+    pub first_hop_pool: Option<Vec<FirstHopRegionSelection>>,
+    pub vps: HopEndpoint,
+    pub residential: HopEndpoint,
+    pub dialer_target: Option<String>,
+    pub sampled_entry: Option<String>,
+    pub load_balance_members: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmFixedIpExitSwapRequest {
+    pub profile_id: String,
+    pub expected_paused_at: i64,
+    pub new_locked_exit_ip: Option<String>,
+    pub new_locked_exit_region: Option<String>,
+    pub expected_route: Option<ExpectedSwapRoute>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmFixedIpExitSwapResult {
+    pub config: FixedIpConfig,
+    pub pauses: Vec<fixed_ip::FixedIpLockPause>,
+}
+
+pub(crate) fn verify_expected_swap_route(
+    cfg: &FixedIpConfig,
+    line_id: &str,
+    routes: &exit_probe::ExitRoutes,
+    view: Option<&clash_verge_proxy_view::ProxyViewV1>,
+    expected: &ExpectedSwapRoute,
+) -> std::result::Result<(), (&'static str, String)> {
+    let resolved = cfg.resolved_line_proxy_names();
+    let Some((_, current_outbound)) = resolved.get(line_id) else {
+        return Err(("FIXED_IP_LINE_NOT_FOUND", format!("未找到已启用的专线：{line_id}")));
+    };
+    if expected.outbound.trim() != current_outbound.as_str() {
+        return Err((
+            "EXIT_ROUTE_CHANGED",
+            "专线出站标识已变更，请重新双源检测后再确认恢复".to_owned(),
+        ));
+    }
+    if expected.revision.trim() != routes.revision {
+        return Err((
+            "EXIT_ROUTE_CHANGED",
+            "运行配置版本已变更，请重新双源检测后再确认恢复".to_owned(),
+        ));
+    }
+
+    let (use_three_hop, skip_vps_hop, local_port, first_hop_target, first_hop_region, first_hop_pool, vps, residential) =
+        if line_id == "main" {
+            (
+                cfg.use_three_hop,
+                cfg.skip_vps_hop,
+                cfg.local_port,
+                cfg.first_hop_target.as_str(),
+                cfg.first_hop_region.as_deref(),
+                cfg.first_hop_pool.as_deref(),
+                &cfg.vps,
+                &cfg.residential,
+            )
+        } else {
+            let Some(extra) = cfg.extra_profiles.iter().find(|p| p.id == line_id) else {
+                return Err(("FIXED_IP_LINE_NOT_FOUND", format!("未找到专线：{line_id}")));
+            };
+            (
+                extra.use_three_hop,
+                extra.skip_vps_hop,
+                extra.local_port,
+                extra.first_hop_target.as_str(),
+                extra.first_hop_region.as_deref(),
+                extra.first_hop_pool.as_deref(),
+                &extra.vps,
+                &extra.residential,
+            )
+        };
+
+    if use_three_hop != expected.use_three_hop
+        || skip_vps_hop != expected.skip_vps_hop
+        || local_port != expected.local_port
+        || (!skip_vps_hop && normalized_hop_endpoint(vps) != normalized_hop_endpoint(&expected.vps))
+        || normalized_hop_endpoint(residential) != normalized_hop_endpoint(&expected.residential)
+    {
+        return Err((
+            "EXIT_ROUTE_CHANGED",
+            "专线拓扑、端口或代理配置已变更，请重新双源检测后再确认恢复".to_owned(),
+        ));
+    }
+
+    let current_dialer = entry_dialer_target(routes, current_outbound).map(str::to_owned);
+    let expected_dialer = expected
+        .dialer_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if current_dialer != expected_dialer {
+        return Err((
+            "EXIT_ROUTE_CHANGED",
+            "专线中转代理组已变更，请重新双源检测后再确认恢复".to_owned(),
+        ));
+    }
+
+    if use_three_hop {
+        if first_hop_target.trim() != expected.first_hop_target.trim()
+            || normalize_opt_upper(first_hop_region) != normalize_opt_upper(expected.first_hop_region.as_deref())
+            || canonical_first_hop_pool(first_hop_pool) != canonical_first_hop_pool(expected.first_hop_pool.as_deref())
+        {
+            return Err((
+                "EXIT_ROUTE_CHANGED",
+                "订阅中转入口或优选池配置已变更，请重新双源检测后再确认恢复".to_owned(),
+            ));
+        }
+
+        let Some(dialer) = current_dialer.as_deref() else {
+            return Err((
+                "EXIT_ENTRY_BLOCKED",
+                "当前专线缺少有效中转入口，无法确认恢复".to_owned(),
+            ));
+        };
+        let Some(proxy_view) = view else {
+            return Err((
+                "EXIT_ROUTE_CHANGED",
+                "当前无法核对实时中转节点状态，请重新检测后再试".to_owned(),
+            ));
+        };
+        let Some(live_entry) = exit_probe::active_entry(proxy_view, dialer) else {
+            return Err((
+                "EXIT_ENTRY_BLOCKED",
+                "当前中转节点不可用或指向直连/拦截，请切换中转并重新检测".to_owned(),
+            ));
+        };
+        let expected_entry = expected
+            .sampled_entry
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if expected_entry != Some(live_entry.as_str()) {
+            return Err((
+                "EXIT_ROUTE_CHANGED",
+                "中转节点在检测后发生切换，请基于最新中转重新双源检测后再确认恢复".to_owned(),
+            ));
+        }
+        let live_lb_members = load_balance_members_for_group(proxy_view, &live_entry);
+        let expected_lb_members = expected.load_balance_members.as_ref().map(|items| {
+            let mut sorted: Vec<String> = items
+                .iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            sorted.sort();
+            sorted.dedup();
+            sorted
+        });
+        if live_lb_members != expected_lb_members {
+            return Err((
+                "EXIT_ROUTE_CHANGED",
+                "负载均衡中转候选池已发生变化，请重新双源检测后再确认恢复".to_owned(),
+            ));
+        }
+    } else if expected
+        .sampled_entry
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err((
+            "EXIT_ROUTE_CHANGED",
+            "专线已从三跳切换为直连拓扑，请重新双源检测后再确认恢复".to_owned(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Atomically updates the locked exit baseline (if provided) and clears the lock pause
+/// inside a single config-write critical section. Any disk or core failure rolls back
+/// `fixed_ip.yaml`, `fixed_ip_lock_pauses.json`, in-memory state, and Mihomo core.
+#[tauri::command]
+#[specta::specta]
+pub async fn confirm_fixed_ip_exit_swap(
+    request: ConfirmFixedIpExitSwapRequest,
+) -> CmdResult<ConfirmFixedIpExitSwapResult> {
+    let line_id = if request.profile_id.trim().is_empty() {
+        "main".to_owned()
+    } else {
+        request.profile_id.trim().to_owned()
+    };
+
+    let lock = Config::lock_config_write().await;
+    fixed_ip::ensure_readable().with_error_code("FIXED_IP_READ_FAILED")?;
+
+    let previous_cfg = (**Config::fixed_ip().await.latest_arc()).clone();
+    if !previous_cfg.enabled {
+        drop(lock);
+        return Err(super::coded_error(
+            "FIXED_IP_INACTIVE",
+            "固定专线总开关未启用，无法执行确认更换与恢复",
+        ));
+    }
+    let line_ready = if line_id == "main" {
+        previous_cfg.is_ready()
+    } else {
+        previous_cfg
+            .extra_profiles
+            .iter()
+            .any(|p| p.id == line_id && p.enabled && p.is_ready())
+    };
+    if !line_ready {
+        drop(lock);
+        return Err(super::coded_error(
+            "FIXED_IP_LINE_NOT_FOUND",
+            format!("未找到已启用的固定专线：{line_id}"),
+        ));
+    }
+
+    let previous_pauses = fixed_ip::snapshot_lock_pauses();
+    match previous_pauses.get(&line_id) {
+        Some(active) if active.paused_at == request.expected_paused_at => {}
+        Some(active) => {
+            drop(lock);
+            return Err(super::coded_error(
+                "FIXED_IP_LOCK_STALE_RESUME",
+                format!(
+                    "检测到更新的暂停记录（预期 {}，当前 {}），请重新核验后再确认恢复",
+                    request.expected_paused_at, active.paused_at
+                ),
+            ));
+        }
+        None => {
+            drop(lock);
+            return Err(super::coded_error(
+                "FIXED_IP_LOCK_STALE_RESUME",
+                "该专线当前未处于锁定暂停状态，已取消此次恢复操作",
+            ));
+        }
+    }
+
+    if let Some(ref expected_route) = request.expected_route {
+        let routes = get_exit_routes().await?;
+        let view_opt = if expected_route.use_three_hop {
+            let runtime = Config::runtime().await.data_arc();
+            let mihomo = handle::Handle::mihomo();
+            let loaded = feat::proxy_view::load_proxy_view(
+                runtime.config.as_ref(),
+                mihomo.get_proxies(),
+                mihomo.get_proxy_providers(),
+            )
+            .await
+            .map_err(|err| {
+                super::coded_error(
+                    "EXIT_ROUTE_CHANGED",
+                    format!("核对当前中转节点状态失败，请重新检测后再确认：{err}"),
+                )
+            })?;
+            Some(loaded)
+        } else {
+            None
+        };
+        if let Err((code, msg)) =
+            verify_expected_swap_route(&previous_cfg, &line_id, &routes, view_opt.as_ref(), expected_route)
+        {
+            drop(lock);
+            return Err(super::coded_error(code, msg));
+        }
+    }
+
+    let new_ip = match request.new_locked_exit_ip.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(ip) => {
+            if ip.parse::<std::net::IpAddr>().is_err() {
+                drop(lock);
+                return Err(super::coded_error(
+                    "FIXED_IP_INVALID_CONFIG",
+                    format!("新锁定出口 IP 格式无效：{ip}"),
+                ));
+            }
+            Some(ip.to_owned())
+        }
+    };
+    let new_region = match request.new_locked_exit_region.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(region) => {
+            if region.chars().any(|c| c.is_control()) {
+                drop(lock);
+                return Err(super::coded_error(
+                    "FIXED_IP_INVALID_CONFIG",
+                    "新锁定地区格式无效",
+                ));
+            }
+            Some(region.to_owned())
+        }
+    };
+
+    let mut next_cfg = previous_cfg.clone();
+    if new_ip.is_some() || new_region.is_some() {
+        if line_id == "main" {
+            if let Some(ip) = new_ip {
+                next_cfg.locked_exit_ip = Some(ip);
+            }
+            if let Some(region) = new_region {
+                next_cfg.locked_exit_region = Some(region);
+            }
+        } else if let Some(extra) = next_cfg.extra_profiles.iter_mut().find(|p| p.id == line_id) {
+            if let Some(ip) = new_ip {
+                extra.locked_exit_ip = Some(ip);
+            }
+            if let Some(region) = new_region {
+                extra.locked_exit_region = Some(region);
+            }
+        }
+    }
+
+    let cfg_changed = next_cfg != previous_cfg;
+    if cfg_changed {
+        fixed_ip::validate_fixed_ip_config(&next_cfg).with_error_code("FIXED_IP_INVALID_CONFIG")?;
+        fixed_ip::check_new_ports(&next_cfg, &previous_cfg).with_error_code("FIXED_IP_PORT_CONFLICT")?;
+    }
+    let snapshot = if cfg_changed {
+        crate::core::recovery::before_change(&previous_cfg, &next_cfg, false)
+            .await
+            .with_error_code("FIXED_IP_READ_FAILED")?
+    } else {
+        None
+    };
+
+    struct RuntimeExitSwapOps {
+        cfg_changed: bool,
+    }
+
+    impl fixed_ip::ExitSwapTxOps for RuntimeExitSwapOps {
+        fn ensure_corrupt_pause_backup_ready(&mut self) -> std::result::Result<(), String> {
+            fixed_ip::ensure_runtime_corrupt_pause_backup_ready()
+        }
+
+        async fn write_config(&mut self, cfg: &FixedIpConfig) -> std::result::Result<(), String> {
+            fixed_ip::write_fixed_ip_yaml(cfg).await.map_err(|err| format!("{err:#}"))
+        }
+
+        fn persist_pauses(
+            &mut self,
+            pauses: &std::collections::BTreeMap<String, fixed_ip::FixedIpLockPause>,
+        ) -> std::result::Result<(), String> {
+            fixed_ip::persist_lock_pauses_snapshot(pauses)
+        }
+
+        async fn apply_memory_state(
+            &mut self,
+            cfg: Option<&FixedIpConfig>,
+            pauses: std::collections::BTreeMap<String, fixed_ip::FixedIpLockPause>,
+        ) {
+            if self.cfg_changed
+                && let Some(next) = cfg
+            {
+                let draft = Config::fixed_ip().await;
+                draft.edit_draft(|current| *current = next.clone());
+                draft.apply();
+            }
+            fixed_ip::restore_lock_pauses_in_memory_only(pauses);
+        }
+
+        async fn apply_core(&mut self) -> std::result::Result<(), fixed_ip::CoreApplyFailure> {
+            let mut apply_res = CoreManager::global().update_config_forced().await;
+            if matches!(apply_res, Ok(crate::core::validate::ValidationOutcome::Busy)) {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                apply_res = CoreManager::global().update_config_forced().await;
+            }
+            match apply_res {
+                Ok(outcome) if outcome.is_valid() => Ok(()),
+                Ok(outcome) => {
+                    let needs_resync = !matches!(
+                        outcome,
+                        crate::core::validate::ValidationOutcome::Invalid { .. }
+                            | crate::core::validate::ValidationOutcome::Busy
+                            | crate::core::validate::ValidationOutcome::Skipped { .. }
+                    );
+                    Err(fixed_ip::CoreApplyFailure {
+                        message: outcome.to_string(),
+                        needs_resync,
+                    })
+                }
+                Err(err) => Err(fixed_ip::CoreApplyFailure {
+                    message: format!("{err:#}"),
+                    needs_resync: true,
+                }),
+            }
+        }
+
+        async fn resync_core_after_rollback(&mut self) -> std::result::Result<(), String> {
+            let mut rb_res = CoreManager::global().update_config_forced().await;
+            if matches!(rb_res, Ok(crate::core::validate::ValidationOutcome::Busy)) {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                rb_res = CoreManager::global().update_config_forced().await;
+            }
+            match rb_res {
+                Ok(outcome) if outcome.is_valid() => Ok(()),
+                Ok(outcome) => {
+                    let msg = outcome.to_string();
+                    logging!(
+                        warn,
+                        Type::Config,
+                        "Fixed IP exit-swap rollback core reload rejected: {msg}"
+                    );
+                    Err(msg)
+                }
+                Err(rb_err) => {
+                    let msg = format!("{rb_err:#}");
+                    logging!(
+                        warn,
+                        Type::Config,
+                        "Fixed IP exit-swap rollback core reload failed: {msg}"
+                    );
+                    Err(msg)
+                }
+            }
+        }
+    }
+
+    let mut ops = RuntimeExitSwapOps { cfg_changed };
+    match fixed_ip::execute_exit_swap_transaction(
+        &line_id,
+        request.expected_paused_at,
+        &previous_cfg,
+        &next_cfg,
+        &previous_pauses,
+        &mut ops,
+    )
+    .await
+    {
+        Ok((committed_cfg, next_pauses)) => {
+            if cfg_changed {
+                fixed_ip::commit_fixed_ip_recovery_snapshots(&committed_cfg, snapshot).await;
+            }
+            handle::Handle::refresh_clash();
+            let pauses: Vec<fixed_ip::FixedIpLockPause> = next_pauses.into_values().collect();
+            drop(lock);
+            Ok(ConfirmFixedIpExitSwapResult {
+                config: committed_cfg,
+                pauses,
+            })
+        }
+        Err(tx_err) => {
+            if let fixed_ip::ExitSwapTxError::IncompleteRollback {
+                ref primary_error,
+                ref rollback_errors,
+            } = tx_err
+            {
+                logging!(
+                    warn,
+                    Type::Config,
+                    "Fixed IP exit-swap rollback incomplete (primary={primary_error}; rollback={})",
+                    rollback_errors.join("; ")
+                );
+            }
+            drop(lock);
+            Err(super::coded_error(tx_err.code(), tx_err.message()))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -1031,4 +1594,199 @@ pub(crate) async fn bind_domain_to_fixed_ip_line(
         ..Default::default()
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clash_verge_proxy_view::{
+        ProxyCapabilities, ProxyGroupView, ProxyMemberRef, ProxyNodeSource, ProxyNodeView, ProxyViewOrderSource,
+        ProxyViewProviderState, ProxyViewV1,
+    };
+    use std::collections::BTreeMap;
+
+    fn sample_caps() -> ProxyCapabilities {
+        ProxyCapabilities {
+            udp: true,
+            xudp: false,
+            tfo: false,
+            mptcp: false,
+            smux: false,
+        }
+    }
+
+    fn sample_view(selector_now: &str, lb_members: &[&str]) -> ProxyViewV1 {
+        let mut records = BTreeMap::new();
+        for name in ["JP-01", "KR-01", "US-01", "US-02"] {
+            records.insert(
+                name.into(),
+                ProxyNodeView {
+                    record_id: name.into(),
+                    name: name.into(),
+                    proxy_type: "Shadowsocks".into(),
+                    history: Vec::new(),
+                    id: None,
+                    hidden: None,
+                    icon: None,
+                    test_url: None,
+                    capabilities: sample_caps(),
+                    source: ProxyNodeSource::Core {
+                        proxy_name: name.into(),
+                    },
+                },
+            );
+        }
+        let selector_members = ["JP-01", "KR-01", "DIRECT"]
+            .into_iter()
+            .map(|n| ProxyMemberRef::Node {
+                name: n.into(),
+                record_id: n.into(),
+            })
+            .collect();
+        let lb_group_members = lb_members
+            .iter()
+            .map(|n| ProxyMemberRef::Node {
+                name: (*n).into(),
+                record_id: (*n).into(),
+            })
+            .collect();
+        ProxyViewV1 {
+            schema_version: 1,
+            order_source: ProxyViewOrderSource::Runtime,
+            provider_state: ProxyViewProviderState::Ready,
+            global: None,
+            direct: None,
+            groups: vec![
+                ProxyGroupView {
+                    name: "PROXY".into(),
+                    proxy_type: "Selector".into(),
+                    now: Some(selector_now.into()),
+                    fixed: None,
+                    hidden: Some(false),
+                    icon: None,
+                    test_url: None,
+                    capabilities: sample_caps(),
+                    members: selector_members,
+                    history: Vec::new(),
+                },
+                ProxyGroupView {
+                    name: "LB_POOL".into(),
+                    proxy_type: "LoadBalance".into(),
+                    now: None,
+                    fixed: None,
+                    hidden: Some(false),
+                    icon: None,
+                    test_url: None,
+                    capabilities: sample_caps(),
+                    members: lb_group_members,
+                    history: Vec::new(),
+                },
+            ],
+            records,
+            standalone: Vec::new(),
+            providers: Vec::new(),
+        }
+    }
+
+    fn make_routes(revision: &str, dialer: &str) -> exit_probe::ExitRoutes {
+        let mut dialers = BTreeMap::new();
+        dialers.insert("Residential_ISP".to_owned(), dialer.to_owned());
+        exit_probe::ExitRoutes {
+            revision: revision.to_owned(),
+            dialers,
+            safe_groups: vec!["PROXY".to_owned()],
+            targets: vec!["Residential_ISP".to_owned()],
+        }
+    }
+
+    #[test]
+    fn verify_expected_swap_route_rejects_transit_pool_revision_and_entry_changes() {
+        let mut cfg = FixedIpConfig::default();
+        cfg.enabled = true;
+        cfg.use_three_hop = true;
+        cfg.skip_vps_hop = true;
+        cfg.first_hop_target = "PROXY".to_owned();
+        cfg.first_hop_pool = Some(vec![FirstHopRegionSelection {
+            region: "JP".to_owned(),
+            nodes: vec!["JP-01".to_owned()],
+        }]);
+        cfg.local_port = Some(18101);
+        cfg.residential.server = "203.0.113.18".to_owned();
+        cfg.residential.port = 8443;
+
+        let routes = make_routes("rev-1", "PROXY");
+        let jp_view = sample_view("JP-01", &["US-01", "US-02"]);
+        let expected = ExpectedSwapRoute {
+            revision: "rev-1".to_owned(),
+            outbound: "Residential_ISP".to_owned(),
+            use_three_hop: true,
+            skip_vps_hop: true,
+            local_port: Some(18101),
+            first_hop_target: "PROXY".to_owned(),
+            first_hop_region: None,
+            first_hop_pool: cfg.first_hop_pool.clone(),
+            vps: cfg.vps.clone(),
+            residential: cfg.residential.clone(),
+            dialer_target: Some("PROXY".to_owned()),
+            sampled_entry: Some("JP-01".to_owned()),
+            load_balance_members: None,
+        };
+
+        assert!(verify_expected_swap_route(&cfg, "main", &routes, Some(&jp_view), &expected).is_ok());
+
+        // Switching transit from JP-01 to KR-01 after probing MUST be rejected.
+        let kr_view = sample_view("KR-01", &["US-01", "US-02"]);
+        assert_eq!(
+            verify_expected_swap_route(&cfg, "main", &routes, Some(&kr_view), &expected)
+                .unwrap_err()
+                .0,
+            "EXIT_ROUTE_CHANGED"
+        );
+
+        // Switching transit to blocked DIRECT MUST be rejected.
+        let direct_view = sample_view("DIRECT", &["US-01", "US-02"]);
+        assert_eq!(
+            verify_expected_swap_route(&cfg, "main", &routes, Some(&direct_view), &expected)
+                .unwrap_err()
+                .0,
+            "EXIT_ENTRY_BLOCKED"
+        );
+
+        // Changing revision or first_hop_pool MUST be rejected.
+        let rev2_routes = make_routes("rev-2", "PROXY");
+        assert_eq!(
+            verify_expected_swap_route(&cfg, "main", &rev2_routes, Some(&jp_view), &expected)
+                .unwrap_err()
+                .0,
+            "EXIT_ROUTE_CHANGED"
+        );
+
+        let mut changed_pool_cfg = cfg.clone();
+        changed_pool_cfg.first_hop_pool = Some(vec![FirstHopRegionSelection {
+            region: "KR".to_owned(),
+            nodes: vec!["KR-01".to_owned()],
+        }]);
+        assert_eq!(
+            verify_expected_swap_route(&changed_pool_cfg, "main", &routes, Some(&jp_view), &expected)
+                .unwrap_err()
+                .0,
+            "EXIT_ROUTE_CHANGED"
+        );
+
+        // LoadBalance member pool drift MUST be rejected.
+        let lb_routes = make_routes("rev-1", "LB_POOL");
+        let mut lb_expected = expected.clone();
+        lb_expected.dialer_target = Some("LB_POOL".to_owned());
+        lb_expected.sampled_entry = Some("LB_POOL".to_owned());
+        lb_expected.load_balance_members = Some(vec!["US-01".to_owned(), "US-02".to_owned()]);
+        assert!(verify_expected_swap_route(&cfg, "main", &lb_routes, Some(&jp_view), &lb_expected).is_ok());
+
+        let shrunk_lb_view = sample_view("JP-01", &["US-01"]);
+        assert_eq!(
+            verify_expected_swap_route(&cfg, "main", &lb_routes, Some(&shrunk_lb_view), &lb_expected)
+                .unwrap_err()
+                .0,
+            "EXIT_ROUTE_CHANGED"
+        );
+    }
 }

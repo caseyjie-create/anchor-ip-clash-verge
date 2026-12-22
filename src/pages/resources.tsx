@@ -33,6 +33,7 @@ import {
   inSetupOrder,
   useResourceCatalog,
 } from '@/hooks/use-resource-catalog'
+import { useBi } from '@/services/anchor-i18n'
 import { getFixedIpConfig, trackResourceEvent } from '@/services/cmds'
 import { errorDetail, showNotice } from '@/services/notice-service'
 import { openExternalUrl } from '@/utils/open-external-url'
@@ -58,12 +59,6 @@ const VALID_FILTERS = new Set<CategoryFilter>([
   'assets',
 ])
 
-const SOURCE_LABELS = {
-  remote: '云端最新',
-  cache: '本地缓存',
-  embedded: '内置目录',
-} as const
-
 const resolveTagColor = (style: string): 'success' | 'warning' | 'primary' => {
   if (style === 'success') return 'success'
   if (style === 'warning') return 'warning'
@@ -86,6 +81,46 @@ const ResourcesPage = ({
   initialCategory?: CategoryFilter
   onReturn?: () => void
 } = {}) => {
+  const bi = useBi()
+  const sourceLabels = {
+    remote: bi('云端最新', 'Cloud Latest'),
+    cache: bi('本地缓存', 'Local Cache'),
+    embedded: bi('内置目录', 'Built-in'),
+  } as const
+  const tagLabel = (tag: string) =>
+    tag === '稳定'
+      ? bi('稳定', 'Stable')
+      : tag === '便宜'
+        ? bi('便宜', 'Budget')
+        : tag === '国内友好'
+          ? bi('国内友好', 'CN-Friendly')
+          : tag
+  const categoryHeading = (id: string, title: string) => {
+    const clean = title.replace(/^[①②③]\s*/, '')
+    if (id === 'residential') return bi(clean, 'Static Residential IP')
+    if (id === 'vps') return bi(clean, 'Jump VPS')
+    if (id === 'airport') return bi(clean, 'Transit Subscriptions')
+    if (id === 'fingerprint') return bi(clean, 'Antidetect Browsers')
+    return clean
+  }
+  const paymentLabel = (method: string) => {
+    if (method === '支付宝') return bi('支付宝', 'Alipay')
+    if (method === '微信支付') return bi('微信支付', 'WeChat Pay')
+    if (method === '信用卡') return bi('信用卡', 'Credit Card')
+    if (method === '虚拟币' || method === '加密货币') return bi(method, 'Crypto')
+    return method
+  }
+  const providerCtaLabel = (ctaText: string) => {
+    const clean = ctaText.replace(/\s*↗\s*$/, '')
+    if (clean === '查看服务') return bi(clean, 'View Service')
+    if (clean.startsWith('查看 ')) {
+      return bi(clean, `View ${clean.slice(3)}`)
+    }
+    if (clean.startsWith('查看')) {
+      return bi(clean, `View ${clean.slice(2)}`)
+    }
+    return clean
+  }
   const [localCategory, setLocalCategory] = useState(initialCategory)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -141,15 +176,23 @@ const ResourcesPage = ({
       const fresh = await refresh()
       if (fresh.source !== 'remote') {
         showNotice.warning(
-          `暂时无法同步，继续显示${SOURCE_LABELS[fresh.source]}。`,
+          bi(
+            `暂时无法同步，继续显示${sourceLabels[fresh.source]}。`,
+            `Unable to sync right now; continuing with ${sourceLabels[fresh.source]}.`,
+          ),
         )
         return
       }
       showNotice.success(
-        `服务商目录已更新（版本 ${fresh.catalog.version} · ${SOURCE_LABELS[fresh.source]}）`,
+        bi(
+          `服务商目录已更新（版本 ${fresh.catalog.version} · ${sourceLabels[fresh.source]}）`,
+          `Provider directory updated (v${fresh.catalog.version} · ${sourceLabels[fresh.source]})`,
+        ),
       )
     } catch (err) {
-      showNotice.error(`刷新失败：${errorDetail(err)}`)
+      showNotice.error(
+        bi(`刷新失败：${errorDetail(err)}`, `Refresh failed: ${errorDetail(err)}`),
+      )
     } finally {
       setRefreshing(false)
     }
@@ -171,7 +214,9 @@ const ResourcesPage = ({
       ).catch(() => {})
     }
     void openExternalUrl(url).catch((err) => {
-      showNotice.error(`无法打开外部链接：${errorDetail(err)}`)
+      showNotice.error(
+        bi(`无法打开外部链接：${errorDetail(err)}`, `Cannot open URL: ${errorDetail(err)}`),
+      )
     })
   }
 
@@ -183,9 +228,13 @@ const ResourcesPage = ({
     }
     void writeText(coupon)
       .then(() => {
-        showNotice.success(`已复制优惠码：${coupon}`)
+        showNotice.success(bi(`已复制优惠码：${coupon}`, `Copied coupon: ${coupon}`))
       })
-      .catch(() => showNotice.error('复制失败，请手动复制优惠码'))
+      .catch(() =>
+        showNotice.error(
+          bi('复制失败，请手动复制优惠码', 'Copy failed; please copy the coupon manually'),
+        ),
+      )
   }
 
   const catalog = data?.catalog
@@ -224,7 +273,7 @@ const ResourcesPage = ({
 
   return (
     <BasePage
-      title="服务商推荐"
+      title={bi('服务商推荐', 'Providers & Assets')}
       header={
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Button
@@ -241,9 +290,9 @@ const ResourcesPage = ({
               handleFilterChange(activeFilter === 'assets' ? 'all' : 'assets')
             }
           >
-            已购资源与到期
+            {bi('已购资源与到期', 'My Resources & Expiry')}
             {urgentAssetCount > 0
-              ? ` (${urgentAssetCount} 项临期)`
+              ? bi(` (${urgentAssetCount} 项临期)`, ` (${urgentAssetCount} due)`)
               : assetSummary.items.length > 0
                 ? ` (${assetSummary.items.length})`
                 : ''}
@@ -261,7 +310,7 @@ const ResourcesPage = ({
             disabled={refreshing}
             onClick={() => void handleRefresh()}
           >
-            刷新推荐
+            {bi('刷新推荐', 'Refresh')}
           </Button>
           <Button
             size="small"
@@ -276,21 +325,23 @@ const ResourcesPage = ({
                       ? '/profile?import=url'
                       : activeFilter === 'fingerprint'
                         ? '/fixed-ip?tab=multi'
-                        : activeFilter === 'all' || activeFilter === 'assets'
-                          ? '/fixed-ip'
-                          : '/fixed-ip?step=' + activeFilter,
+                        : activeFilter === 'vps'
+                          ? '/fixed-ip?mode=three&step=vps'
+                          : activeFilter === 'residential'
+                            ? '/fixed-ip?step=residential'
+                            : '/fixed-ip?step=airport',
                   )
             }
           >
             {onReturn
-              ? '返回继续填写'
+              ? bi('返回继续填写', 'Back to Setup')
               : {
-                  airport: '导入订阅',
-                  vps: '填写跳板',
-                  residential: '填写住宅 IP',
-                  fingerprint: '去端口池批量配置',
-                  assets: '管理固定专线',
-                  all: '去配置固定专线',
+                  airport: bi('导入订阅', 'Import Sub'),
+                  vps: bi('填写跳板', 'Configure VPS'),
+                  residential: bi('填写住宅 IP', 'Add Static IP'),
+                  fingerprint: bi('去端口池批量配置', 'Open Port Pool'),
+                  assets: bi('管理固定专线', 'Manage Lines'),
+                  all: bi('去配置固定专线', 'Configure Fixed IP'),
                 }[activeFilter]}
           </Button>
         </Stack>
@@ -309,36 +360,45 @@ const ResourcesPage = ({
                 onClick={() => handleFilterChange('assets')}
                 sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
               >
-                查看到期资源
+                {bi('查看到期资源', 'View Expiring')}
               </Button>
             }
           >
             {assetSummary.expiredCount > 0
-              ? `你有 ${assetSummary.expiredCount} 项已购资源已过期`
-              : `你有 ${assetSummary.expiringCount} 项已购资源将在 7 天内到期`}
+              ? bi(
+                  `你有 ${assetSummary.expiredCount} 项已购资源已过期`,
+                  `${assetSummary.expiredCount} tracked resource(s) expired`,
+                )
+              : bi(
+                  `你有 ${assetSummary.expiringCount} 项已购资源将在 7 天内到期`,
+                  `${assetSummary.expiringCount} tracked resource(s) expire within 7 days`,
+                )}
             {assetSummary.expiredCount > 0 && assetSummary.expiringCount > 0
-              ? `，另有 ${assetSummary.expiringCount} 项即将到期`
+              ? bi(
+                  `，另有 ${assetSummary.expiringCount} 项即将到期`,
+                  ` and ${assetSummary.expiringCount} more expiring soon`,
+                )
               : ''}
-            ，点击右侧直接管理与续费。
+            {bi('，点击右侧直接管理与续费。', '. Manage and renew on the right.')}
           </Alert>
         )}
         <div className="provider-guide v2-surface-card">
           <div className="provider-guide-top">
-            <div className="v2-segmented" role="group" aria-label="按服务类型筛选">
+            <div className="v2-segmented" role="group" aria-label={bi('按服务类型筛选', 'Filter by category')}>
               <button
                 type="button"
                 aria-pressed={activeFilter === 'all'}
                 onClick={() => handleFilterChange('all')}
               >
-                全部
+                {bi('全部', 'All')}
               </button>
               {(
                 [
-                  ['residential', '静态住宅 IP'],
-                  ['fingerprint', '指纹浏览器'],
-                  ['airport', '机场订阅'],
-                  ['vps', '跳板 VPS'],
-                  ['assets', '已购资源与到期'],
+                  ['residential', bi('静态住宅 IP', 'Static IP')],
+                  ['fingerprint', bi('指纹浏览器', 'Browsers')],
+                  ['airport', bi('机场订阅', 'Subscriptions')],
+                  ['vps', bi('跳板 VPS', 'Jump VPS')],
+                  ['assets', bi('已购资源与到期', 'My Resources')],
                 ] as const
               ).map(([category, label]) => (
                 <button
@@ -352,7 +412,7 @@ const ResourcesPage = ({
               ))}
             </div>
             {(tagged || preference) && (
-              <div className="provider-filters" role="group" aria-label="按服务商标签筛选">
+              <div className="provider-filters" role="group" aria-label={bi('按服务商标签筛选', 'Filter by tag')}>
                 {['', ...recommendationTags].map((tag) => (
                   <button
                     key={tag}
@@ -369,7 +429,7 @@ const ResourcesPage = ({
                     aria-pressed={preference === tag}
                     onClick={() => setPreference(tag)}
                   >
-                    {tag || '全部标签'}
+                    {tag ? tagLabel(tag) : bi('全部标签', 'All Tags')}
                   </button>
                 ))}
                 <span>
@@ -377,7 +437,7 @@ const ResourcesPage = ({
                     (count, c) => count + c.providers.length,
                     0,
                   )}{' '}
-                  家
+                  {bi('家', 'listed')}
                 </span>
               </div>
             )}
@@ -385,16 +445,30 @@ const ResourcesPage = ({
           <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
             {
               {
-                residential:
+                residential: bi(
                   '支持「免 VPS 极简两跳」：直接购买账密型静态住宅 IP，粘贴进固定专线 1 分钟即用；白名单型可配合跳板 VPS。',
-                fingerprint:
+                  'Works with No-VPS Two-Hop: paste username/password static residential proxies directly, or pair IP-whitelisted proxies with a Jump VPS.',
+                ),
+                fingerprint: bi(
                   '多账号跨境店铺与海外社媒矩阵推荐配合独立指纹浏览器；在「端口池 · 指纹浏览器」批量生成 :18101+ 端口后一键导入。',
-                airport:
+                  'Pair antidetect browsers with Port Pool (:18101+) for isolated multi-account sessions.',
+                ),
+                airport: bi(
                   '已有订阅可直接导入作为固定专线第一跳入口；国内访问海外住宅代理时优先选稳定低延迟节点。',
-                vps: '仅「三跳白名单架构」或需要自建固定跳板 IP 时按需选购，小白推荐的免 VPS 模式可跳过。',
-                assets:
+                  'Import an existing subscription as the first-hop transit entry for your Fixed IP line.',
+                ),
+                vps: bi(
+                  '仅「三跳白名单架构」或需要自建固定跳板 IP 时按需选购，小白推荐的免 VPS 模式可跳过。',
+                  'Only needed for 3-hop IP-whitelist setups; skip this if you use No-VPS Two-Hop.',
+                ),
+                assets: bi(
                   '集中管理你的静态住宅 IP、跳板 VPS 与机场订阅到期日和月度成本；到期前自动定位受影响专线与应用，服务商推荐与实际检测数据严格分离。',
-                all: '推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；多账号运营可按需搭配指纹浏览器，白名单住宅再加购跳板 VPS。',
+                  'Track renewal dates and monthly costs across IPs, VPS, and subscriptions. Partner listings stay strictly separate from live probe metrics.',
+                ),
+                all: bi(
+                  '推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；多账号运营可按需搭配指纹浏览器，白名单住宅再加购跳板 VPS。',
+                  'Start with a subscription + static residential IP for No-VPS Two-Hop. Add antidetect browsers or a Jump VPS only if required.',
+                ),
               }[activeFilter]
             }
           </Typography>
@@ -408,12 +482,15 @@ const ResourcesPage = ({
           <>
             <div className="provider-meta">
           <span>
-            {catalog?.disclosure ||
-              '使用推荐链接购买可能为 AnchorIP 带来佣金。'}
+            {bi(
+              catalog?.disclosure || '使用推荐链接购买可能为 AnchorIP 带来佣金。',
+              'Partner links may earn a referral commission for AnchorIP; recommendations never influence live exit metrics.',
+            )}
           </span>
           {data && (
             <span>
-              v{data.catalog.version} · {SOURCE_LABELS[data.source]} · 自动同步
+              v{data.catalog.version} · {sourceLabels[data.source]} ·{' '}
+              {bi('自动同步', 'Auto-sync')}
             </span>
           )}
         </div>
@@ -457,7 +534,7 @@ const ResourcesPage = ({
                       label={campaign.badge.replace(/^[^\p{L}\p{N}]+/u, '')}
                     />
                     <Typography variant="caption" color="text.secondary">
-                      有效期至{' '}
+                      {bi('有效期至 ', 'Valid until ')}
                       {new Date(campaign.expiresAt).toLocaleDateString()}
                     </Typography>
                   </Stack>
@@ -488,7 +565,8 @@ const ResourcesPage = ({
                         handleCopyCoupon(campaign.coupon ?? '', campaign.id)
                       }
                     >
-                      优惠码：{campaign.coupon}
+                      {bi('优惠码：', 'Coupon: ')}
+                      {campaign.coupon}
                     </Button>
                   )}
                   <Button
@@ -514,19 +592,28 @@ const ResourcesPage = ({
         {!isLoading && !filteredCategories.length && (
           <Alert severity="info">
             {preference
-              ? '没有符合此标签的服务商，请切换标签或选择「全部」。'
-              : '该分类暂无推荐，可以使用自己的服务或刷新目录。'}
+              ? bi(
+                  '没有符合此标签的服务商，请切换标签或选择「全部」。',
+                  'No providers match this tag. Switch tag or select All.',
+                )
+              : bi(
+                  '该分类暂无推荐，可以使用自己的服务或刷新目录。',
+                  'No listings in this category yet; you can use your own provider or refresh.',
+                )}
           </Alert>
         )}
         {filteredCategories.map((category) => (
           <section key={category.id} className="provider-list">
             <div className="provider-heading">
-              <h2>{category.title.replace(/^[①②③]\s*/, '')}</h2>
+              <h2>{categoryHeading(category.id, category.title)}</h2>
               <span>{category.subtitle}</span>
             </div>
             {!category.providers.length && (
               <Alert severity="info">
-                暂无服务商，可以使用已有服务继续配置。
+                {bi(
+                  '暂无服务商，可以使用已有服务继续配置。',
+                  'No providers listed yet; continue with your own service.',
+                )}
               </Alert>
             )}
             {category.providers.map((provider) => (
@@ -540,7 +627,9 @@ const ResourcesPage = ({
                   <div className="provider-identity">
                     <h3>{provider.name}</h3>
                     {isFeatured(category.id, provider.id) && (
-                      <strong className="provider-pick">推荐</strong>
+                      <strong className="provider-pick">
+                        {bi('推荐', 'Pick')}
+                      </strong>
                     )}
                     {provider.tags.map((tag) => (
                       <span
@@ -555,7 +644,7 @@ const ResourcesPage = ({
                                 : 'v2-badge v2-badge-cobalt'
                         }
                       >
-                        {tag}
+                        {tagLabel(tag)}
                       </span>
                     ))}
                     {(!provider.tags.length ||
@@ -583,12 +672,12 @@ const ResourcesPage = ({
                         className="provider-payment"
                         data-payment={method}
                       >
-                        {method}
+                        {paymentLabel(method)}
                       </span>
                     ))}
                     {!!provider.highlights.length && (
                       <details>
-                        <summary>服务详情</summary>
+                        <summary>{bi('服务详情', 'Details')}</summary>
                         <ul>
                           {provider.highlights.map((highlight) => (
                             <li key={highlight}>{highlight}</li>
@@ -621,7 +710,7 @@ const ResourcesPage = ({
                       })
                     }
                   >
-                    {provider.ctaText.replace(/\s*↗\s*$/, '')}
+                    {providerCtaLabel(provider.ctaText)}
                   </Button>
                 </div>
               </article>

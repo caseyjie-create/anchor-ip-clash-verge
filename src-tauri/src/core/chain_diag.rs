@@ -587,29 +587,62 @@ pub async fn diagnose_fixed_ip_chain(
         };
     }
 
+    let entry_stage = if config.use_three_hop {
+        let entry_target = config
+            .first_hop_region
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                let target = config.first_hop_target.trim();
+                (!target.is_empty()).then_some(target)
+            });
+        HopDiagnosticStage {
+            id: "entry_hop".to_owned(),
+            title: "② 订阅中转节点".to_owned(),
+            status: StageStatus::Ok,
+            latency_ms: None,
+            detail: match entry_target {
+                Some(label) => format!("当前按订阅中转规则经「{label}」转发至后续代理。"),
+                None => "当前通过订阅中转池自动选择可用前置节点。".to_owned(),
+            },
+            hint: None,
+        }
+    } else {
+        HopDiagnosticStage {
+            id: "entry_hop".to_owned(),
+            title: "② 订阅中转节点".to_owned(),
+            status: StageStatus::Skipped,
+            latency_ms: None,
+            detail: "当前为无订阅中转模式，本机直接连接后续代理。".to_owned(),
+            hint: None,
+        }
+    };
+
     let stage2 = if config.skip_vps_hop {
         HopDiagnosticStage {
             id: "vps_jump".to_owned(),
-            title: "② 跳板 VPS 连通性".to_owned(),
+            title: "③ 跳板 VPS 连通性".to_owned(),
             status: StageStatus::Skipped,
             latency_ms: None,
             detail: "当前为免 VPS 极简模式，无需独立跳板机。".to_owned(),
             hint: None,
         }
     } else {
-        probe_vps_jump(config).await
+        let mut s = probe_vps_jump(config).await;
+        s.title = "③ 跳板 VPS 连通性".to_owned();
+        s
     };
     let expected_ip = config.residential.server.trim();
     let exit_scope = if config.skip_vps_hop {
         if config.use_three_hop {
-            "极简两跳专线"
+            "免 VPS 极简两跳专线"
         } else {
-            "直连住宅专线"
+            "免 VPS 直连住宅专线"
         }
     } else if config.use_three_hop {
         "三跳专线"
     } else {
-        "两跳专线"
+        "直连跳板两跳专线"
     };
     let (stage3, exit_intel) = match query_exit_intelligence(proxy, witness, expected_ip).await {
         Ok(intel) => {
@@ -642,7 +675,7 @@ pub async fn diagnose_fixed_ip_chain(
             (
                 HopDiagnosticStage {
                     id: "exit_purity".to_owned(),
-                    title: format!("③ {exit_scope} · 出口 IP 检测"),
+                    title: format!("④ {exit_scope} · 出口 IP 检测"),
                     status,
                     latency_ms: Some(intel.latency_ms),
                     detail,
@@ -652,17 +685,11 @@ pub async fn diagnose_fixed_ip_chain(
             )
         }
         Err(err) => {
-            let hint = if config.use_three_hop {
-                "无法确定故障所在的一跳。请依次核对订阅节点、跳板、住宅代理及检测网站。"
-            } else if stage2.status == StageStatus::Ok {
-                "请核对住宅代理的白名单、余额和凭据，并检查检测网站是否可访问。"
-            } else {
-                "请先检查跳板 VPS 的连通性，再重新检测专线出口。"
-            };
+            let hint = failure_hint_for_topology(config, stage2.status);
             (
                 HopDiagnosticStage {
                     id: "exit_purity".to_owned(),
-                    title: format!("③ {exit_scope} · 出口 IP 检测"),
+                    title: format!("④ {exit_scope} · 出口 IP 检测"),
                     status: StageStatus::Failed,
                     latency_ms: None,
                     detail: format!("无法通过{exit_scope}获取出口 IP：{err:#}"),
@@ -673,10 +700,13 @@ pub async fn diagnose_fixed_ip_chain(
         }
     };
 
-    let overall_ok = stage2.status != StageStatus::Failed && stage3.status == StageStatus::Ok;
+    let overall_ok = stage1.status != StageStatus::Failed
+        && entry_stage.status != StageStatus::Failed
+        && stage2.status != StageStatus::Failed
+        && stage3.status == StageStatus::Ok;
     let summary = if overall_ok {
         format!("已通过{exit_scope}测得出口 IP。")
-    } else if stage2.status == StageStatus::Failed {
+    } else if !config.skip_vps_hop && stage2.status == StageStatus::Failed {
         "跳板 VPS 检测失败，请按下方提示排查。".to_owned()
     } else if stage3.status == StageStatus::Failed {
         stage3.detail.clone()
@@ -685,10 +715,26 @@ pub async fn diagnose_fixed_ip_chain(
     };
 
     FixedIpChainReport {
-        stages: vec![stage1, stage2, stage3],
+        stages: vec![stage1, entry_stage, stage2, stage3],
         exit_intel,
         overall_ok,
         summary,
+    }
+}
+
+fn failure_hint_for_topology(config: &FixedIpConfig, vps_status: StageStatus) -> &'static str {
+    if config.skip_vps_hop {
+        if config.use_three_hop {
+            "未定位到具体失败段（可能为订阅中转节点、住宅代理或检测接口异常）。请先核对中转节点与住宅代理参数，再重新检测。"
+        } else {
+            "当前为免 VPS 直连住宅模式，未定位到具体原因。请核对本机到住宅代理的连通性、端口协议与检测接口，再重新检测。"
+        }
+    } else if config.use_three_hop {
+        "未定位到具体失败段（可能为订阅中转、跳板 VPS、住宅代理或检测接口异常）。请按链路顺序核对后重新检测。"
+    } else if vps_status == StageStatus::Failed {
+        "跳板 VPS 检测失败，请先核对跳板连通性再重新检测专线出口。"
+    } else {
+        "跳板 VPS 可达，但未能完成出口探测。请核对住宅代理配置与检测接口连通性后重新检测。"
     }
 }
 
@@ -750,6 +796,30 @@ mod tests {
             classify_purity(false, "us-isp.cliproxy.com", Some(false), Some(false)),
             PurityGrade::ResidentialClean
         );
+    }
+
+    #[test]
+    fn failure_hints_respect_topology_and_skip_vps_never_blames_vps_or_credentials() {
+        let mut no_vps_two_hop = FixedIpConfig::default();
+        no_vps_two_hop.skip_vps_hop = true;
+        no_vps_two_hop.use_three_hop = true;
+        let hint_a = failure_hint_for_topology(&no_vps_two_hop, StageStatus::Skipped);
+        assert!(!hint_a.contains("VPS"));
+        assert!(!hint_a.contains("跳板"));
+        assert!(!hint_a.contains("余额"));
+
+        let mut no_vps_direct = FixedIpConfig::default();
+        no_vps_direct.skip_vps_hop = true;
+        no_vps_direct.use_three_hop = false;
+        let hint_b = failure_hint_for_topology(&no_vps_direct, StageStatus::Skipped);
+        assert!(!hint_b.contains("跳板"));
+        assert!(!hint_b.contains("白名单"));
+
+        let mut with_vps_direct = FixedIpConfig::default();
+        with_vps_direct.skip_vps_hop = false;
+        with_vps_direct.use_three_hop = false;
+        let hint_c = failure_hint_for_topology(&with_vps_direct, StageStatus::Failed);
+        assert!(hint_c.contains("跳板 VPS"));
     }
 
     #[test]

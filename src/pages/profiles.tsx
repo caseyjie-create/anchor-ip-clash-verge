@@ -58,6 +58,7 @@ import {
 import { SubscriptionOverview } from '@/components/profile/subscription-overview'
 import { ConfigViewer } from '@/components/setting/mods/config-viewer'
 import { useProfiles } from '@/hooks/use-profiles'
+import { useBi } from '@/services/anchor-i18n'
 import {
   createProfile,
   deleteProfile,
@@ -107,6 +108,7 @@ const ProfilePage = () => {
     setSearchParams(next, { replace: true })
   }
   const { t } = useTranslation()
+  const bi = useBi()
   const [url, setUrl] = useState('')
   const [profileDndRevision, setProfileDndRevision] = useState(0)
   const [activatings, setActivatings] = useState<string[]>([])
@@ -210,13 +212,21 @@ const ProfilePage = () => {
     return [...new Set([profiles.current ?? ''])].filter(Boolean)
   }
 
+  const [lastBatchFailedUids, setLastBatchFailedUids] = useState<string[]>([])
+  const [importRefreshPending, setImportRefreshPending] = useState(false)
+
   const refreshAfterImport = async () => {
     try {
       const fresh = await fetchProfilesIntoCache()
       if (fresh?.current !== profiles.current) await onEnhance(false)
+      setImportRefreshPending(false)
     } catch {
+      setImportRefreshPending(true)
       showNotice.warning(
-        'profiles.page.feedback.notifications.importNeedsRefresh',
+        bi(
+          '订阅已保存（无需重复导入），但刷新列表失败，请点击「仅重试刷新」。',
+          'Subscription saved (no need to re-import), but refreshing the list failed. Click "Retry Refresh".',
+        ),
       )
     }
   }
@@ -233,10 +243,25 @@ const ProfilePage = () => {
       if (!failed) {
         if (imported)
           showNotice.success(
-            `已导入 ${imported} 个订阅，跳过重复 ${duplicates} 个`,
+            bi(
+              `已导入 ${imported} 个订阅，跳过重复 ${duplicates} 个`,
+              `Imported ${imported} subscription(s), skipped ${duplicates} duplicate(s)`,
+            ),
           )
-        else if (duplicates) showNotice.info('Clash Verge 的订阅已全部导入')
-        else showNotice.info('Clash Verge 中没有可导入的远程订阅')
+        else if (duplicates)
+          showNotice.info(
+            bi(
+              'Clash Verge 的订阅已全部导入',
+              'All Clash Verge subscriptions are already imported',
+            ),
+          )
+        else
+          showNotice.info(
+            bi(
+              'Clash Verge 中没有可导入的远程订阅',
+              'No remote subscriptions found in Clash Verge',
+            ),
+          )
       }
       if (imported) await refreshAfterImport()
     } catch (error) {
@@ -368,6 +393,9 @@ const ProfilePage = () => {
       })
       let cursor = 0
 
+      const failedUids: string[] = []
+      let okCount = 0
+
       const updateOne = async (uid: string) => {
         try {
           // Per-uid id: the worker pool must not dedupe distinct subscriptions.
@@ -375,11 +403,12 @@ const ProfilePage = () => {
             id: `update-profile:${uid}`,
             errorNotice: false,
           })
+          okCount++
           recordRefresh(uid, true)
           throttleMutate()
         } catch {
+          failedUids.push(uid)
           recordRefresh(uid, false)
-          showNotice.warning('订阅更新失败，请在机场总览中查看并重试')
         }
       }
 
@@ -393,12 +422,28 @@ const ProfilePage = () => {
       try {
         const active = Math.min(PROFILE_UPDATE_WORKER_LIMIT, uids.length)
         await Promise.allSettled(Array.from({ length: active }, worker))
+        setLastBatchFailedUids(failedUids)
+        if (failedUids.length > 0) {
+          showNotice.warning(
+            bi(
+              `批量更新完成：成功 ${okCount} 条，失败 ${failedUids.length} 条（可仅重试失败项，当前生效订阅未受影响）`,
+              `Batch update finished: ${okCount} succeeded, ${failedUids.length} failed (retry failed items only; active subscription unchanged)`,
+            ),
+          )
+        } else if (uids.length > 1) {
+          showNotice.success(
+            bi(
+              `全部 ${okCount} 条订阅已更新完成`,
+              `All ${okCount} subscriptions updated`,
+            ),
+          )
+        }
       } finally {
         setLoadingProfiles(uids, false)
         void mutateProfiles()
       }
     },
-    [mutateProfiles, recordRefresh, setLoadingProfiles],
+    [bi, mutateProfiles, recordRefresh, setLoadingProfiles],
   )
   const onUpdateAll = useLockFn(async () => {
     const items = profileItems.filter((e) => e.type === 'remote')
@@ -415,7 +460,12 @@ const ProfilePage = () => {
       const text = await readText()
       if (text) setUrl(text)
     } catch {
-      showNotice.warning('无法读取剪贴板，请手动粘贴订阅链接')
+      showNotice.warning(
+        bi(
+          '无法读取剪贴板，请手动粘贴订阅链接',
+          'Could not read clipboard; paste the subscription URL manually',
+        ),
+      )
     }
   }
 
@@ -551,7 +601,7 @@ const ProfilePage = () => {
                 variant="outlined"
                 onClick={() => void navigate('/resources?cat=airport')}
               >
-                服务商推荐
+                {bi('服务商推荐', 'Providers')}
               </Button>
               <Button
                 size="small"
@@ -559,7 +609,7 @@ const ProfilePage = () => {
                 startIcon={<RefreshRounded fontSize="small" />}
                 onClick={onUpdateAll}
               >
-                全部更新
+                {bi('全部更新', 'Update All')}
               </Button>
               <Button
                 size="small"
@@ -567,7 +617,7 @@ const ProfilePage = () => {
                 startIcon={<CheckBoxOutlineBlankRounded fontSize="small" />}
                 onClick={toggleBatchMode}
               >
-                批量管理
+                {bi('批量管理', 'Batch Manage')}
               </Button>
               <IconButton
                 size="small"
@@ -584,7 +634,7 @@ const ProfilePage = () => {
                 title={t('profiles.page.actions.reactivate')}
                 onClick={() => onEnhance(true)}
               >
-                重新激活
+                {bi('重新激活', 'Reactivate')}
               </Button>
 
               {/* 故障检测和紧急恢复按钮 */}
@@ -656,9 +706,12 @@ const ProfilePage = () => {
     >
       <BaseDialog
         open={importMode === 'verge'}
-        title="从本机 Clash Verge 导入订阅"
-        okBtn="确认导入"
-        cancelBtn="取消"
+        title={bi(
+          '从本机 Clash Verge 导入订阅',
+          'Import Subscriptions from Clash Verge',
+        )}
+        okBtn={bi('确认导入', 'Import')}
+        cancelBtn={t('shared.actions.cancel')}
         contentSx={{ width: 'min(420px, 70vw)', fontSize: 14, lineHeight: 1.8 }}
         onCancel={() => setMigrationOpen(false)}
         onClose={() => setMigrationOpen(false)}
@@ -667,9 +720,10 @@ const ProfilePage = () => {
           if (!loading && !migrating) void onMigrate()
         }}
       >
-        AnchorIP 仅读取本机 Clash Verge 的 profiles.yaml，不会修改原版文件。
-        远程订阅先按原连接设置下载，失败时尝试可用的系统代理和 AnchorIP
-        代理。已导入的链接会跳过，单条失败不影响其他订阅。
+        {bi(
+          'AnchorIP 仅读取本机 Clash Verge 的 profiles.yaml，不会修改原版文件。远程订阅先按原连接设置下载，失败时尝试可用的系统代理和 AnchorIP 代理。已导入的链接会跳过，单条失败不影响其他订阅。',
+          'AnchorIP reads local Clash Verge profiles.yaml in read-only mode without modifying original files. Remote subscriptions download directly first and fall back to available proxy if needed. Duplicates are skipped and single failures do not block others.',
+        )}
       </BaseDialog>
       <Stack
         direction="row"
@@ -743,10 +797,13 @@ const ProfilePage = () => {
           loading={migrating}
           disabled={loading}
           sx={{ flexShrink: 0, whiteSpace: 'nowrap', textTransform: 'none' }}
-          title="仅读取原版 profiles.yaml，重新下载远程订阅，跳过重复项"
+          title={bi(
+            '仅读取原版 profiles.yaml，重新下载远程订阅，跳过重复项',
+            'Reads local Clash Verge profiles.yaml (read-only), downloads remote subscriptions, and skips duplicates',
+          )}
           onClick={() => setMigrationOpen(true)}
         >
-          从 Clash Verge 导入
+          {bi('从 Clash Verge 导入', 'Import Clash Verge')}
         </Button>
         <Button
           variant="outlined"
@@ -758,11 +815,67 @@ const ProfilePage = () => {
         </Button>
       </Stack>
 
+      {importRefreshPending && (
+        <Alert
+          severity="warning"
+          onClose={() => setImportRefreshPending(false)}
+          sx={{ mx: '20px', mb: 1.5 }}
+          action={
+            <Button
+              size="small"
+              color="inherit"
+              variant="outlined"
+              onClick={() => void refreshAfterImport()}
+            >
+              {bi('仅重试刷新', 'Retry Refresh')}
+            </Button>
+          }
+        >
+          {bi(
+            '订阅已保存，但刷新列表失败（无需重复导入）。',
+            'Subscription saved, but refreshing the list failed (no need to re-import).',
+          )}
+        </Alert>
+      )}
+
+      {lastBatchFailedUids.length > 0 && (
+        <Alert
+          severity="warning"
+          onClose={() => setLastBatchFailedUids([])}
+          sx={{ mx: '20px', mb: 1.5 }}
+          action={
+            <Button
+              size="small"
+              color="inherit"
+              variant="outlined"
+              onClick={() => {
+                const retryUids = lastBatchFailedUids.filter(
+                  (uid) => !loadingCache.has(uid),
+                )
+                if (!retryUids.length) return
+                setLoadingProfiles(retryUids, true)
+                void runProfileUpdates(retryUids)
+              }}
+            >
+              {bi(
+                `仅重试失败项 (${lastBatchFailedUids.length})`,
+                `Retry Failed (${lastBatchFailedUids.length})`,
+              )}
+            </Button>
+          }
+        >
+          {bi(
+            `批量更新有 ${lastBatchFailedUids.length} 条订阅失败，当前生效订阅未受影响。`,
+            `${lastBatchFailedUids.length} subscription(s) failed to update; active subscription unchanged.`,
+          )}
+        </Alert>
+      )}
+
       {migrationReport && (
         <Alert
           severity="warning"
           onClose={() => setMigrationReport(undefined)}
-          closeText="关闭导入结果"
+          closeText={bi('关闭导入结果', 'Close import summary')}
           sx={{
             mx: '20px',
             mb: 1.5,
@@ -780,8 +893,10 @@ const ProfilePage = () => {
             }}
           >
             <strong>
-              已导入 {migrationReport.imported} 个，跳过重复{' '}
-              {migrationReport.duplicates} 个，失败 {migrationReport.failed} 个
+              {bi(
+                `已导入 ${migrationReport.imported} 个，跳过重复 ${migrationReport.duplicates} 个，失败 ${migrationReport.failed} 个`,
+                `Imported ${migrationReport.imported}, skipped ${migrationReport.duplicates} duplicate(s), failed ${migrationReport.failed}`,
+              )}
             </strong>
             <Button
               size="small"
@@ -790,7 +905,7 @@ const ProfilePage = () => {
               loading={migrating}
               onClick={onMigrate}
             >
-              重试失败项
+              {bi('重试失败项', 'Retry Failed')}
             </Button>
           </Stack>
           <Box
@@ -806,12 +921,14 @@ const ProfilePage = () => {
           >
             {migrationReport.issues.map(({ index, reason }) => (
               <li key={index}>
-                第 {index} 条 · {reason}
+                {bi(`第 ${index} 条 · ${reason}`, `#${index} · ${reason}`)}
               </li>
             ))}
           </Box>
-          编号按 Clash Verge 中的远程订阅顺序排列。请检查链接和网络。
-          重试会重新读取清单，跳过已导入的链接。
+          {bi(
+            '编号按 Clash Verge 中的远程订阅顺序排列。请检查链接和网络。重试会重新读取清单，跳过已导入的链接。',
+            'Numbers match the remote subscription order in Clash Verge. Check URLs and network, then retry to import only missing entries.',
+          )}
         </Alert>
       )}
 
@@ -829,13 +946,16 @@ const ProfilePage = () => {
             sx={{ alignItems: 'center', py: 1, gap: 1, flexWrap: 'wrap' }}
           >
             <Typography variant="body2">
-              当前订阅可作为固定专线的入口
+              {bi(
+                '当前订阅可作为固定专线的入口',
+                'Your active subscription can be used as a Fixed IP transit entry',
+              )}
             </Typography>
             <Button
               size="small"
               onClick={() => void navigate('/fixed-ip?step=airport')}
             >
-              继续配置固定 IP
+              {bi('继续配置固定 IP', 'Configure Fixed IP')}
             </Button>
           </Stack>
         )}

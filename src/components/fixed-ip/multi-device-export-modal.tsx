@@ -28,6 +28,7 @@ import { QRCodeSVG } from 'qrcode.react'
 import { useMemo, useState } from 'react'
 import useSWR from 'swr'
 
+import { useBi } from '@/services/anchor-i18n'
 import {
   getLocalLanIps,
   type FixedIpRouteProfile,
@@ -114,6 +115,7 @@ export const MultiDeviceExportModal = ({
   blockAnthropicIpv6,
   onClose,
 }: MultiDeviceExportModalProps) => {
+  const t = useBi()
   const [tab, setTab] = useState<'shadowrocket' | 'clashParty' | 'flclash'>(
     'shadowrocket',
   )
@@ -166,7 +168,7 @@ export const MultiDeviceExportModal = ({
   const shadowrocketModule = useMemo(() => {
     const lines = [
       `#!name=AnchorIP · ${line.name}`,
-      `#!desc=多设备同出口分流规则（由 AnchorIP V${appVersion} 本地生成，无云端上传）`,
+      `#!desc=${t(`多设备同出口分流规则（由 AnchorIP V${appVersion} 本地生成，无云端上传）`, `Multi-device shared exit rules (generated locally by AnchorIP V${appVersion}, no cloud upload)`)}`,
       '',
       '[Rule]',
     ]
@@ -180,7 +182,7 @@ export const MultiDeviceExportModal = ({
       lines.push(`DOMAIN-SUFFIX,${domain},${qrRemark}`)
     }
     return lines.join('\n')
-  }, [line.name, blockQuic, blockAnthropicIpv6, domains, qrRemark])
+  }, [line.name, blockQuic, blockAnthropicIpv6, domains, qrRemark, t])
 
   const yamlQuote = (v: string) =>
     `"${v.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('\r', '').replaceAll('\n', '')}"`
@@ -247,8 +249,8 @@ export const MultiDeviceExportModal = ({
     }
 
     return [
-      `# AnchorIP V${appVersion} -> Clash Party / Mihomo Party 覆写片段（${line.name}）`,
-      '# 如首跳策略组名称不同，请将 dialer-proxy 改为你订阅中的节点或组名。',
+      `# ${t(`AnchorIP V${appVersion} -> Clash Party / Mihomo Party 覆写片段（${line.name}）`, `AnchorIP V${appVersion} -> Clash Party / Mihomo Party Override (${line.name})`)}`,
+      `# ${t('如首跳策略组名称不同，请将 dialer-proxy 改为你订阅中的节点或组名。', 'If your subscription uses a different first-hop group name, update dialer-proxy accordingly.')}`,
       ...proxyLines,
       ...groupLines,
       ...ruleLines,
@@ -261,6 +263,7 @@ export const MultiDeviceExportModal = ({
     blockQuic,
     blockAnthropicIpv6,
     domains,
+    t,
   ])
 
   const flclashJs = useMemo(() => {
@@ -304,7 +307,7 @@ export const MultiDeviceExportModal = ({
       topRules.push(`DOMAIN-SUFFIX,${domain},${groupName}`)
     }
 
-    return `// AnchorIP V${appVersion} -> FlClash 覆写脚本（${line.name}）
+    return `// ${t(`AnchorIP V${appVersion} -> FlClash 覆写脚本（${line.name}）`, `AnchorIP V${appVersion} -> FlClash Override Script (${line.name})`)}
 function main(config) {
   const injectedProxies = ${JSON.stringify(proxies, null, 2)};
   const injectedGroup = {
@@ -319,10 +322,12 @@ function main(config) {
   config.rules = [...topRules, ...(config.rules || [])];
   return config;
 }`
-  }, [line, vpsName, resName, groupName, blockQuic, blockAnthropicIpv6, domains])
+  }, [line, vpsName, resName, groupName, blockQuic, blockAnthropicIpv6, domains, t])
 
   const copyContent = (text: string, label: string) => {
-    void writeText(text).then(() => showNotice.success(`已复制${label}`))
+    void writeText(text).then(() =>
+      showNotice.success(t(`已复制${label}`, `Copied ${label}`)),
+    )
   }
 
   const saveFile = async (
@@ -338,10 +343,12 @@ function main(config) {
       })
       if (path) {
         await writeTextFile(path, content)
-        showNotice.success(`已导出 ${label}`)
+        showNotice.success(t(`已导出 ${label}`, `Exported ${label}`))
       }
     } catch (err) {
-      showNotice.error(`导出失败：${errorDetail(err)}`)
+      showNotice.error(
+        t(`导出失败：${errorDetail(err)}`, `Export failed: ${errorDetail(err)}`),
+      )
     }
   }
 
@@ -361,7 +368,8 @@ function main(config) {
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <DevicesRounded color="primary" />
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              多设备同出口一键导出 · {line.name}
+              {t('多设备同出口一键导出', 'Multi-Device Shared Exit Export')} ·{' '}
+              {line.name}
             </Typography>
           </Stack>
           <IconButton size="small" onClick={onClose}>
@@ -373,7 +381,12 @@ function main(config) {
       <DialogContent dividers>
         <Stack spacing={2}>
           <Alert severity="info">
-            所有配置均在<strong>本机纯本地生成</strong>（零云端上传），包含密码凭据，请勿公开分享。让手机（Shadowrocket）与其他电脑（Clash Party / FlClash）共用同一个住宅 IP，杜绝多端串 IP。
+            {t('所有配置均在', 'All configs are ')}
+            <strong>{t('本机纯本地生成', 'generated locally on this device')}</strong>
+            {t(
+              '（零云端上传），包含密码凭据，请勿公开分享。让手机（Shadowrocket）与其他电脑（Clash Party / FlClash）共用同一个住宅 IP，杜绝多端串 IP。',
+              ' (zero cloud upload) and include proxy credentials—do not share publicly. Share the same residential IP across phones (Shadowrocket) and other desktops (Clash Party / FlClash).',
+            )}
           </Alert>
 
           <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
@@ -386,11 +399,17 @@ function main(config) {
               <Tab
                 icon={<QrCode2Rounded fontSize="small" />}
                 iconPosition="start"
-                label="Shadowrocket (iOS 小火箭)"
+                label={t('Shadowrocket (iOS 小火箭)', 'Shadowrocket (iOS)')}
                 value="shadowrocket"
               />
-              <Tab label="Clash Party YAML 覆写" value="clashParty" />
-              <Tab label="FlClash JS 覆写" value="flclash" />
+              <Tab
+                label={t('Clash Party YAML 覆写', 'Clash Party YAML')}
+                value="clashParty"
+              />
+              <Tab
+                label={t('FlClash JS 覆写', 'FlClash JS Override')}
+                value="flclash"
+              />
             </Tabs>
           </Box>
 
@@ -422,7 +441,10 @@ function main(config) {
                       color="text.secondary"
                       sx={{ textAlign: 'center', px: 1 }}
                     >
-                      请先配置住宅代理或开启局域网端口
+                      {t(
+                        '请先配置住宅代理或开启局域网端口',
+                        'Configure residential proxy or enable a LAN port first',
+                      )}
                     </Typography>
                   )}
                 </Box>
@@ -432,7 +454,7 @@ function main(config) {
                       size="small"
                       color={qrMode === 'residential' ? 'primary' : 'default'}
                       variant={qrMode === 'residential' ? 'filled' : 'outlined'}
-                      label="直接导入住宅节点"
+                      label={t('直接导入住宅节点', 'Import residential node directly')}
                       onClick={() => setQrMode('residential')}
                     />
                     <Chip
@@ -442,27 +464,47 @@ function main(config) {
                       disabled={!canLanQr}
                       label={
                         canLanQr
-                          ? `同 Wi-Fi 走本机端口 (${lanIp}:${line.localPort})`
-                          : '开启局域网端口后可扫码直连本机'
+                          ? t(
+                              `同 Wi-Fi 走本机端口 (${lanIp}:${line.localPort})`,
+                              `Same Wi-Fi via local port (${lanIp}:${line.localPort})`,
+                            )
+                          : t(
+                              '开启局域网端口后可扫码直连本机',
+                              'Enable LAN port to scan & connect via this device',
+                            )
                       }
                       onClick={() => setQrMode('lan')}
                     />
                   </Stack>
                   <Typography variant="caption" color="text.secondary">
-                    打开 iPhone Shadowrocket → 左上角扫码即可添加此节点。
+                    {t(
+                      '打开 iPhone Shadowrocket → 左上角扫码即可添加此节点。',
+                      'Open Shadowrocket on iOS and scan the QR code to add this node.',
+                    )}
                     {qrMode === 'residential' &&
-                      '（小火箭内置「代理通过」可指定你的机场前置节点组成链式代理。）'}
+                      t(
+                        '（小火箭内置「代理通过」可指定你的机场前置节点组成链式代理。）',
+                        ' (Use "Proxy Through" in Shadowrocket to chain through your subscription node.)',
+                      )}
                     {qrMode === 'lan' &&
-                      '（手机将直接复用本电脑的完整三跳/两跳住宅链路，无需在手机端配前置节点！）'}
+                      t(
+                        '（手机将直接复用本电脑的完整三跳/两跳住宅链路，无需在手机端配前置节点！）',
+                        ' (Your phone will reuse this device’s full multi-hop chain without extra mobile proxy setup.)',
+                      )}
                   </Typography>
                   <Stack direction="row" spacing={1}>
                     <Button
                       size="small"
                       variant="outlined"
                       startIcon={<ContentCopyRounded fontSize="small" />}
-                      onClick={() => copyContent(qrUri, 'Shadowrocket 节点链接')}
+                      onClick={() =>
+                        copyContent(
+                          qrUri,
+                          t('Shadowrocket 节点链接', 'Shadowrocket node URI'),
+                        )
+                      }
                     >
-                      复制节点链接
+                      {t('复制节点链接', 'Copy node URI')}
                     </Button>
                   </Stack>
                 </Stack>
@@ -474,17 +516,23 @@ function main(config) {
                   sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                    Shadowrocket 模块文件（{domains.length} 条分流规则）
+                    {t(
+                      `Shadowrocket 模块文件（${domains.length} 条分流规则）`,
+                      `Shadowrocket Module (${domains.length} routing rules)`,
+                    )}
                   </Typography>
                   <Stack direction="row" spacing={1}>
                     <Button
                       size="small"
                       startIcon={<ContentCopyRounded fontSize="small" />}
                       onClick={() =>
-                        copyContent(shadowrocketModule, 'Shadowrocket 模块')
+                        copyContent(
+                          shadowrocketModule,
+                          t('Shadowrocket 模块', 'Shadowrocket module'),
+                        )
                       }
                     >
-                      复制
+                      {t('复制', 'Copy')}
                     </Button>
                     <Button
                       size="small"
@@ -498,7 +546,7 @@ function main(config) {
                         )
                       }
                     >
-                      导出 .module
+                      {t('导出 .module', 'Export .module')}
                     </Button>
                   </Stack>
                 </Stack>
@@ -516,17 +564,23 @@ function main(config) {
                 sx={{ justifyContent: 'space-between', alignItems: 'center' }}
               >
                 <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                  Clash Party / Mihomo Party YAML 覆写片段（{domains.length} 条域名）
+                  {t(
+                    `Clash Party / Mihomo Party YAML 覆写片段（${domains.length} 条域名）`,
+                    `Clash Party / Mihomo Party YAML Override (${domains.length} domains)`,
+                  )}
                 </Typography>
                 <Stack direction="row" spacing={1}>
                   <Button
                     size="small"
                     startIcon={<ContentCopyRounded fontSize="small" />}
                     onClick={() =>
-                      copyContent(clashPartyYaml, 'Clash Party YAML 覆写')
+                      copyContent(
+                        clashPartyYaml,
+                        t('Clash Party YAML 覆写', 'Clash Party YAML override'),
+                      )
                     }
                   >
-                    复制 YAML
+                    {t('复制 YAML', 'Copy YAML')}
                   </Button>
                   <Button
                     size="small"
@@ -540,7 +594,7 @@ function main(config) {
                       )
                     }
                   >
-                    导出 .yaml
+                    {t('导出 .yaml', 'Export .yaml')}
                   </Button>
                 </Stack>
               </Stack>
@@ -557,15 +611,23 @@ function main(config) {
                 sx={{ justifyContent: 'space-between', alignItems: 'center' }}
               >
                 <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                  FlClash（Android / 桌面端）JS 覆写脚本
+                  {t(
+                    'FlClash（Android / 桌面端）JS 覆写脚本',
+                    'FlClash (Android / Desktop) JS Override Script',
+                  )}
                 </Typography>
                 <Stack direction="row" spacing={1}>
                   <Button
                     size="small"
                     startIcon={<ContentCopyRounded fontSize="small" />}
-                    onClick={() => copyContent(flclashJs, 'FlClash JS 覆写脚本')}
+                    onClick={() =>
+                      copyContent(
+                        flclashJs,
+                        t('FlClash JS 覆写脚本', 'FlClash JS override script'),
+                      )
+                    }
                   >
-                    复制脚本
+                    {t('复制脚本', 'Copy script')}
                   </Button>
                   <Button
                     size="small"
@@ -579,7 +641,7 @@ function main(config) {
                       )
                     }
                   >
-                    导出 .js
+                    {t('导出 .js', 'Export .js')}
                   </Button>
                 </Stack>
               </Stack>
@@ -592,7 +654,7 @@ function main(config) {
       </DialogContent>
 
       <DialogActions sx={{ px: 3, py: 1.5 }}>
-        <Button onClick={onClose}>关闭</Button>
+        <Button onClick={onClose}>{t('关闭', 'Close')}</Button>
       </DialogActions>
     </Dialog>
   )

@@ -4,6 +4,7 @@ import useSWR, { useSWRConfig } from 'swr'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import { useProxiesData } from '@/providers/app-data-context'
+import { useBi } from '@/services/anchor-i18n'
 import { type FixedIpConfig, type FixedIpRouteProfile } from '@/services/cmds'
 import { showNotice } from '@/services/notice-service'
 import { endpointAddress } from '@/utils/connection-route'
@@ -30,25 +31,36 @@ export function LivePath({
   recorded?: string
 }) {
   const { masked } = useRoutePrivacy()
+  const bi = useBi()
   const { entry, blocked } = useLinePath(line)
-  if (blocked && !recorded) return <>当前入口不可用 · 连接记录仍保留</>
+  if (blocked && !recorded)
+    return (
+      <>
+        {bi(
+          '当前入口不可用 · 连接记录仍保留',
+          'Current transit unavailable · Connection record kept',
+        )}
+      </>
+    )
   if (masked)
     return (
       <>
-        {entry ? '订阅中转 → ' : ''}
-        {line.skipVpsHop ? '住宅出口' : 'VPS → 住宅出口'}
+        {entry ? bi('订阅中转 → ', 'Transit → ') : ''}
+        {line.skipVpsHop
+          ? bi('住宅出口', 'Residential exit')
+          : bi('VPS → 住宅出口', 'VPS → Residential exit')}
       </>
     )
   return (
     <>
       {[
         recorded
-          ? '连接记录 ' + recorded
+          ? bi(`连接记录 ${recorded}`, `Recorded ${recorded}`)
           : entry
-            ? '当前策略 ' + entry
+            ? bi(`当前策略 ${entry}`, `Active ${entry}`)
             : undefined,
         line.skipVpsHop ? undefined : 'VPS ' + endpointAddress(line.vps),
-        '住宅 ' + endpointAddress(line.residential),
+        bi('住宅 ', 'Residential ') + endpointAddress(line.residential),
       ]
         .filter(Boolean)
         .join(' → ')}
@@ -67,6 +79,7 @@ export function ExitLabel({
   action?: boolean
   recorded?: string
 }) {
+  const bi = useBi()
   const reference = useExitReference(line)
   const {
     data,
@@ -86,10 +99,23 @@ export function ExitLabel({
   const { proxyView } = useProxiesData()
   const { masked } = useRoutePrivacy()
   if (recorded && !entryMatchesTarget(recorded, sampledTarget, proxyView))
-    return <span className="flight-warning">旧连接 · 出口未核实</span>
-  if (blocked) return <span className="flight-warning">已阻止直连</span>
+    return (
+      <span className="flight-warning">
+        {bi('旧连接 · 出口未核实', 'Previous connection · Unverified exit')}
+      </span>
+    )
+  if (blocked)
+    return (
+      <span className="flight-warning">
+        {bi('已阻止直连', 'Direct blocked')}
+      </span>
+    )
   if (!line && (!outbound || /^REJECT(-DROP)?$/i.test(outbound)))
-    return <span>{outbound ? '无出口' : '路径未知'}</span>
+    return (
+      <span>
+        {outbound ? bi('无出口', 'No exit') : bi('路径未知', 'Unknown path')}
+      </span>
+    )
   return (
     <>
       <span
@@ -104,25 +130,32 @@ export function ExitLabel({
         }
         title={
           sample
-            ? '本次探测的公网 IP · ' + time
+            ? bi(`本次探测的公网 IP · ${time}`, `Probed public IP · ${time}`)
             : error
-              ? '检测失败，请检查规则模式和线路可用性'
-              : '仅通过所选路径访问外部 IP 查询服务'
+              ? bi(
+                  '检测失败，请检查规则模式和线路可用性',
+                  'Probe failed; check Rule mode and line connectivity',
+                )
+              : bi(
+                  '仅通过所选路径访问外部 IP 查询服务',
+                  'Queries external IP endpoints only through the selected path',
+                )
         }
       >
         {isValidating
-          ? '正在检测…'
+          ? bi('正在检测…', 'Probing…')
           : error
-            ? '检测失败'
+            ? bi('检测失败', 'Probe failed')
             : sample
               ? (expired
-                  ? '历史检测 '
+                  ? bi('历史检测 ', 'Stale ')
                   : !sample.confirmed
-                    ? '单源待核 '
-                    : '线路实测 ') + (masked ? '••••••' : sample.exitIp)
+                    ? bi('单源待核 ', 'Single-source ')
+                    : bi('线路实测 ', 'Probed ')) +
+                (masked ? '••••••' : sample.exitIp)
               : available
-                ? '公网 IP 未测'
-                : '暂不可测'}
+                ? bi('公网 IP 未测', 'Exit IP unprobed')
+                : bi('暂不可测', 'Unavailable')}
         {sample && <small> · {time}</small>}
       </span>
       {action && available && (
@@ -131,7 +164,7 @@ export function ExitLabel({
           disabled={isValidating}
           onClick={() => void mutate().catch(() => {})}
         >
-          {sample ? '重新检测' : '实测出口 IP'}
+          {sample ? bi('重新检测', 'Re-probe') : bi('实测出口 IP', 'Probe Exit IP')}
         </Button>
       )}
     </>
@@ -143,6 +176,7 @@ export function VerifyExits({
 }: {
   targets: Map<string, FixedIpRouteProfile | undefined>
 }) {
+  const bi = useBi()
   const { data: config } = useSWR<FixedIpConfig>('getFixedIpConfig', null)
   const { data: routes } = useExitRoutes()
   const { proxyView } = useProxiesData()
@@ -184,11 +218,17 @@ export function VerifyExits({
       await Promise.all([run(), run(), run()])
       if (failed)
         showNotice.warning(
-          failed + ' 条出口检测失败，请检查规则模式和线路可用性',
+          bi(
+            `${failed} 条出口检测失败，请检查规则模式和线路可用性`,
+            `${failed} exit probe(s) failed; check Rule mode and line health`,
+          ),
         )
       else
         showNotice.success(
-          '已实测 ' + requests.length + ' 条出口，结果按线路共享',
+          bi(
+            `已实测 ${requests.length} 条出口，结果按线路共享`,
+            `Probed ${requests.length} exit(s); results are shared per line`,
+          ),
         )
     } finally {
       setRunning(false)
@@ -199,10 +239,13 @@ export function VerifyExits({
     <Button
       size="small"
       loading={running}
-      title="通过各条活动路径访问外部 IP 查询服务，结果仅代表本次探测"
+      title={bi(
+        '通过各条活动路径访问外部 IP 查询服务，结果仅代表本次探测',
+        'Queries external IP endpoints via each active path for this probe only',
+      )}
       onClick={() => void verify()}
     >
-      实测 {requests.length} 个出口
+      {bi(`实测 ${requests.length} 个出口`, `Probe ${requests.length} Exits`)}
     </Button>
   )
 }

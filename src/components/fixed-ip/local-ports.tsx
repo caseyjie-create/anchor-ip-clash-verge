@@ -21,25 +21,26 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
+import { bi, useBi } from '@/services/anchor-i18n'
 import {
   getFixedIpConfig,
   getLocalLanIps,
-  saveFixedIpConfig,
   type ExitLockMode,
   type FixedIpConfig,
+  type FixedIpRouteProfile,
   type HopEndpoint,
 } from '@/services/cmds'
 import { errorDetail, showNotice } from '@/services/notice-service'
-import { isLineConfigured } from '@/utils/connection-route'
+import { configuredLines, isLineConfigured } from '@/utils/connection-route'
 
 import { recordExitIpObservation } from './exit-drift-history'
 import {
   canAutoResumeLock,
   evaluateExitLock,
-  extractExitRegion,
   lockModeShortLabel,
   regionDisplayName,
 } from './exit-lock'
+import { ExitSwapResumeDialog } from './exit-swap-resume-dialog'
 import { recordLineHealthSample } from './line-health-history'
 import {
   sampleExit,
@@ -48,7 +49,7 @@ import {
   useSampleExpired,
   useExitTarget,
 } from './line-status'
-import { invalidateCachedPurity } from './purity-cache'
+import { formatCopiedEndpointNotice } from './port-pool-report'
 import {
   clearLockEnforcementFailure,
   LOCK_PAUSES_SWR_KEY,
@@ -183,6 +184,7 @@ const ActiveMonitor = ({
   suppressInlineUnverified: boolean
 }) => {
   const lineId = profileId ?? 'main'
+  const biLocal = useBi()
   const { masked } = useRoutePrivacy()
   const { mutate: globalMutate } = useSWRConfig()
   const { byLineId: pausesByLine } = useFixedIpLockPauses()
@@ -317,9 +319,12 @@ const ActiveMonitor = ({
       note: lockEval.violated
         ? alreadyPausedForViolation
           ? lockEval.reason
-          : `${lockEval.reason}（正在等待内核确认暂停）`
+          : bi(
+              `${lockEval.reason}（正在等待内核确认暂停）`,
+              `${lockEval.reason} (waiting for core pause confirmation)`,
+            )
         : ipActuallyChanged
-          ? '检测到公网出口变化'
+          ? bi('检测到公网出口变化', 'Public exit IP drift detected')
           : undefined,
     })
   }, [
@@ -411,7 +416,10 @@ const ActiveMonitor = ({
                 note: evaluation.reason,
               })
               showNotice.error(
-                `「${name}」触发${lockModeShortLabel(exitLockMode)}保护，已自动暂停该专线联网`,
+                bi(
+                  `「${name}」触发${lockModeShortLabel(exitLockMode)}保护，已自动暂停该专线联网`,
+                  `"${name}" triggered ${lockModeShortLabel(exitLockMode)} and paused line traffic`,
+                ),
               )
             })
             .catch((err) => {
@@ -446,7 +454,7 @@ const ActiveMonitor = ({
                 kind: 'lock_pause_failed',
                 latencyMs: data.latencyMs,
                 exitIp: data.exitIp,
-                note: `阻断未生效：${msg}`,
+                note: bi(`阻断未生效：${msg}`, `Pause not applied: ${msg}`),
               })
               if (attempt < 2) {
                 const delay = attempt === 0 ? 2000 : 5000
@@ -458,7 +466,12 @@ const ActiveMonitor = ({
                   delay,
                 )
               } else {
-                showNotice.error(`「${name}」阻断未生效：${msg}`)
+                showNotice.error(
+                  bi(
+                    `「${name}」阻断未生效：${msg}`,
+                    `"${name}" pause failed to take effect: ${msg}`,
+                  ),
+                )
               }
             })
         }
@@ -470,7 +483,11 @@ const ActiveMonitor = ({
         const sig = `resume:${lineId}:${activePause.pausedAt}:${data.checkedAt}:${data.exitIp}`
         if (lastSucceededSigRef.current !== sig && inFlightSigRef.current !== sig) {
           inFlightSigRef.current = sig
-          void updateFixedIpLockPause({ profileId: lineId, paused: false })
+          void updateFixedIpLockPause({
+            profileId: lineId,
+            paused: false,
+            expectedPausedAt: activePause.pausedAt,
+          })
             .then(() => {
               if (!mountedRef.current) return
               lastSucceededSigRef.current = sig
@@ -478,7 +495,12 @@ const ActiveMonitor = ({
                 inFlightSigRef.current = ''
               }
               setEnforcementError(null)
-              showNotice.success(`「${name}」实测出口已恢复一致，专线已自动解除暂停`)
+              showNotice.success(
+                bi(
+                  `「${name}」实测出口已恢复一致，专线已自动解除暂停`,
+                  `"${name}" probed exit matches baseline again; line resumed automatically`,
+                ),
+              )
             })
             .catch(() => {
               if (!mountedRef.current) return
@@ -509,61 +531,43 @@ const ActiveMonitor = ({
     savedKey,
   ])
 
-  const acceptNewBaseline = async () => {
-    const newIp = activePause
-      ? activePause.observedIp || data?.exitIp || change?.to
-      : data?.exitIp || change?.to
-    if (!newIp) return
+  const [swapResumeOpen, setSwapResumeOpen] = useState(false)
+  const [swapLineConfig, setSwapLineConfig] = useState<
+    FixedIpRouteProfile | undefined
+  >()
 
-    const needsConfigSave =
-      (exitLockMode ?? 'alertOnly') !== 'alertOnly' || Boolean(activePause)
-    if (needsConfigSave) {
+  const acceptNewBaseline = async () => {
+    if (activePause) {
       setConfirmingNewExit(true)
       try {
         const cfg: FixedIpConfig = await getFixedIpConfig()
-        const newRegion = activePause
-          ? activePause.observedRegion ||
-            extractExitRegion(data?.location) ||
-            lockedExitRegion
-          : extractExitRegion(data?.location) || lockedExitRegion
-        const next: FixedIpConfig =
-          lineId === 'main'
-            ? {
-                ...cfg,
-                lockedExitIp: newIp,
-                lockedExitRegion: newRegion ?? undefined,
-              }
-            : {
-                ...cfg,
-                extraProfiles: cfg.extraProfiles.map((p) =>
-                  p.id === lineId
-                    ? {
-                        ...p,
-                        lockedExitIp: newIp,
-                        lockedExitRegion: newRegion ?? undefined,
-                      }
-                    : p,
-                ),
-              }
-        const saved = await saveFixedIpConfig(next)
-        try {
-          localStorage.setItem(savedKey, newIp)
-        } catch {
-          // Ignore storage write errors.
+        const resolved = configuredLines(cfg).find((l) => l.id === lineId)
+        if (!resolved) {
+          showNotice.warning(
+            bi(
+              '未找到对应专线配置，请刷新后重试',
+              'Matching line configuration not found; refresh and try again',
+            ),
+          )
+          return
         }
-        setBaseline(newIp)
-        setDismissedChange(undefined)
-        invalidateCachedPurity(lineId)
-        await globalMutate('getFixedIpConfig', saved, { revalidate: false })
-        await globalMutate(LOCK_PAUSES_SWR_KEY)
-        showNotice.success(`已确认新出口基准并恢复「${name}」`)
+        setSwapLineConfig(resolved)
+        setSwapResumeOpen(true)
       } catch (err) {
-        showNotice.error(`更新基准并恢复失败：${errorDetail(err)}`)
+        showNotice.error(
+          bi(
+            `读取专线配置失败：${errorDetail(err)}`,
+            `Failed to load line configuration: ${errorDetail(err)}`,
+          ),
+        )
       } finally {
         setConfirmingNewExit(false)
       }
       return
     }
+
+    const newIp = data?.exitIp || change?.to
+    if (!newIp) return
 
     try {
       localStorage.setItem(savedKey, newIp)
@@ -613,7 +617,12 @@ const ActiveMonitor = ({
         exitIp: data.exitIp,
         note: evaluation.reason,
       })
-      showNotice.error(`「${name}」已强制暂停该专线联网`)
+      showNotice.error(
+        bi(
+          `「${name}」已强制暂停该专线联网`,
+          `"${name}" traffic forcefully paused`,
+        ),
+      )
     } catch (err) {
       const msg = errorDetail(err)
       const nextRetry = (enforcementError?.retryCount ?? 0) + 1
@@ -640,9 +649,11 @@ const ActiveMonitor = ({
         kind: 'lock_pause_failed',
         latencyMs: data.latencyMs,
         exitIp: data.exitIp,
-        note: `阻断未生效：${msg}`,
+        note: bi(`阻断未生效：${msg}`, `Pause not applied: ${msg}`),
       })
-      showNotice.error(`阻断仍未生效：${msg}`)
+      showNotice.error(
+        bi(`阻断仍未生效：${msg}`, `Pause still not applied: ${msg}`),
+      )
     } finally {
       setRetryingPause(false)
     }
@@ -710,52 +721,85 @@ const ActiveMonitor = ({
             disabled={retryingPause}
             onClick={() => void handleRetryPause()}
           >
-            {retryingPause ? '正在重试…' : '立即重试阻断'}
+            {retryingPause
+              ? biLocal('正在重试…', 'Retrying…')
+              : biLocal('立即重试阻断', 'Retry Pause Now')}
           </Button>
         }
       >
-        「{name}」阻断未生效：出口已偏离锁定条件，但内核暂停失败（
-        {activeEnforcementError.reason}）。请立即重试或手动关闭专线。
+        {biLocal(
+          `「${name}」阻断未生效：出口已偏离锁定条件，但内核暂停失败（${activeEnforcementError.reason}）。请立即重试或手动关闭专线。`,
+          `"${name}" pause not enforced: exit drifted from lock policy, but core pause failed (${activeEnforcementError.reason}). Retry immediately or disable the line manually.`,
+        )}
       </Alert>
     )
   }
 
   if (activePause) {
     return (
-      <Alert
-        severity="error"
-        sx={{ py: 0.25 }}
-        action={
-          <Stack direction="row" spacing={0.5}>
-            <Button
-              size="small"
-              color="inherit"
-              disabled={isValidating}
-              onClick={() => void recheck()}
-            >
-              重新检测
-            </Button>
-            <Button
-              size="small"
-              color="inherit"
-              variant="outlined"
-              disabled={confirmingNewExit}
-              onClick={() => void acceptNewBaseline()}
-            >
-              确认更换并恢复
-            </Button>
-          </Stack>
-        }
-      >
-        已暂停「{name}」·{' '}
-        {masked
-          ? '出口与锁定基准不一致，已暂停该专线联网'
-          : activePause.expectedIp && activePause.observedIp
-            ? `出口 IP 变化（${activePause.expectedIp} → ${activePause.observedIp}），相关应用与端口已暂停联网`
-            : activePause.expectedRegion && activePause.observedRegion
-              ? `出口地区漂移（${regionDisplayName(activePause.expectedRegion)} → ${regionDisplayName(activePause.observedRegion)}），已暂停联网`
-              : activePause.reason}
-      </Alert>
+      <>
+        <Alert
+          severity="error"
+          sx={{ py: 0.25 }}
+          action={
+            <Stack direction="row" spacing={0.5}>
+              <Button
+                size="small"
+                color="inherit"
+                disabled={isValidating}
+                onClick={() => void recheck()}
+              >
+                {biLocal('重新检测', 'Re-probe')}
+              </Button>
+              <Button
+                size="small"
+                color="inherit"
+                variant="outlined"
+                disabled={confirmingNewExit}
+                onClick={() => void acceptNewBaseline()}
+              >
+                {activePause.recoveryPending
+                  ? biLocal('核验并恢复保护', 'Verify & Restore')
+                  : biLocal('核验并更换恢复', 'Verify & Swap Exit')}
+              </Button>
+            </Stack>
+          }
+        >
+          {activePause.recoveryPending
+            ? biLocal(`保护待恢复「${name}」· `, `Recovery pending "${name}" · `)
+            : biLocal(`已暂停「${name}」· `, `Paused "${name}" · `)}
+          {masked
+            ? biLocal(
+                '出口与锁定基准不一致或保护待恢复，已暂停该专线联网',
+                'Exit mismatched locked baseline or recovery is pending; line traffic is paused',
+              )
+            : activePause.recoveryPending
+              ? activePause.reason
+              : activePause.expectedIp && activePause.observedIp
+                ? biLocal(
+                    `暂停时记录变化（${activePause.expectedIp} → ${activePause.observedIp}），恢复前将重新双源检测`,
+                    `Drift recorded at pause (${activePause.expectedIp} → ${activePause.observedIp}); fresh dual-source probe required before resume`,
+                  )
+                : activePause.expectedRegion && activePause.observedRegion
+                  ? biLocal(
+                      `暂停时地区漂移（${regionDisplayName(activePause.expectedRegion)} → ${regionDisplayName(activePause.observedRegion)}），恢复前将重新双源检测`,
+                      `Region drift at pause (${regionDisplayName(activePause.expectedRegion)} → ${regionDisplayName(activePause.observedRegion)}); fresh dual-source probe required before resume`,
+                    )
+                  : activePause.reason}
+        </Alert>
+        <ExitSwapResumeDialog
+          open={swapResumeOpen}
+          line={swapLineConfig}
+          lockPause={activePause}
+          masked={masked}
+          onClose={() => setSwapResumeOpen(false)}
+          onResumed={() => {
+            setDismissedChange(undefined)
+            void globalMutate(LOCK_PAUSES_SWR_KEY)
+            void recheck()
+          }}
+        />
+      </>
     )
   }
 
@@ -768,7 +812,7 @@ const ActiveMonitor = ({
       action={
         change ? (
           <Button size="small" color="inherit" onClick={() => void acceptNewBaseline()}>
-            设为新基准
+            {biLocal('设为新基准', 'Set as New Baseline')}
           </Button>
         ) : undefined
       }
@@ -778,12 +822,21 @@ const ActiveMonitor = ({
           : setDismissedChange(changeId)
       }
     >
-      {name} · {masked ? '指定线路' : (port ?? '指定线路')}{' '}
+      {name} ·{' '}
+      {masked
+        ? biLocal('指定线路', 'Dedicated line')
+        : (port ?? biLocal('指定线路', 'Dedicated line'))}{' '}
       {error
-        ? '本次出口无法核实，请重新实测'
+        ? biLocal(
+            '本次出口无法核实，请重新实测',
+            'Could not verify exit in this check; please re-probe',
+          )
         : masked
-          ? '出口已变更'
-          : `出口已变更，${change?.from} → ${change?.to}`}
+          ? biLocal('出口已变更', 'Exit IP changed')
+          : biLocal(
+              `出口已变更，${change?.from} → ${change?.to}`,
+              `Exit IP changed: ${change?.from} → ${change?.to}`,
+            )}
     </Alert>
   )
 }
@@ -794,6 +847,7 @@ const ExitRoutesPoller = () => {
 }
 
 export const ExitMonitors = () => {
+  const biLocal = useBi()
   const { data } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const { masked } = useRoutePrivacy()
   const [recheckEpoch, setRecheckEpoch] = useState(0)
@@ -856,12 +910,16 @@ export const ExitMonitors = () => {
         if (monitoredCount === 0) return
         setRecheckEpoch((n) => n + 1)
         showNotice.info(
-          `${triggerLabel}，正在自动复检 ${monitoredCount} 条固定专线出口`,
+          bi(
+            `${triggerLabel}，正在自动复检 ${monitoredCount} 条固定专线出口`,
+            `${triggerLabel}; automatically re-probing ${monitoredCount} fixed IP line(s)`,
+          ),
         )
       }, 2500)
     }
 
-    const onOnline = () => scheduleRecheck('网络已重新连接')
+    const onOnline = () =>
+      scheduleRecheck(bi('网络已重新连接', 'Network reconnected'))
     window.addEventListener('online', onOnline)
 
     // Detect OS sleep/hibernation wake-up via monotonic wall-clock jump (>45s across 15s tick).
@@ -871,7 +929,7 @@ export const ExitMonitors = () => {
       const gap = now - lastTickRef.current
       lastTickRef.current = now
       if (gap > 45_000) {
-        scheduleRecheck('检测到系统唤醒')
+        scheduleRecheck(bi('检测到系统唤醒', 'System wake detected'))
       }
     }, 15_000)
 
@@ -883,7 +941,9 @@ export const ExitMonitors = () => {
         if (disposed) return
         const sig = [...ips].sort().join(',')
         if (lastLanSigRef.current !== null && lastLanSigRef.current !== sig) {
-          scheduleRecheck('检测到网络接口变化')
+          scheduleRecheck(
+            bi('检测到网络接口变化', 'Network interface change detected'),
+          )
         }
         lastLanSigRef.current = sig
       } catch {
@@ -923,21 +983,26 @@ export const ExitMonitors = () => {
           sx={{ py: 0 }}
           onClose={() => setDismissedMergedSig(mergedSig)}
         >
-          {unverifiedList.length} 条专线本次出口无法核实（
-          {unverifiedList
-            .slice(0, 3)
-            .map((item) =>
-              masked || !item.port ? item.name : `${item.name} · ${item.port}`,
-            )
-            .join('、')}
-          {unverifiedList.length > 3 ? ' 等' : ''}
-          ），请检查网络后重新实测
+          {biLocal(
+            `${unverifiedList.length} 条专线本次出口无法核实（${unverifiedList
+              .slice(0, 3)
+              .map((item) =>
+                masked || !item.port ? item.name : `${item.name} · ${item.port}`,
+              )
+              .join('、')}${unverifiedList.length > 3 ? ' 等' : ''}），请检查网络后重新实测`,
+            `${unverifiedList.length} line(s) could not be verified (${unverifiedList
+              .slice(0, 3)
+              .map((item) =>
+                masked || !item.port ? item.name : `${item.name} · ${item.port}`,
+              )
+              .join(', ')}${unverifiedList.length > 3 ? ', …' : ''}). Check network connectivity and re-probe.`,
+          )}
         </Alert>
       )}
       {isLineConfigured(data) && (
         <ExitMonitor
           port={data.localPort}
-          name="主专线"
+          name={biLocal('主专线', 'Primary Line')}
           residential={data.residential}
           exitLockMode={data.exitLockMode}
           lockedExitIp={data.lockedExitIp}
@@ -976,6 +1041,7 @@ export function MonitorToggle({
   profileId,
   compact,
 }: Line & { compact?: boolean }) {
+  const biLocal = useBi()
   const { data: enabled, mutate: toggle } = useMonitor(profileId, port)
   const { blocked } = useExitTarget({ port, profileId })
   const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
@@ -1004,7 +1070,9 @@ export function MonitorToggle({
                 )
               void toggle(checked, false)
             } catch {
-              showNotice.error('未能保存监控设置')
+              showNotice.error(
+                biLocal('未能保存监控设置', 'Failed to save monitor setting'),
+              )
             }
           }}
         />
@@ -1012,25 +1080,38 @@ export function MonitorToggle({
       sx={{ '.MuiFormControlLabel-label': { fontSize: 13 } }}
       title={
         lockActive
-          ? '已开启出口锁定（精确 IP / 地区锁定），系统会在每 5 分钟及网络恢复/唤醒时自动核对出口。切回「仅提醒」后可关闭自动检测。'
-          : '开启后立即、切换中转后及每 5 分钟通过多个查询服务核对公网 IP。本机仅保留上次 IP 用于比较，关闭监控后清除。'
+          ? biLocal(
+              '已开启出口锁定（精确 IP / 地区锁定），系统会在每 5 分钟及网络恢复/唤醒时自动核对出口。切回「仅提醒」后可关闭自动检测。',
+              'Exit lock (Exact IP / Region Lock) is active. Automatically verifies exits every 5 minutes and on network recovery or wake. Switch back to Alert Only to disable.',
+            )
+          : biLocal(
+              '开启后立即、切换中转后及每 5 分钟通过多个查询服务核对公网 IP。本机仅保留上次 IP 用于比较，关闭监控后清除。',
+              'Verifies public IP via multiple sources immediately, after transit changes, and every 5 minutes. Only the previous IP is kept locally for comparison and cleared when disabled.',
+            )
       }
       label={
         blocked
-          ? '入口受阻，监控暂停'
+          ? biLocal('入口受阻，监控暂停', 'Transit blocked, monitoring paused')
           : lockActive
             ? compact
-              ? '锁定期间自动检测'
-              : '锁定期间自动每 5 分钟及切网核对公网 IP'
+              ? biLocal('锁定期间自动检测', 'Auto-probe while locked')
+              : biLocal(
+                  '锁定期间自动每 5 分钟及切网核对公网 IP',
+                  'Auto-verify exit every 5 min and on network change while locked',
+                )
             : compact
-              ? '每 5 分钟自动检测'
-              : '每 5 分钟通过此专线查询公网 IP，变化时提醒'
+              ? biLocal('每 5 分钟自动检测', 'Auto-probe every 5 min')
+              : biLocal(
+                  '每 5 分钟通过此专线查询公网 IP，变化时提醒',
+                  'Probe public IP via this line every 5 min and alert on drift',
+                )
       }
     />
   )
 }
 
 const ExitControls = ({ port, profileId }: Line) => {
+  const biLocal = useBi()
   const {
     data,
     available,
@@ -1064,21 +1145,30 @@ const ExitControls = ({ port, profileId }: Line) => {
         loading={isValidating}
         onClick={() => void check().catch(() => {})}
       >
-        检测已保存专线
+        {biLocal('检测已保存专线', 'Probe Saved Line')}
       </Button>
       <MonitorToggle port={port} profileId={profileId} />
       <Typography variant="caption" color={error ? 'error' : 'text.secondary'}>
         {blocked
-          ? '请先重选订阅中转入口'
+          ? biLocal('请先重选订阅中转入口', 'Select a valid transit node first')
           : error
-            ? '检测失败，请检查规则模式和线路可用性'
+            ? biLocal(
+                '检测失败，请检查规则模式和线路可用性',
+                'Probe failed; check Rule mode and line availability',
+              )
             : !available
-              ? '线路正在更新，暂不可测'
+              ? biLocal('线路正在更新，暂不可测', 'Line updating; probe unavailable')
               : data
-                ? `${expired ? '历史检测 ' : ''}${masked ? '••••••' : data.exitIp} · ${data.latencyMs} ms${!data.confirmed ? ' · 仅单一来源' : data.matched ? ' · 双源与代理地址一致' : ' · 双源一致'}`
+                ? `${expired ? biLocal('历史检测 ', 'Stale ') : ''}${masked ? '••••••' : data.exitIp} · ${data.latencyMs} ms${!data.confirmed ? biLocal(' · 仅单一来源', ' · Single source') : data.matched ? biLocal(' · 双源与代理地址一致', ' · Dual-source matches proxy') : biLocal(' · 双源一致', ' · Dual-source verified')}`
                 : port
-                  ? '检测将通过此端口访问外部 IP 查询服务'
-                  : '通过已保存的专线查询公网 IP，无需设置独立端口'}
+                  ? biLocal(
+                      '检测将通过此端口访问外部 IP 查询服务',
+                      'Probes external IP services through this port',
+                    )
+                  : biLocal(
+                      '通过已保存的专线查询公网 IP，无需设置独立端口',
+                      'Probes public IP through the saved line without a dedicated port',
+                    )}
       </Typography>
     </>
   )
@@ -1110,6 +1200,7 @@ export const LocalPortField = ({
   onChangeSettings?: (patch: Partial<LocalPortSettings>) => void
   onOpenCliGuard?: () => void
 }) => {
+  const biLocal = useBi()
   const { data } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const { data: lanIps } = useSWR(
     port && allowLan ? 'getLocalLanIps' : null,
@@ -1137,7 +1228,16 @@ export const LocalPortField = ({
   const copyEndpoint = (scheme: 'http' | 'socks5', host: string) => {
     if (!port) return
     const uri = `${scheme}://${authPrefix}${host}:${port}`
-    void writeText(uri).then(() => showNotice.success(`已复制 ${uri}`))
+    void writeText(uri).then(() =>
+      showNotice.success(
+        formatCopiedEndpointNotice({
+          scheme,
+          host,
+          port,
+          hasAuth,
+        }),
+      ),
+    )
   }
 
   return (
@@ -1150,8 +1250,8 @@ export const LocalPortField = ({
       >
         <TextField
           size="small"
-          label="独立端口"
-          placeholder="例如 18101"
+          label={biLocal('独立端口', 'Dedicated Port')}
+          placeholder={biLocal('例如 18101', 'e.g. 18101')}
           value={port ?? ''}
           onChange={(e) => {
             const value = e.target.value
@@ -1162,7 +1262,10 @@ export const LocalPortField = ({
           helperText={
             port
               ? `${allowLan ? '0.0.0.0' : '127.0.0.1'}:${port} · HTTP / SOCKS5`
-              : '留空关闭，填端口可给指纹浏览器 / 终端 / 局域网设备单独接入'
+              : biLocal(
+                  '留空关闭，填端口可给指纹浏览器 / 终端 / 局域网设备单独接入',
+                  'Leave blank to disable; assign a port for antidetect browsers, terminals, or LAN devices',
+                )
           }
         />
         {port && onChangeSettings && (
@@ -1187,7 +1290,9 @@ export const LocalPortField = ({
             label={
               <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
                 <LanRounded fontSize="small" color={allowLan ? 'primary' : 'action'} />
-                <Typography variant="body2">允许局域网共享 (0.0.0.0)</Typography>
+                <Typography variant="body2">
+                  {biLocal('允许局域网共享 (0.0.0.0)', 'Allow LAN Sharing (0.0.0.0)')}
+                </Typography>
               </Stack>
             }
           />
@@ -1199,7 +1304,7 @@ export const LocalPortField = ({
             startIcon={<TerminalRounded fontSize="small" />}
             onClick={onOpenCliGuard}
           >
-            终端 / Claude 防封
+            {biLocal('终端 / Claude 防封', 'Terminal / Claude Guard')}
           </Button>
         )}
         {saved ? (
@@ -1220,8 +1325,8 @@ export const LocalPortField = ({
         >
           <TextField
             size="small"
-            label="端口认证用户（可选）"
-            placeholder="例如 anchor"
+            label={biLocal('端口认证用户（可选）', 'Port Auth Username (optional)')}
+            placeholder={biLocal('例如 anchor', 'e.g. anchor')}
             value={username}
             onChange={(e) =>
               onChangeSettings({ localPortUsername: e.target.value })
@@ -1230,8 +1335,8 @@ export const LocalPortField = ({
           />
           <TextField
             size="small"
-            label="端口认证密码（可选）"
-            placeholder="留空免密"
+            label={biLocal('端口认证密码（可选）', 'Port Auth Password (optional)')}
+            placeholder={biLocal('留空免密', 'Blank for none')}
             value={password}
             onChange={(e) =>
               onChangeSettings({ localPortPassword: e.target.value })
@@ -1249,7 +1354,7 @@ export const LocalPortField = ({
               })
             }
           >
-            生成强密码
+            {biLocal('生成强密码', 'Generate Password')}
           </Button>
           <Button
             size="small"
@@ -1257,7 +1362,7 @@ export const LocalPortField = ({
             startIcon={<ContentCopyRounded fontSize="small" />}
             onClick={() => copyEndpoint('socks5', hostDisplay)}
           >
-            复制 SOCKS5
+            {biLocal('复制 SOCKS5', 'Copy SOCKS5')}
           </Button>
           <Button
             size="small"
@@ -1265,7 +1370,7 @@ export const LocalPortField = ({
             startIcon={<ContentCopyRounded fontSize="small" />}
             onClick={() => copyEndpoint('http', hostDisplay)}
           >
-            复制 HTTP
+            {biLocal('复制 HTTP', 'Copy HTTP')}
           </Button>
         </Stack>
       )}
@@ -1274,7 +1379,10 @@ export const LocalPortField = ({
         <Box>
           {!hasAuth && (
             <Alert severity="warning" sx={{ py: 0.25, mb: 0.75 }}>
-              已开启局域网共享但未设置账密，同 Wi-Fi 下其他设备可直接连接此端口。建议点击上方「生成强密码」。
+              {biLocal(
+                '已开启局域网共享但未设置账密，同 Wi-Fi 下其他设备可直接连接此端口。建议点击上方「生成强密码」。',
+                'LAN sharing is enabled without credentials; other devices on the same Wi-Fi can use this port directly. Click "Generate Password" above.',
+              )}
             </Alert>
           )}
           <Stack
@@ -1284,9 +1392,15 @@ export const LocalPortField = ({
             sx={{ flexWrap: 'wrap', alignItems: 'center' }}
           >
             <Typography variant="caption" color="text.secondary">
-              局域网设备可用地址（Mac / 手机 / 云手机）：
+              {biLocal(
+                '局域网设备可用地址（Mac / 手机 / 云手机）：',
+                'LAN endpoints (Mac / Mobile / Cloud Phone):',
+              )}
             </Typography>
-            {(lanIps?.length ? lanIps : ['本机局域网IP']).map((ip) => (
+            {(lanIps?.length
+              ? lanIps
+              : [biLocal('本机局域网IP', 'Local LAN IP')]
+            ).map((ip) => (
               <Chip
                 key={ip}
                 size="small"

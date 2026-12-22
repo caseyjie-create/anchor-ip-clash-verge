@@ -18,6 +18,7 @@ import {
   useSampleExpired,
 } from '@/components/fixed-ip/line-status'
 import { MonitorToggle } from '@/components/fixed-ip/local-ports'
+import { useBi } from '@/services/anchor-i18n'
 import {
   getFixedIpConfig,
   getFixedIpDiagnostics,
@@ -36,13 +37,17 @@ import { RouteTrack } from './route-track'
 import { useRoutePrivacy } from './use-route-privacy'
 
 function CurrentRoute({ line }: { line: Parameters<typeof useLinePath>[0] }) {
+  const t = useBi()
   const { steps, blocked } = useLinePath(line)
   const navigate = useNavigate()
   return (
     <>
       {blocked && (
         <div className="line-note" role="status">
-          中转入口不可用，已阻止直连跳板
+          {t(
+            '中转入口不可用，已阻止直连跳板',
+            'Entry hop unavailable; direct fallback blocked',
+          )}
           <Button
             size="small"
             onClick={() =>
@@ -53,7 +58,7 @@ function CurrentRoute({ line }: { line: Parameters<typeof useLinePath>[0] }) {
               )
             }
           >
-            重选中转入口
+            {t('重选中转入口', 'Change Entry Hop')}
           </Button>
         </div>
       )}
@@ -72,6 +77,7 @@ function ExitSample({
   port?: number
   profileId?: string
 }) {
+  const t = useBi()
   const {
     data,
     error,
@@ -85,31 +91,41 @@ function ExitSample({
   return (
     <div className="workspace-heading">
       <div>
-        <small>{expired ? '上次检测 · 建议复测' : '专线实测出口'}</small>
+        <small>
+          {expired
+            ? t('上次检测 · 建议复测', 'Last check · retest recommended')
+            : t('专线实测出口', 'Verified Line Exit')}
+        </small>
         <h2 className="anchor-address">
           {blocked
-            ? '入口不可用'
+            ? t('入口不可用', 'Entry unavailable')
             : error
-              ? '检测失败'
+              ? t('检测失败', 'Check failed')
               : masked && data
                 ? '••••••'
-                : (data?.exitIp ?? '尚未检测')}
+                : (data?.exitIp ?? t('尚未检测', 'Not checked'))}
         </h2>
         <small>
           {error
-            ? '请检查规则模式和线路可用性'
+            ? t(
+                '请检查规则模式和线路可用性',
+                'Check Rule mode and line availability',
+              )
             : blocked
-              ? '请先重选入口'
+              ? t('请先重选入口', 'Select a valid entry hop first')
               : !available
-                ? '线路正在更新，暂不可测'
+                ? t('线路正在更新，暂不可测', 'Line updating; check temporarily unavailable')
                 : data
                   ? new Date(data.checkedAt).toLocaleTimeString() +
                     ' · ' +
                     data.latencyMs +
                     ' ms'
                   : port
-                    ? '通过独立端口查询公网 IP'
-                    : '通过此专线查询公网 IP，无需独立端口'}
+                    ? t('通过独立端口查询公网 IP', 'Query public IP via dedicated port')
+                    : t(
+                        '通过此专线查询公网 IP，无需独立端口',
+                        'Query public IP via this line without a dedicated port',
+                      )}
         </small>
       </div>
       <MonitorToggle port={port} profileId={profileId} />
@@ -120,13 +136,14 @@ function ExitSample({
         loading={isValidating}
         onClick={() => void check().catch(() => {})}
       >
-        检测专线出口
+        {t('检测专线出口', 'Verify Exit IP')}
       </Button>
     </div>
   )
 }
 
 export function LinePower() {
+  const t = useBi()
   const navigate = useNavigate()
   const [toggling, setToggling] = useState(false)
   const [confirm, setConfirm] = useState(false)
@@ -147,13 +164,15 @@ export function LinePower() {
       const saved = result.value
       await mutateConfig(saved, false)
       void mutateDiagnostics().catch(() => {})
-      showNotice.success('全部专线已暂停')
+      showNotice.success(t('全部专线已暂停', 'All fixed lines paused'))
     } catch (err) {
       const detail =
         typeof err === 'object' && err !== null && 'detail' in err
           ? String((err as { detail: unknown }).detail)
           : String(err)
-      showNotice.error(`切换专线状态失败：${detail}`)
+      showNotice.error(
+        t(`切换专线状态失败：${detail}`, `Failed to toggle lines: ${detail}`),
+      )
     } finally {
       setToggling(false)
     }
@@ -170,15 +189,18 @@ export function LinePower() {
             : void navigate('/fixed-ip?step=review')
         }
       >
-        {config?.enabled ? '暂停全部专线' : '启用专线'}
+        {config?.enabled ? t('暂停全部专线', 'Pause All Lines') : t('启用专线', 'Enable Lines')}
       </Button>
       <Dialog open={confirm} onClose={() => setConfirm(false)}>
-        <DialogTitle>暂停全部固定专线？</DialogTitle>
+        <DialogTitle>{t('暂停全部固定专线？', 'Pause all fixed lines?')}</DialogTitle>
         <DialogContent>
-          主专线和附加专线的规则及独立端口将暂停。新的连接可能使用普通订阅或直连，原有专线配置会保留。
+          {t(
+            '主专线和附加专线的规则及独立端口将暂停。新的连接可能使用普通订阅或直连，原有专线配置会保留。',
+            'Rules and dedicated ports for primary and additional lines will pause. New connections may use regular subscriptions or direct routing while your settings remain saved.',
+          )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setConfirm(false)}>取消</Button>
+          <Button onClick={() => setConfirm(false)}>{t('取消', 'Cancel')}</Button>
           <Button
             color="warning"
             onClick={() => {
@@ -186,7 +208,7 @@ export function LinePower() {
               void pause()
             }}
           >
-            确认暂停
+            {t('确认暂停', 'Confirm Pause')}
           </Button>
         </DialogActions>
       </Dialog>
@@ -201,6 +223,7 @@ export const FixedIpStatusCard = ({
   selected: string
   select: (id: string) => void
 }) => {
+  const t = useBi()
   const navigate = useNavigate()
 
   const { data: config } = useSWR<FixedIpConfig>(
@@ -234,7 +257,10 @@ export const FixedIpStatusCard = ({
 
   const enabled = Boolean(config?.enabled)
   const lines = config
-    ? [{ ...config, id: 'main', name: '主专线' }, ...config.extraProfiles]
+    ? [
+        { ...config, id: 'main', name: t('主专线', 'Primary Line') },
+        ...config.extraProfiles,
+      ]
     : []
   const line = lines.find((l) => l.id === selected) ?? lines[0]
   const primary = line?.id === 'main'
@@ -244,9 +270,9 @@ export const FixedIpStatusCard = ({
     <section className="station-panel">
       <div className="workspace-heading">
         <b>
-          {line?.name || '固定专线'} ·{' '}
+          {line?.name || t('固定专线', 'Fixed Line')} ·{' '}
           {enabled ? lines.filter((l) => l.enabled).length : 0}/{lines.length}{' '}
-          已启用
+          {t('已启用', 'enabled')}
         </b>
         <LinePower />
         <Button
@@ -259,7 +285,7 @@ export const FixedIpStatusCard = ({
             )
           }
         >
-          体检当前专线并查询公网 IP
+          {t('体检当前专线并查询公网 IP', 'Diagnose Line & Check IP')}
         </Button>
         <Button
           size="small"
@@ -268,7 +294,7 @@ export const FixedIpStatusCard = ({
             void navigate(primary ? '/fixed-ip' : '/fixed-ip?tab=multi')
           }
         >
-          {hasEndpoints ? '编辑线路' : '设置固定 IP'}
+          {hasEndpoints ? t('编辑线路', 'Edit Line') : t('设置固定 IP', 'Set up Fixed IP')}
         </Button>
       </div>
       {line && (
@@ -282,8 +308,14 @@ export const FixedIpStatusCard = ({
           ) : (
             <p>
               {!hasEndpoints
-                ? '请先配置住宅代理出口（三跳模式需同时配置跳板 VPS）。'
-                : '专线已暂停，以下是配置路径。'}
+                ? t(
+                    '请先配置住宅代理出口（三跳模式需同时配置跳板 VPS）。',
+                    'Configure the residential exit first (3-hop also requires a jump VPS).',
+                  )
+                : t(
+                    '专线已暂停，以下是配置路径。',
+                    'Line paused. Configured path shown below.',
+                  )}
             </p>
           )}
           {enabled && line.enabled && hasEndpoints ? (
@@ -292,22 +324,26 @@ export const FixedIpStatusCard = ({
             <RouteTrack steps={configuredPath(line)} />
           )}
           <div className="guide-strip">
-            <b>保护策略</b>
+            <b>{t('保护策略', 'Protection')}</b>
             <span>{protectionLabel(line)}</span>
             {diagnostics && (
-              <span>{diagnostics.tunEnabled ? 'TUN 开启' : 'TUN 关闭'}</span>
+              <span>
+                {diagnostics.tunEnabled
+                  ? t('TUN 开启', 'TUN On')
+                  : t('TUN 关闭', 'TUN Off')}
+              </span>
             )}
             <Button size="small" onClick={() => void navigate('/resources')}>
-              服务商推荐
+              {t('服务商推荐', 'Providers')}
             </Button>
           </div>
           <div className="workspace-heading">
-            <h3>我的专线</h3>
+            <h3>{t('我的专线', 'My Lines')}</h3>
             <Button
               size="small"
               onClick={() => void navigate('/fixed-ip?tab=multi')}
             >
-              添加地区
+              {t('添加地区', 'Add Region')}
             </Button>
           </div>
           {lines.map((l) => (
@@ -322,17 +358,22 @@ export const FixedIpStatusCard = ({
               <span>
                 {l.localPort
                   ? masked
-                    ? '独立端口'
-                    : '端口 ' + l.localPort
-                  : '规则分流'}
+                    ? t('独立端口', 'Dedicated port')
+                    : t('端口 ', 'Port ') + l.localPort
+                  : t('规则分流', 'Rule routing')}
               </span>
-              <span>{l.processNames.length} 个整应用绑定</span>
+              <span>
+                {t(
+                  `${l.processNames.length} 个整应用绑定`,
+                  `${l.processNames.length} bound app(s)`,
+                )}
+              </span>
               <span>
                 {!isLineConfigured(l)
-                  ? '待配置'
+                  ? t('待配置', 'Setup needed')
                   : enabled && l.enabled
-                    ? '配置已启用'
-                    : '暂停'}
+                    ? t('配置已启用', 'Enabled')
+                    : t('暂停', 'Paused')}
               </span>
             </button>
           ))}
@@ -343,9 +384,9 @@ export const FixedIpStatusCard = ({
         sx={{ mt: 1.5 }}
         size="small"
       >
-        今日流量 住宅 {resVal}
-        {resUnit} · 订阅 {airVal}
-        {airUnit} · 直连 {dirVal}
+        {t('今日流量 住宅', 'Today Residential')} {resVal}
+        {resUnit} · {t('订阅', 'Sub')} {airVal}
+        {airUnit} · {t('直连', 'Direct')} {dirVal}
         {dirUnit}
       </Button>
     </section>

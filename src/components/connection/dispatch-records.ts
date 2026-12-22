@@ -20,6 +20,7 @@ export function dispatchRecords(
   boundId: string | undefined,
   matches: ((row: Connection) => boolean) | undefined,
   filter: DispatchFilter | undefined,
+  priorityOf?: (row: Connection) => number,
 ) {
   const allExits = new Set<string>()
   let hits = 0
@@ -42,8 +43,17 @@ export function dispatchRecords(
     else exits.set(name, { first: row, count: 1 })
     if (!filter?.outlet || name === filter.outlet) filtered.push(row)
   }
-  if (!closed)
-    filtered.sort((a, b) => Number(!!lineOf(b)) - Number(!!lineOf(a)))
+  if (!closed) {
+    if (priorityOf) {
+      filtered.sort(
+        (a, b) =>
+          priorityOf(a) - priorityOf(b) ||
+          Number(!!lineOf(b)) - Number(!!lineOf(a)),
+      )
+    } else {
+      filtered.sort((a, b) => Number(!!lineOf(b)) - Number(!!lineOf(a)))
+    }
+  }
   const row = filtered.find((r) => r.id === filter?.id) ?? filtered[0]
   const shown = filtered.slice(0, closed ? 40 : 80)
   if (row && !shown.includes(row)) shown[shown.length - 1] = row

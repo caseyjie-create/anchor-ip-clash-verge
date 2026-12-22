@@ -1,5 +1,6 @@
 import cities from '@/assets/geo/cities.json'
 import regions from '@/assets/geo/regions.json'
+import { isEnglishUi } from '@/services/anchor-i18n'
 
 const labels: Record<string, string> = {}
 const names = new Map<string, string>()
@@ -35,7 +36,25 @@ for (const [code, [label, aliases, shortCodes]] of Object.entries(
   for (const shortCode of shortCodes) codes.set(shortCode, code)
 }
 
+let enRegionNames: Intl.DisplayNames | null = null
+const getEnRegionName = (code: string): string => {
+  try {
+    enRegionNames ??= new Intl.DisplayNames(['en'], { type: 'region' })
+    return enRegionNames.of(code.toUpperCase()) ?? code
+  } catch {
+    return code
+  }
+}
+
 export const regionLabel = (code: string) => labels[code] ?? code
+export const displayRegionLabel = (codeOrLabel: string): string => {
+  if (!isEnglishUi()) return labels[codeOrLabel] ?? codeOrLabel
+  if (codeOrLabel === '其他') return 'Other'
+  const code = labels[codeOrLabel] ? codeOrLabel : byLabel.get(codeOrLabel)
+  if (!code) return codeOrLabel
+  if (code.toUpperCase() === 'EU') return 'Europe'
+  return getEnRegionName(code)
+}
 export const regionCode = (label: string) => byLabel.get(label)
 export const autoGroupName = (code: string) => `AnchorIP_Auto_${code}`
 export const poolGroupName = (id: string) =>
@@ -45,7 +64,10 @@ export const poolGroupName = (id: string) =>
   ).join('')
 export const poolLabel = (
   pool: readonly { region: string; nodes: string[] }[],
-) => pool.map(({ region }) => regionLabel(region)).join('、')
+) =>
+  pool
+    .map(({ region }) => displayRegionLabel(region))
+    .join(isEnglishUi() ? ', ' : '、')
 
 export const isSubscriptionNotice = (name: string) =>
   /套餐(?:到期|重置|剩余|有效|流量)|订阅(?:获取|更新|到期|地址|链接)|剩余流量|流量(?:剩余|重置|用尽|已用)|到期(?:时间|日期)|官网地址|traffic\s*(?:left|reset)|expire[sd]?\s*[:：]/i.test(

@@ -1,6 +1,8 @@
 import { Box, Button, Stack, Typography } from '@mui/material'
 import { useState } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
+
 const volume = (bytes: number) => (bytes / 1024 ** 3).toFixed(1) + ' GB'
 
 export const SubscriptionOverview = ({
@@ -18,6 +20,7 @@ export const SubscriptionOverview = ({
   refresh: (uids: string[]) => void
   loading: ReadonlySet<string>
 }) => {
+  const bi = useBi()
   const [now, setNow] = useState(() => Date.now() / 1000)
   const remote = items.filter((item) => item.type === 'remote' && item.uid)
   if (!remote.length)
@@ -32,11 +35,13 @@ export const SubscriptionOverview = ({
         }}
       >
         <Typography sx={{ color: 'var(--ink)', fontSize: 15, fontWeight: 600 }}>
-          添加机场订阅
+          {bi('添加机场订阅', 'Add Proxy Subscription')}
         </Typography>
         <Typography sx={{ color: 'var(--subtle)', fontSize: 13, mt: 0.5 }}>
-          粘贴订阅链接，或从本机 Clash Verge
-          迁移。已有本地配置文件也可以直接拖到此处。
+          {bi(
+            '粘贴订阅链接，或从本机 Clash Verge 迁移。已有本地配置文件也可以直接拖到此处。',
+            'Paste a subscription URL or import from local Clash Verge. You can also drop local YAML files here.',
+          )}
         </Typography>
       </Box>
     )
@@ -80,11 +85,18 @@ export const SubscriptionOverview = ({
           '&::marker': { color: 'var(--primary-main)' },
         }}
       >
-        <b>机场总览</b> · {remote.length} 个订阅
-        {known && ` · 已知剩余 ${volume(total)}`}
+        <b>{bi('机场总览', 'Subscriptions')}</b> ·{' '}
+        {bi(`${remote.length} 个订阅`, `${remote.length} remote`)}
+        {known &&
+          bi(` · 已知剩余 ${volume(total)}`, ` · ${volume(total)} left`)}
         <Box component="span" sx={{ color: 'warning.main' }}>
-          {urgent > 0 && ` · ${urgent} 个到期或余量提醒`}
-          {failed.length > 0 && ` · ${failed.length} 个更新失败`}
+          {urgent > 0 &&
+            bi(
+              ` · ${urgent} 个到期或余量提醒`,
+              ` · ${urgent} expiring or low quota`,
+            )}
+          {failed.length > 0 &&
+            bi(` · ${failed.length} 个更新失败`, ` · ${failed.length} failed`)}
         </Box>
         <Box
           component="span"
@@ -96,7 +108,10 @@ export const SubscriptionOverview = ({
             color: 'var(--subtle)',
           }}
         >
-          更新前自动预检，校验失败保留原配置，启用失败时尝试回滚。
+          {bi(
+            '更新前自动预检，校验失败保留原配置，启用失败时尝试回滚。',
+            'Validates before applying; keeps previous config on validation failure and rolls back if activation fails.',
+          )}
         </Box>
       </Typography>
       {failed.length > 0 && (
@@ -105,7 +120,7 @@ export const SubscriptionOverview = ({
           disabled={failed.every((uid) => loading.has(uid))}
           onClick={() => refresh(failed)}
         >
-          重试失败订阅
+          {bi('重试失败订阅', 'Retry Failed')}
         </Button>
       )}
       {remote
@@ -139,13 +154,22 @@ export const SubscriptionOverview = ({
                       : 'text.secondary'
                   }
                 >
-                  {left === null ? '余量未知' : `剩余 ${volume(left)}`} ·{' '}
+                  {left === null
+                    ? bi('余量未知', 'Quota unknown')
+                    : bi(`剩余 ${volume(left)}`, `${volume(left)} left`)}{' '}
+                  ·{' '}
                   {expiry
                     ? expiry <= now
-                      ? '已过期'
-                      : new Date(expiry * 1000).toLocaleDateString() + ' 到期'
-                    : '未提供到期日'}
-                  {state !== undefined && (state ? ' · 已更新' : ' · 更新失败')}
+                      ? bi('已过期', 'Expired')
+                      : bi(
+                          `${new Date(expiry * 1000).toLocaleDateString()} 到期`,
+                          `Expires ${new Date(expiry * 1000).toLocaleDateString()}`,
+                        )
+                    : bi('未提供到期日', 'No expiry date')}
+                  {state !== undefined &&
+                    (state
+                      ? bi(' · 已更新', ' · Updated')
+                      : bi(' · 更新失败', ' · Update failed'))}
                 </Typography>
               </Box>
               <Button
@@ -153,14 +177,14 @@ export const SubscriptionOverview = ({
                 loading={loading.has(uid)}
                 onClick={() => refresh([uid])}
               >
-                更新
+                {bi('更新', 'Update')}
               </Button>
               <Button
                 size="small"
                 disabled={current === uid || loading.has(uid)}
                 onClick={() => select(uid, false)}
               >
-                {current === uid ? '使用中' : '切换'}
+                {current === uid ? bi('使用中', 'Active') : bi('切换', 'Use')}
               </Button>
             </Stack>
           )

@@ -12,6 +12,8 @@ import type {
   JsonValue,
   ListenerProbe,
   ProxyPortSettings,
+  ConfirmFixedIpExitSwapRequest_Deserialize,
+  ConfirmFixedIpExitSwapResult_Serialize,
   RouteQuery_Deserialize,
   TrafficLedgerDelta_Deserialize,
   UnlockItem,
@@ -26,6 +28,9 @@ import type {
 export type {
   AiSocialProbeResult,
   BucketBytes,
+  ConfirmFixedIpExitSwapRequest_Deserialize as ConfirmFixedIpExitSwapRequest,
+  ConfirmFixedIpExitSwapResult_Serialize as ConfirmFixedIpExitSwapResult,
+  ExpectedSwapRoute_Deserialize as ExpectedSwapRoute,
   ExitIpIntelligence,
   ExitLockMode,
   ExitRoutes,
@@ -641,6 +646,7 @@ export async function setFixedIpLockPause(params: {
   observedIp?: string | null
   expectedRegion?: string | null
   observedRegion?: string | null
+  expectedPausedAt?: number | null
 }) {
   return commands.setFixedIpLockPause(
     params.profileId,
@@ -650,7 +656,14 @@ export async function setFixedIpLockPause(params: {
     params.observedIp ?? null,
     params.expectedRegion ?? null,
     params.observedRegion ?? null,
+    params.expectedPausedAt ?? null,
   )
+}
+
+export async function confirmFixedIpExitSwap(
+  request: ConfirmFixedIpExitSwapRequest_Deserialize,
+): Promise<ConfirmFixedIpExitSwapResult_Serialize> {
+  return commands.confirmFixedIpExitSwap(request)
 }
 
 export async function deployVpsGost(request: VpsDeployRequest_Deserialize) {

@@ -30,6 +30,7 @@ import {
 } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
 import { subscribeVpsDeployLog } from '@/services/bus'
 import {
   deployVpsGost,
@@ -87,6 +88,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
     onDeployed,
     onJumpToVpsResources,
   } = props
+  const t = useBi()
 
   const [host, setHost] = useState(initialHost)
   const [sshPort, setSshPort] = useState('22')
@@ -104,7 +106,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
   const [deploying, setDeploying] = useState(false)
   const [stage, setStage] = useState(0)
   const [totalStages, setTotalStages] = useState(5)
-  const [statusText, setStatusText] = useState('等待开始')
+  const [statusText, setStatusText] = useState('')
   const [logs, setLogs] = useState<string[]>([])
   const [deployError, setDeployError] = useState<string | null>(null)
   const [hostKeyChallenge, setHostKeyChallenge] =
@@ -145,7 +147,9 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
     const parsedSocksPort = Number.parseInt(socksPort, 10)
 
     if (!trimmedHost) {
-      showNotice.error('请填写 VPS 服务器 IP 或域名')
+      showNotice.error(
+        t('请填写 VPS 服务器 IP 或域名', 'Enter the VPS server IP or hostname'),
+      )
       return
     }
     if (
@@ -153,7 +157,9 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
       parsedSshPort < 1 ||
       parsedSshPort > 65535
     ) {
-      showNotice.error('SSH 端口需为 1-65535 之间的整数')
+      showNotice.error(
+        t('SSH 端口需为 1-65535 之间的整数', 'SSH port must be between 1 and 65535'),
+      )
       return
     }
     if (
@@ -161,21 +167,26 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
       parsedSocksPort < 1024 ||
       parsedSocksPort > 65535
     ) {
-      showNotice.error('SOCKS5 端口建议使用 1024-65535 之间的高位端口')
+      showNotice.error(
+        t(
+          'SOCKS5 端口建议使用 1024-65535 之间的高位端口',
+          'SOCKS5 port should be a high port between 1024 and 65535',
+        ),
+      )
       return
     }
     if (!secret) {
       showNotice.error(
         authMethod === 'password'
-          ? '请输入 SSH 登录密码'
-          : '请粘贴 OpenSSH 私钥内容',
+          ? t('请输入 SSH 登录密码', 'Enter the SSH password')
+          : t('请粘贴 OpenSSH 私钥内容', 'Paste the OpenSSH private key'),
       )
       return
     }
 
     setDeploying(true)
     setStage(1)
-    setStatusText('正在发起连接...')
+    setStatusText(t('正在发起连接...', 'Connecting...'))
     setLogs([])
     setDeployError(null)
     setHostKeyChallenge(null)
@@ -199,7 +210,10 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
       setHostKeyChallenge(null)
       onDeployed(result)
       showNotice.success(
-        `已部署并回填 ${result.host}:${result.port}。请保存专线设置。`,
+        t(
+          `已部署并回填 ${result.host}:${result.port}。请保存专线设置。`,
+          `Deployed and filled ${result.host}:${result.port}. Save line settings to apply.`,
+        ),
       )
       setDeployed(true)
     } catch (err) {
@@ -212,12 +226,20 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
         setHostKeyChallenge(challenge)
         setDeployError(
           challenge.mismatch
-            ? '检测到服务器 SSH 主机密钥已变更，请谨慎核对！'
-            : '首次连接该 VPS，请核对 SSH 公钥指纹后再发送凭据。',
+            ? t(
+                '检测到服务器 SSH 主机密钥已变更，请谨慎核对！',
+                'SSH host key changed! Verify carefully before proceeding.',
+              )
+            : t(
+                '首次连接该 VPS，请核对 SSH 公钥指纹后再发送凭据。',
+                'First connection to this VPS. Verify the SSH fingerprint before sending credentials.',
+              ),
         )
       } else {
         setDeployError(detail)
-        showNotice.error(`一键部署失败：${detail}`)
+        showNotice.error(
+          t(`一键部署失败：${detail}`, `Deployment failed: ${detail}`),
+        )
       }
     } finally {
       setDeploying(false)
@@ -244,7 +266,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <BoltRounded color="primary" />
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              部署跳板 VPS · gost v3
+              {t('部署跳板 VPS · gost v3', 'Deploy Jump VPS · gost v3')}
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
@@ -257,7 +279,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
                 onJumpToVpsResources()
               }}
             >
-              查看推荐 VPS
+              {t('查看推荐 VPS', 'Recommended VPS')}
             </Button>
             <IconButton size="small" onClick={handleClose} disabled={deploying}>
               <CloseRounded fontSize="small" />
@@ -270,13 +292,18 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
         <Stack spacing={2}>
           {deployed && (
             <Alert severity="success">
-              跳板代理已部署，代理凭据已填入专线。请返回并保存设置。
+              {t(
+                '跳板代理已部署，代理凭据已填入专线。请返回并保存设置。',
+                'Jump proxy deployed and credentials filled into the line. Return and save settings.',
+              )}
             </Alert>
           )}
           {!deployed && (
             <Alert severity="info" icon={<LockOutlined fontSize="small" />}>
-              填写服务器的 SSH 登录信息。首次连接请核对主机指纹。部署会安装 gost
-              并配置代理端口，生成的凭据会填入当前专线。
+              {t(
+                '填写服务器的 SSH 登录信息。首次连接请核对主机指纹。部署会安装 gost 并配置代理端口，生成的凭据会填入当前专线。',
+                'Enter your server SSH details. Verify the host fingerprint on first connect. Deployment installs gost, configures the proxy port, and fills credentials into this line.',
+              )}
             </Alert>
           )}
 
@@ -287,8 +314,8 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
           >
             <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
-                label="VPS 服务器 IP / 域名"
-                placeholder="例如 vps.example.com"
+                label={t('VPS 服务器 IP / 域名', 'VPS IP / Hostname')}
+                placeholder={t('例如 vps.example.com', 'e.g. vps.example.com')}
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
                 size="small"
@@ -298,7 +325,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
             </Grid>
             <Grid size={{ xs: 6, sm: 3 }}>
               <TextField
-                label="SSH 端口"
+                label={t('SSH 端口', 'SSH Port')}
                 value={sshPort}
                 onChange={(e) => setSshPort(e.target.value)}
                 size="small"
@@ -308,7 +335,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
             </Grid>
             <Grid size={{ xs: 6, sm: 3 }}>
               <TextField
-                label="SSH 用户名"
+                label={t('SSH 用户名', 'SSH User')}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 size="small"
@@ -320,7 +347,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
             <Grid size={{ xs: 12, sm: 4 }}>
               <TextField
                 select
-                label="认证方式"
+                label={t('认证方式', 'Auth Method')}
                 value={authMethod}
                 onChange={(e) => {
                   setAuthMethod(e.target.value as VpsAuthMethod)
@@ -330,15 +357,19 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
                 fullWidth
                 disabled={deploying}
               >
-                <MenuItem value="password">SSH 密码登录</MenuItem>
-                <MenuItem value="privateKey">OpenSSH 私钥</MenuItem>
+                <MenuItem value="password">
+                  {t('SSH 密码登录', 'SSH Password')}
+                </MenuItem>
+                <MenuItem value="privateKey">
+                  {t('OpenSSH 私钥', 'OpenSSH Private Key')}
+                </MenuItem>
               </TextField>
             </Grid>
 
             <Grid size={{ xs: 12, sm: 4 }}>
               <TextField
-                label="部署目标 SOCKS5 端口"
-                helperText="推荐高位随机端口，默认 20880"
+                label={t('部署目标 SOCKS5 端口', 'Target SOCKS5 Port')}
+                helperText={t('推荐高位随机端口，默认 20880', 'High port recommended, default 20880')}
                 value={socksPort}
                 onChange={(e) => setSocksPort(e.target.value)}
                 size="small"
@@ -362,10 +393,13 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
                 label={
                   <Box>
                     <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                      经由本地代理 SSH
+                      {t('经由本地代理 SSH', 'SSH via local proxy')}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      通过 127.0.0.1:{mixedPort} 防止直连超时
+                      {t(
+                        `通过 127.0.0.1:${mixedPort} 防止直连超时`,
+                        `Via 127.0.0.1:${mixedPort} to avoid direct timeouts`,
+                      )}
                     </Typography>
                   </Box>
                 }
@@ -375,7 +409,10 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
             {authMethod === 'password' ? (
               <Grid size={{ xs: 12 }}>
                 <TextField
-                  label="SSH 登录密码（部署后自动销毁）"
+                  label={t(
+                    'SSH 登录密码（部署后自动销毁）',
+                    'SSH Password (cleared after deploy)',
+                  )}
                   type={showSecret ? 'text' : 'password'}
                   value={secret}
                   onChange={(e) => setSecret(e.target.value)}
@@ -407,7 +444,7 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
               <>
                 <Grid size={{ xs: 12 }}>
                   <TextField
-                    label="OpenSSH 私钥内容（PEM 格式）"
+                    label={t('OpenSSH 私钥内容（PEM 格式）', 'OpenSSH Private Key (PEM)')}
                     placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
                     value={secret}
                     onChange={(e) => setSecret(e.target.value)}
@@ -421,7 +458,10 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
                 </Grid>
                 <Grid size={{ xs: 12 }}>
                   <TextField
-                    label="私钥口令 Passphrase（如无密码保护可留空）"
+                    label={t(
+                      '私钥口令 Passphrase（如无密码保护可留空）',
+                      'Key Passphrase (leave blank if none)',
+                    )}
                     type="password"
                     value={keyPassphrase}
                     onChange={(e) => setKeyPassphrase(e.target.value)}
@@ -460,12 +500,12 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
               >
                 <TerminalRounded fontSize="small" color="action" />
                 <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                  实时部署日志
+                  {t('实时部署日志', 'Live Deployment Log')}
                 </Typography>
               </Stack>
               <Chip
                 size="small"
-                label={statusText}
+                label={statusText || t('等待开始', 'Idle')}
                 color={
                   deployError
                     ? 'error'
@@ -506,7 +546,10 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
             >
               {logs.length > 0
                 ? logs.join('\n')
-                : '填写 VPS SSH 信息后点击「开始一键部署」，将自动完成：环境检测 → 安装 gost v3 → 生成 16 位强密码与 systemd 服务 → 放行防火墙 → 验证端口连通性。'}
+                : t(
+                    '填写 VPS SSH 信息后点击「开始一键部署」，将自动完成：环境检测 → 安装 gost v3 → 生成 16 位强密码与 systemd 服务 → 放行防火墙 → 验证端口连通性。',
+                    'Enter SSH details and click "Start Deploy" to check the host, install gost v3, generate a 16-char password + systemd service, open firewall rules, and verify port reachability.',
+                  )}
             </Box>
           </Box>
 
@@ -525,28 +568,37 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
                   }
                 >
                   {hostKeyChallenge.mismatch
-                    ? '确认已重装，更新信任并继续'
-                    : '核对无误，信任此指纹并继续'}
+                    ? t('确认已重装，更新信任并继续', 'Confirm reinstall, update trust & continue')
+                    : t('核对无误，信任此指纹并继续', 'Trust fingerprint & continue')}
                 </Button>
               }
             >
               <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
                 {hostKeyChallenge.mismatch
-                  ? '⚠ 警告：VPS 的 SSH 主机指纹与上次记录不一致（警惕中间人攻击）'
-                  : '🔒 首次连接安全校验（RFC 4253）：已暂停发送密码/私钥'}
+                  ? t(
+                      '⚠ 警告：VPS 的 SSH 主机指纹与上次记录不一致（警惕中间人攻击）',
+                      'Warning: VPS SSH host fingerprint changed (beware MITM)',
+                    )
+                  : t(
+                      '🔒 首次连接安全校验（RFC 4253）：已暂停发送密码/私钥',
+                      'First-connection host key verification (RFC 4253): credentials withheld',
+                    )}
               </Typography>
               <Typography
                 variant="caption"
                 component="div"
                 sx={{ fontFamily: 'monospace', wordBreak: 'break-all' }}
               >
-                主机：{hostKeyChallenge.host}（{hostKeyChallenge.alg}）
+                {t('主机：', 'Host: ')}
+                {hostKeyChallenge.host} ({hostKeyChallenge.alg})
                 <br />
-                当前指纹：{hostKeyChallenge.fingerprint}
+                {t('当前指纹：', 'Current fingerprint: ')}
+                {hostKeyChallenge.fingerprint}
                 {hostKeyChallenge.expected && (
                   <>
                     <br />
-                    原信任指纹：{hostKeyChallenge.expected}
+                    {t('原信任指纹：', 'Previous fingerprint: ')}
+                    {hostKeyChallenge.expected}
                   </>
                 )}
               </Typography>
@@ -558,12 +610,12 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
       <DialogActions sx={{ px: 3, py: 1.5 }}>
         {deployed ? (
           <Button variant="contained" onClick={handleClose}>
-            返回专线设置
+            {t('返回专线设置', 'Back to Line Settings')}
           </Button>
         ) : (
           <>
             <Button onClick={handleClose} disabled={deploying}>
-              关闭
+              {t('关闭', 'Close')}
             </Button>
             <Button
               variant="contained"
@@ -571,7 +623,9 @@ export const VpsDeployModal = (props: VpsDeployModalProps) => {
               onClick={() => void handleStartDeploy()}
               disabled={deploying}
             >
-              {deploying ? '部署执行中…' : '开始一键部署'}
+              {deploying
+                ? t('部署执行中…', 'Deploying…')
+                : t('开始一键部署', 'Start Deploy')}
             </Button>
           </>
         )}

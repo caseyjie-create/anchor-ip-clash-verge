@@ -1,6 +1,7 @@
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { writeFile } from '@tauri-apps/plugin-fs'
 
+import { bi } from '@/services/anchor-i18n'
 import type { FixedIpRouteProfile } from '@/services/cmds'
 
 import {
@@ -260,31 +261,41 @@ export async function exportPortPoolAcceptancePng(
 
   ctx.fillStyle = '#82bbff'
   ctx.font = '700 18px "Segoe UI", "Microsoft YaHei", sans-serif'
-  ctx.fillText('AnchorIP · 静态住宅 IP 端口池购买验收单（脱敏版）', 30, 38)
+  ctx.fillText(
+    bi(
+      'AnchorIP · 静态住宅 IP 端口池购买验收单（脱敏版）',
+      'AnchorIP · Residential IP Port Pool Acceptance Report (Redacted)',
+    ),
+    30,
+    38,
+  )
 
   ctx.fillStyle = '#9bb5d4'
   ctx.font = '400 12px "Segoe UI", "Microsoft YaHei", sans-serif'
   ctx.fillText(
-    `验收时间：${new Date().toLocaleString('zh-CN', { hour12: false })}  |  所有公网 IP 已自动脱敏处理`,
+    bi(
+      `验收时间：${new Date().toLocaleString('zh-CN', { hour12: false })}  |  所有公网 IP 已自动脱敏处理`,
+      `Verified: ${new Date().toLocaleString('en-US', { hour12: false })}  |  All public IPs are automatically redacted`,
+    ),
     30,
     60,
   )
 
   const kpis = [
-    { label: '总专线数', value: String(summary.total), color: '#e2ecf8' },
-    { label: '可用专线', value: String(summary.available), color: '#34d399' },
+    { label: bi('总专线数', 'Total Lines'), value: String(summary.total), color: '#e2ecf8' },
+    { label: bi('可用专线', 'Available'), value: String(summary.available), color: '#34d399' },
     {
-      label: '独立公网出口',
+      label: bi('独立公网出口', 'Unique Exits'),
       value: String(summary.uniqueExitCount),
       color: '#60a5fa',
     },
     {
-      label: '重复出口组',
+      label: bi('重复出口组', 'Dup Groups'),
       value: String(summary.duplicateGroupCount),
       color: summary.duplicateGroupCount > 0 ? '#f87171' : '#34d399',
     },
     {
-      label: '异常 / 暂停',
+      label: bi('异常 / 暂停', 'Issues / Paused'),
       value: String(
         summary.failedCount + summary.lockPausedCount + summary.lockIssueCount,
       ),
@@ -322,27 +333,27 @@ export async function exportPortPoolAcceptancePng(
   ctx.fillStyle = '#d7e7fb'
   ctx.font = '700 12px "Segoe UI", "Microsoft YaHei", sans-serif'
   const cols = [
-    { label: '端口', x: 40 },
-    { label: '专线名称', x: 112 },
-    { label: '脱敏出口 IP', x: 280 },
-    { label: '地区 / 运营商', x: 448 },
-    { label: '纯净度', x: 675 },
-    { label: '延迟', x: 752 },
-    { label: '验收结论', x: 822 },
+    { label: bi('端口', 'Port'), x: 40 },
+    { label: bi('专线名称', 'Line Name'), x: 112 },
+    { label: bi('脱敏出口 IP', 'Redacted IP'), x: 280 },
+    { label: bi('地区 / 运营商', 'Location / ISP'), x: 448 },
+    { label: bi('纯净度', 'Purity'), x: 675 },
+    { label: bi('延迟', 'Latency'), x: 752 },
+    { label: bi('验收结论', 'Status'), x: 822 },
   ]
   for (const col of cols) ctx.fillText(col.label, col.x, tableTop + 19)
 
   const stateBadge: Record<PoolLineAuditState, { text: string; color: string }> =
     {
-      independent: { text: '独立可用', color: '#34d399' },
-      duplicate: { text: '出口重复', color: '#f87171' },
-      failed: { text: '不可用', color: '#f87171' },
-      lock_paused: { text: '锁定暂停', color: '#fbbf24' },
-      lock_enforcement_failed: { text: '阻断未生效', color: '#f87171' },
-      lock_mismatch: { text: '出口不符', color: '#f87171' },
-      lock_unverified: { text: '地区待核实', color: '#fbbf24' },
-      disabled: { text: '未监听', color: '#94a3b8' },
-      untested: { text: '尚未检测', color: '#94a3b8' },
+      independent: { text: bi('独立可用', 'Independent'), color: '#34d399' },
+      duplicate: { text: bi('出口重复', 'Duplicate'), color: '#f87171' },
+      failed: { text: bi('不可用', 'Failed'), color: '#f87171' },
+      lock_paused: { text: bi('锁定暂停', 'Lock Paused'), color: '#fbbf24' },
+      lock_enforcement_failed: { text: bi('阻断未生效', 'Pause Failed'), color: '#f87171' },
+      lock_mismatch: { text: bi('出口不符', 'Lock Drift'), color: '#f87171' },
+      lock_unverified: { text: bi('地区待核实', 'Region Unverified'), color: '#fbbf24' },
+      disabled: { text: bi('未监听', 'Not Listening'), color: '#94a3b8' },
+      untested: { text: bi('尚未检测', 'Untested'), color: '#94a3b8' },
     }
 
   for (let i = 0; i < maxRows; i++) {
@@ -365,7 +376,7 @@ export async function exportPortPoolAcceptancePng(
     }
     ctx.fillStyle = '#e2ecf8'
     ctx.font = '600 12px Consolas, monospace'
-    ctx.fillText(line.localPort ? `:${line.localPort}` : '规则', 40, y + 17)
+    ctx.fillText(line.localPort ? `:${line.localPort}` : bi('规则', 'Rule'), 40, y + 17)
 
     ctx.font = '500 12px "Segoe UI", "Microsoft YaHei", sans-serif'
     ctx.fillText(line.name.slice(0, 16), 112, y + 17)
@@ -407,10 +418,16 @@ export async function exportPortPoolAcceptancePng(
   ctx.font = '400 11.5px "Segoe UI", "Microsoft YaHei", sans-serif'
   const extraNote =
     lines.length > maxRows
-      ? `（仅展示前 ${maxRows} 条，共 ${lines.length} 条）`
+      ? bi(
+          `（仅展示前 ${maxRows} 条，共 ${lines.length} 条）`,
+          `(showing first ${maxRows} of ${lines.length})`,
+        )
       : ''
   ctx.fillText(
-    `AnchorIP 锚点专线 · anchor-ip.cc/check  结果仅反映本次检测采样，IP 归属库存在误差仅供参考 ${extraNote}`,
+    bi(
+      `AnchorIP 锚点专线 · anchor-ip.cc/check  结果仅反映本次检测采样，IP 归属库存在误差仅供参考 ${extraNote}`,
+      `AnchorIP · anchor-ip.cc/check  Snapshot from this probe only; IP geolocation databases are approximate ${extraNote}`,
+    ),
     30,
     height - 16,
   )
@@ -427,4 +444,346 @@ export async function exportPortPoolAcceptancePng(
   const bytes = new Uint8Array(await blob.arrayBuffer())
   await writeFile(targetPath, bytes)
   return true
+}
+
+export type PortPoolExportScope = 'filtered' | 'selected' | 'all'
+export type PortPoolExportCredentialMode = 'sanitized' | 'credentials'
+
+export function selectPortPoolExportLines(opts: {
+  allLines: readonly FixedIpRouteProfile[]
+  filteredLines: readonly FixedIpRouteProfile[]
+  selectedIds: ReadonlySet<string>
+  scope: PortPoolExportScope
+  exportVerifiedOnly: boolean
+  masterEnabled: boolean
+  auditSummary: PortPoolAuditSummary
+  isConfigured: (line: FixedIpRouteProfile) => boolean
+}): FixedIpRouteProfile[] {
+  const {
+    allLines,
+    filteredLines,
+    selectedIds,
+    scope,
+    exportVerifiedOnly,
+    masterEnabled,
+    auditSummary,
+    isConfigured,
+  } = opts
+  const base =
+    scope === 'all'
+      ? allLines
+      : scope === 'selected'
+        ? filteredLines.filter((line) => selectedIds.has(line.id))
+        : filteredLines
+  return base.filter((line) => {
+    if (!line.localPort || !isConfigured(line)) return false
+    if (exportVerifiedOnly) {
+      return (
+        masterEnabled &&
+        line.enabled &&
+        auditSummary.byLineId[line.id]?.state === 'independent'
+      )
+    }
+    return masterEnabled ? line.enabled : true
+  })
+}
+
+export function formatPortPoolExport(opts: {
+  lines: readonly FixedIpRouteProfile[]
+  credentialMode: PortPoolExportCredentialMode
+  showPasswords?: boolean
+  masterEnabled: boolean
+  auditSummary: PortPoolAuditSummary
+}): { raw: string; preview: string; csv: string; includesPasswords: boolean } {
+  const {
+    lines,
+    credentialMode,
+    showPasswords = false,
+    masterEnabled,
+    auditSummary,
+  } = opts
+  const esc = (v: string) =>
+    /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+
+  if (credentialMode === 'sanitized') {
+    const rawLines = lines.map((line) => {
+      const hasAuth = Boolean(
+        line.localPortUsername?.trim() && line.localPortPassword,
+      )
+      const row = auditSummary.byLineId[line.id]
+      const exitText = row?.exitIp
+        ? bi(`出口 ${row.exitIp}`, `Exit ${row.exitIp}`)
+        : bi('待实测', 'Unprobed')
+      const listenText =
+        masterEnabled && line.enabled
+          ? bi('监听中', 'Listening')
+          : bi('未监听', 'Not listening')
+      return `${line.name} | 127.0.0.1:${line.localPort} | ${hasAuth ? bi('已设鉴权(密码已脱敏)', 'Auth enabled (redacted)') : bi('无密码', 'No password')} | ${listenText} | ${exitText}`
+    })
+    const raw = rawLines.join('\n')
+    const csv = [
+      'name,protocol,host,port,auth_enabled,listen_state,exit_ip',
+      ...lines.map((line) => {
+        const hasAuth = Boolean(
+          line.localPortUsername?.trim() && line.localPortPassword,
+        )
+        const row = auditSummary.byLineId[line.id]
+        return [
+          line.name,
+          'socks5',
+          '127.0.0.1',
+          String(line.localPort),
+          hasAuth ? 'yes_redacted' : 'no',
+          masterEnabled && line.enabled ? 'listening' : 'not_listening',
+          row?.exitIp ?? '',
+        ]
+          .map(esc)
+          .join(',')
+      }),
+    ].join('\n')
+    return { raw, preview: raw, csv, includesPasswords: false }
+  }
+
+  const includesPasswords = lines.some(
+    (line) =>
+      Boolean(line.localPortUsername?.trim()) && Boolean(line.localPortPassword),
+  )
+  const raw = lines
+    .map((line) => {
+      const user = line.localPortUsername?.trim() ?? ''
+      const pass = line.localPortPassword ?? ''
+      return user && pass
+        ? `127.0.0.1:${line.localPort}:${user}:${pass}`
+        : `127.0.0.1:${line.localPort}`
+    })
+    .join('\n')
+  const preview = showPasswords
+    ? raw
+    : lines
+        .map((line) => {
+          const user = line.localPortUsername?.trim() ?? ''
+          const pass = line.localPortPassword ?? ''
+          return user && pass
+            ? `127.0.0.1:${line.localPort}:${user}:••••••`
+            : `127.0.0.1:${line.localPort}`
+        })
+        .join('\n')
+  const csv = [
+    'name,protocol,host,port,username,password,residential_server',
+    ...lines.map((line) =>
+      [
+        line.name,
+        'socks5',
+        '127.0.0.1',
+        String(line.localPort),
+        line.localPortUsername?.trim() ?? '',
+        line.localPortPassword ?? '',
+        `${line.residential.server}:${line.residential.port}`,
+      ]
+        .map(esc)
+        .join(','),
+    ),
+  ].join('\n')
+  return { raw, preview, csv, includesPasswords }
+}
+
+export type BatchExportFormat = 'adspower' | 'bitbrowser' | 'csv'
+
+export function selectBatchModalExportLines(opts: {
+  allLines: readonly FixedIpRouteProfile[]
+  allowedLineIds?: readonly string[]
+  isConfigured: (line: FixedIpRouteProfile) => boolean
+}): FixedIpRouteProfile[] {
+  const { allLines, allowedLineIds, isConfigured } = opts
+  // When a scoped allowlist is passed (including empty []), never fall back to exporting all lines.
+  const allowedSet = allowedLineIds !== undefined ? new Set(allowedLineIds) : null
+  return allLines.filter((line) => {
+    if (!line.localPort || !isConfigured(line)) return false
+    if (allowedSet !== null) return allowedSet.has(line.id)
+    return line.enabled
+  })
+}
+
+export function formatBatchModalExport(opts: {
+  lines: readonly FixedIpRouteProfile[]
+  format: BatchExportFormat
+  host: string
+  includeCredentials: boolean
+  showPasswords?: boolean
+}): { output: string; preview: string; includesPasswords: boolean } {
+  const {
+    lines,
+    format,
+    host,
+    includeCredentials,
+    showPasswords = false,
+  } = opts
+  if (!lines.length) {
+    return { output: '', preview: '', includesPasswords: false }
+  }
+  const hasAnyPassword = lines.some(
+    (line) =>
+      Boolean(line.localPortUsername?.trim()) && Boolean(line.localPortPassword),
+  )
+  const includesPasswords = includeCredentials && hasAnyPassword
+  const csvEscape = (v: string) =>
+    /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+
+  if (!includeCredentials) {
+    if (format === 'adspower') {
+      const text = lines
+        .map((line) => `socks5://${host}:${line.localPort}`)
+        .join('\n')
+      return { output: text, preview: text, includesPasswords: false }
+    }
+    if (format === 'bitbrowser') {
+      const text = lines
+        .map((line) => `${host}:${line.localPort}`)
+        .join('\n')
+      return { output: text, preview: text, includesPasswords: false }
+    }
+    const header =
+      'name,protocol,host,port,auth_enabled,residential_server'
+    const rows = lines.map((line) => {
+      const hasAuth = Boolean(
+        line.localPortUsername?.trim() && line.localPortPassword,
+      )
+      return [
+        line.name,
+        'socks5',
+        host,
+        String(line.localPort),
+        hasAuth ? 'yes_redacted' : 'no',
+        `${line.residential.server}:${line.residential.port}`,
+      ]
+        .map(csvEscape)
+        .join(',')
+    })
+    const text = [header, ...rows].join('\n')
+    return { output: text, preview: text, includesPasswords: false }
+  }
+
+  const formatLine = (line: FixedIpRouteProfile, maskPass: boolean) => {
+    const user = line.localPortUsername?.trim() ?? ''
+    const pass = line.localPortPassword ?? ''
+    const renderedPass = maskPass ? '••••••' : pass
+    if (format === 'adspower') {
+      const auth =
+        user && pass
+          ? `${encodeURIComponent(user)}:${maskPass ? '••••••' : encodeURIComponent(pass)}@`
+          : ''
+      return `socks5://${auth}${host}:${line.localPort}`
+    }
+    if (format === 'bitbrowser') {
+      return user && pass
+        ? `${host}:${line.localPort}:${user}:${renderedPass}`
+        : `${host}:${line.localPort}`
+    }
+    return [
+      line.name,
+      'socks5',
+      host,
+      String(line.localPort),
+      user,
+      user && pass ? renderedPass : '',
+      `${line.residential.server}:${line.residential.port}`,
+    ]
+      .map(csvEscape)
+      .join(',')
+  }
+
+  if (format === 'csv') {
+    const header =
+      'name,protocol,host,port,username,password,residential_server'
+    const output = [header, ...lines.map((l) => formatLine(l, false))].join('\n')
+    const preview = showPasswords
+      ? output
+      : [header, ...lines.map((l) => formatLine(l, true))].join('\n')
+    return { output, preview, includesPasswords }
+  }
+  const output = lines.map((l) => formatLine(l, false)).join('\n')
+  const preview = showPasswords
+    ? output
+    : lines.map((l) => formatLine(l, true)).join('\n')
+  return { output, preview, includesPasswords }
+}
+
+/**
+ * Formats a user-facing toast after copying a proxy URI to clipboard.
+ * Never reveals usernames or passwords in the toast text.
+ */
+export function formatCopiedEndpointNotice(opts: {
+  scheme?: 'socks5' | 'http'
+  host?: string
+  port?: number
+  hasAuth: boolean
+  lineName?: string
+}): string {
+  const cleanName = opts.lineName?.trim()
+  if (cleanName) {
+    return opts.hasAuth
+      ? bi(
+          `已复制 ${cleanName} 的代理地址（含登录凭据，已隐藏显示）`,
+          `Copied proxy endpoint for ${cleanName} (with credentials, hidden)`,
+        )
+      : bi(
+          `已复制 ${cleanName} 的代理地址`,
+          `Copied proxy endpoint for ${cleanName}`,
+        )
+  }
+  if (opts.scheme && opts.host && opts.port) {
+    const base = `${opts.scheme}://${opts.host}:${opts.port}`
+    return opts.hasAuth
+      ? bi(
+          `已复制 ${base}（含登录凭据，已隐藏显示）`,
+          `Copied ${base} (with credentials, hidden)`,
+        )
+      : bi(`已复制 ${base}`, `Copied ${base}`)
+  }
+  return opts.hasAuth
+    ? bi(
+        '已复制代理地址（含登录凭据，已隐藏显示）',
+        'Copied proxy endpoint (with credentials, hidden)',
+      )
+    : bi('已复制代理地址', 'Copied proxy endpoint')
+}
+
+/**
+ * Updates checked line IDs and export scope on a row checkbox toggle.
+ * Never widens `exportScope` back to `'filtered'` when unchecking the last row.
+ */
+export function applyPortPoolRowCheck(opts: {
+  visibleCheckedIds: ReadonlySet<string>
+  lineId: string
+  checked: boolean
+  currentScope: PortPoolExportScope
+}): { nextCheckedIds: Set<string>; nextScope: PortPoolExportScope } {
+  const nextCheckedIds = new Set(opts.visibleCheckedIds)
+  if (opts.checked) {
+    nextCheckedIds.add(opts.lineId)
+    return { nextCheckedIds, nextScope: 'selected' }
+  }
+  nextCheckedIds.delete(opts.lineId)
+  return { nextCheckedIds, nextScope: opts.currentScope }
+}
+
+/**
+ * Updates checked line IDs and export scope on the header select-all checkbox toggle.
+ * Deselecting all keeps `'selected'` (0 rows) until the user explicitly changes scope.
+ */
+export function applyPortPoolSelectAll(opts: {
+  filteredLineIds: readonly string[]
+  checked: boolean
+  currentScope: PortPoolExportScope
+}): { nextCheckedIds: Set<string>; nextScope: PortPoolExportScope } {
+  if (opts.checked) {
+    return {
+      nextCheckedIds: new Set(opts.filteredLineIds),
+      nextScope: 'selected',
+    }
+  }
+  return {
+    nextCheckedIds: new Set<string>(),
+    nextScope: opts.currentScope,
+  }
 }

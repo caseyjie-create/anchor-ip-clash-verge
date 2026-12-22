@@ -1,9 +1,10 @@
 import { Button, Stack, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
 import delayManager from '@/services/delay'
 import type { ProxyViewV1 } from '@/types/proxy-view'
-import { matchesRegion } from '@/utils/proxy-region'
+import { displayRegionLabel, matchesRegion } from '@/utils/proxy-region'
 
 import {
   firstHopGroup,
@@ -27,6 +28,7 @@ export const NodeQuality = ({
   target: string
   choose: (name: string) => void
 }) => {
+  const biLocal = useBi()
   const group = view.groups.find((g) => firstHopGroup(g) && g.name === target)
   const members = new Set<string>()
   const visited = new Set<string>()
@@ -55,8 +57,14 @@ export const NodeQuality = ({
     return (
       <Typography variant="caption" color="text.secondary">
         {region
-          ? `当前范围没有可直接绑定的${region}节点，请更改筛选或策略组。`
-          : '没有可固定的订阅节点，请使用地区优选。'}
+          ? biLocal(
+              `当前范围没有可直接绑定的${region}节点，请更改筛选或策略组。`,
+              `No pinnable ${displayRegionLabel(region)} nodes in scope; adjust region filter or group.`,
+            )
+          : biLocal(
+              '没有可固定的订阅节点，请使用地区优选。',
+              'No pinnable subscription nodes; use Auto Region Pool.',
+            )}
       </Typography>
     )
 
@@ -80,6 +88,7 @@ const QualityResults = ({
   target: string
   choose: (name: string) => void
 }) => {
+  const biLocal = useBi()
   const [scores, setScores] = useState<Score[]>([])
   const [running, setRunning] = useState(false)
   const [tested, setTested] = useState(0)
@@ -149,12 +158,20 @@ const QualityResults = ({
         }}
       >
         {running
-          ? `停止评估 · ${tested}/${nodes.length}`
-          : `评估入口节点 · ${nodes.length} 个`}
+          ? biLocal(
+              `停止评估 · ${tested}/${nodes.length}`,
+              `Stop Benchmark · ${tested}/${nodes.length}`,
+            )
+          : biLocal(
+              `评估入口节点 · ${nodes.length} 个`,
+              `Benchmark ${nodes.length} Transit Node(s)`,
+            )}
       </Button>
       <Typography variant="caption" color="text.secondary">
-        每个节点访问测速地址 3
-        次，按成功次数、延迟和波动排序。点选后将固定该节点，应用时生效。
+        {biLocal(
+          '每个节点访问测速地址 3 次，按成功次数、延迟和波动排序。点选后将固定该节点，应用时生效。',
+          'Tests each node 3 times and ranks by success count, median latency, and jitter. Clicking a node pins it in your draft.',
+        )}
       </Typography>
       {scores.map((s, index) => (
         <Button
@@ -179,23 +196,32 @@ const QualityResults = ({
             {s.name}
           </span>
           {!running && index === 0 && s.successes === 3 && (
-            <span className="route-tag positive">优选</span>
+            <span className="route-tag positive">
+              {biLocal('优选', 'Best')}
+            </span>
           )}
           <span
             className={
               s.successes === 3 ? 'route-tag positive' : 'route-tag caution'
             }
           >
-            {s.successes}/3 成功
+            {biLocal(`${s.successes}/3 成功`, `${s.successes}/3 OK`)}
           </span>
           <span className="route-tag neutral">{s.median} ms</span>
-          <span className="route-tag neutral">波动 {s.spread} ms</span>
-          {target === s.name ? '当前' : '选用'}
+          <span className="route-tag neutral">
+            {biLocal(`波动 ${s.spread} ms`, `Jitter ${s.spread} ms`)}
+          </span>
+          {target === s.name
+            ? biLocal('当前', 'Active')
+            : biLocal('选用', 'Select')}
         </Button>
       ))}
       {!running && tested > 0 && !scores.length && (
         <Typography variant="caption">
-          没有可用节点，请检查订阅或网络。
+          {biLocal(
+            '没有可用节点，请检查订阅或网络。',
+            'No reachable nodes found; check your subscription or network.',
+          )}
         </Typography>
       )}
     </Stack>

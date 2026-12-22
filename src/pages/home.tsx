@@ -44,6 +44,7 @@ import { useDisplayedMixedPort } from '@/hooks/use-displayed-mixed-port'
 import { useProfiles } from '@/hooks/use-profiles'
 import { useSystemState } from '@/hooks/use-system-state'
 import { useVerge } from '@/hooks/use-verge'
+import { useBi } from '@/services/anchor-i18n'
 import { entry_lightweight_mode, exitApp } from '@/services/cmds'
 import { mutate } from '@/services/mutate'
 import { showNotice } from '@/services/notice-service'
@@ -243,15 +244,6 @@ const HomeSettingsDialog = ({
   )
 }
 
-const pageTitles: Record<string, string> = {
-  network: '概览',
-  apps: '应用调度',
-  lines: '专线与出口',
-  nodes: '订阅与节点',
-  traffic: '流量统计',
-  tools: '工具与信息',
-}
-
 const DemoPage = lazy(() => import('@/components/home/route-demo-page'))
 
 const HomePage = () => {
@@ -267,21 +259,44 @@ const HomePage = () => {
 
 const LiveHome = () => {
   const { t } = useTranslation()
+  const bi = useBi()
   const { verge } = useVerge()
   const { current, mutateProfiles } = useProfiles()
   const { runningMode } = useSystemState()
   const mixedPort = useDisplayedMixedPort()
   const navigate = useNavigate()
   const { search, state } = useLocation()
-  const view = new URLSearchParams(search).get('view') || 'network'
+  const searchParams = useMemo(() => new URLSearchParams(search), [search])
+  const view = searchParams.get('view') || 'network'
+  const navState = state as
+    | { processName?: string; connectionId?: string; lineId?: string }
+    | null
+  const targetProcess = searchParams.get('process') || navState?.processName
+  const targetConnectionId =
+    searchParams.get('conn') || navState?.connectionId
+  const targetLineId = searchParams.get('line') || navState?.lineId
   const [selected, setSelected] = useState('')
   const [menu, setMenu] = useState<HTMLElement | null>(null)
   const { masked, toggle } = useRoutePrivacy()
   const [confirmExit, setConfirmExit] = useState(false)
-  const go = (target: string, processName?: string) => {
+  const go = (
+    target: string,
+    opts?:
+      | string
+      | { processName?: string; connectionId?: string; lineId?: string },
+  ) => {
     setMenu(null)
-    void navigate(target === 'network' ? '/' : '/?view=' + target, {
-      state: { processName },
+    const detail = typeof opts === 'string' ? { processName: opts } : opts
+    if (target === 'network') {
+      void navigate('/')
+      return
+    }
+    const params = new URLSearchParams({ view: target })
+    if (detail?.processName) params.set('process', detail.processName)
+    if (detail?.connectionId) params.set('conn', detail.connectionId)
+    if (detail?.lineId) params.set('line', detail.lineId)
+    void navigate('/?' + params.toString(), {
+      state: detail,
     })
   }
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -355,6 +370,14 @@ const LiveHome = () => {
     ],
     [renderCard],
   )
+  const localizedPageTitles: Record<string, string> = {
+    network: bi('概览', 'Overview'),
+    apps: bi('应用调度', 'App Dispatch'),
+    lines: bi('专线与出口', 'Lines & Exits'),
+    nodes: bi('订阅与节点', 'Subscriptions & Nodes'),
+    traffic: bi('流量统计', 'Traffic Stats'),
+    tools: bi('工具与信息', 'Tools & Info'),
+  }
   return (
     <BasePage
       className="flight-home"
@@ -366,7 +389,7 @@ const LiveHome = () => {
             {view !== 'network' && (
               <IconButton
                 size="small"
-                aria-label="返回总览驾驶舱"
+                aria-label={bi('返回总览驾驶舱', 'Back to Cockpit')}
                 onClick={() => go('network')}
               >
                 <ArrowBackRounded fontSize="small" />
@@ -374,15 +397,21 @@ const LiveHome = () => {
             )}
             <span>
               {view === 'network'
-                ? '总览驾驶舱'
-                : (pageTitles[view] ?? '总览驾驶舱')}
+                ? t('layout.components.navigation.anchor.overview')
+                : (localizedPageTitles[view] ??
+                  t('layout.components.navigation.anchor.overview'))}
             </span>
             {view === 'network' && runningMode === 'Sidecar' && (
               <span
                 className="coexist-pill"
-                title="AnchorIP 运行在独立内核与独立端口，与原版 Clash Verge 安全共存"
+                title={t(
+                  'layout.components.navigation.anchor.sidebar.coexistTooltip',
+                )}
               >
-                独立运行 :{mixedPort} · 不干扰原版 Clash
+                {bi(
+                  `独立运行 :${mixedPort} · 不干扰原版 Clash`,
+                  `Isolated :${mixedPort} · Coexists with Clash`,
+                )}
               </span>
             )}
           </div>
@@ -394,13 +423,16 @@ const LiveHome = () => {
             <Tooltip
               title={
                 masked
-                  ? '显示地址和端口'
-                  : '截图隐私 · 隐藏概览和应用调度中的地址与端口'
+                  ? bi('显示地址和端口', 'Show addresses & ports')
+                  : bi(
+                      '截图隐私 · 隐藏概览和应用调度中的地址与端口',
+                      'Screenshot privacy · Mask IPs and ports in Overview & App Dispatch',
+                    )
               }
             >
               <IconButton
                 size="small"
-                aria-label="截图隐私"
+                aria-label={bi('截图隐私', 'Screenshot privacy')}
                 aria-pressed={masked}
                 onClick={toggle}
                 color={masked ? 'primary' : 'default'}
@@ -415,17 +447,17 @@ const LiveHome = () => {
           )}
           {homeCards.mode && <ClashModeCard />}
           {homeCards.network && <ProxyTunCard />}
-          <Tooltip title="更多操作">
+          <Tooltip title={bi('更多操作', 'More actions')}>
             <IconButton
               size="small"
-              aria-label="更多操作"
+              aria-label={bi('更多操作', 'More actions')}
               onClick={(e) => setMenu(e.currentTarget)}
             >
               <MoreHorizRounded fontSize="small" />
             </IconButton>
           </Tooltip>
           <Menu anchorEl={menu} open={!!menu} onClose={() => setMenu(null)}>
-            {Object.entries(pageTitles)
+            {Object.entries(localizedPageTitles)
               .filter(([key]) => key !== view)
               .map(([key, label]) => (
                 <MenuItem key={key} onClick={() => go(key)}>
@@ -433,7 +465,7 @@ const LiveHome = () => {
                 </MenuItem>
               ))}
             <MenuItem onClick={() => void navigate('/?demo=1')}>
-              体验多 IP 演示
+              {bi('体验多 IP 演示', 'Try Multi-IP Demo')}
             </MenuItem>
             <Divider />
             <MenuItem
@@ -470,7 +502,7 @@ const LiveHome = () => {
                   setConfirmExit(true)
                 }}
               >
-                退出 AnchorIP
+                {bi('退出 AnchorIP', 'Quit AnchorIP')}
               </MenuItem>
             )}
           </Menu>
@@ -482,12 +514,17 @@ const LiveHome = () => {
         onClose={() => setConfirmExit(false)}
         maxWidth="xs"
       >
-        <DialogTitle>退出 AnchorIP？</DialogTitle>
+        <DialogTitle>{bi('退出 AnchorIP？', 'Quit AnchorIP?')}</DialogTitle>
         <DialogContent>
-          退出会停止代理和专线，正在使用它们的应用可能断网。只想在后台继续运行，请关闭主窗口。
+          {bi(
+            '退出会停止代理和专线，正在使用它们的应用可能断网。只想在后台继续运行，请关闭主窗口。',
+            'Quitting stops the proxy core and Fixed IP lines, which may disconnect protected apps. Close the window instead to keep running in the background.',
+          )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setConfirmExit(false)}>取消</Button>
+          <Button onClick={() => setConfirmExit(false)}>
+            {t('shared.actions.cancel')}
+          </Button>
           <Button
             color="error"
             onClick={() => {
@@ -498,14 +535,16 @@ const LiveHome = () => {
               }).catch(showNotice.error)
             }}
           >
-            退出 AnchorIP
+            {bi('退出 AnchorIP', 'Quit AnchorIP')}
           </Button>
         </DialogActions>
       </Dialog>
       {view === 'apps' ? (
         <ApplicationDispatch
-          initialProcess={state?.processName}
-          key={state?.processName}
+          initialProcess={targetProcess}
+          initialConnectionId={targetConnectionId}
+          initialLineId={targetLineId}
+          key={`${targetProcess ?? ''}|${targetConnectionId ?? ''}|${targetLineId ?? ''}`}
         />
       ) : view === 'lines' ? (
         <FixedIpStatusCard selected={selected} select={setSelected} />
@@ -513,11 +552,15 @@ const LiveHome = () => {
         <>
           <EnhancedTrafficStats />
           <div className="flight-links">
-            <Button onClick={() => void navigate('/traffic')}>流量账本</Button>
-            <Button onClick={() => void navigate('/connections')}>
-              活动连接
+            <Button onClick={() => void navigate('/traffic')}>
+              {bi('流量账本', 'Traffic Ledger')}
             </Button>
-            <Button onClick={() => go('apps')}>应用调度</Button>
+            <Button onClick={() => void navigate('/connections')}>
+              {bi('活动连接', 'Live Connections')}
+            </Button>
+            <Button onClick={() => go('apps')}>
+              {bi('应用调度', 'App Dispatch')}
+            </Button>
           </div>
         </>
       ) : view === 'tools' || view === 'nodes' ? (
@@ -526,9 +569,12 @@ const LiveHome = () => {
             <Grid size={12}>
               <div className="nodes-purpose">
                 <div>
-                  <b>这里调整日常代理</b>
+                  <b>{bi('这里调整日常代理', 'Daily Proxy Selection')}</b>
                   <span>
-                    只影响跟随对应策略组的流量。固定专线的第一跳请在专线入口单独选择。
+                    {bi(
+                      '只影响跟随对应策略组的流量。固定专线的第一跳请在专线入口单独选择。',
+                      'Affects regular traffic following these groups. Fixed IP first-hop transit is configured separately.',
+                    )}
                   </span>
                 </div>
                 <Button
@@ -536,7 +582,7 @@ const LiveHome = () => {
                   size="small"
                   onClick={() => void navigate('/proxies?purpose=entry')}
                 >
-                  选择专线中转节点
+                  {bi('选择专线中转节点', 'Select Fixed IP Transit')}
                 </Button>
               </div>
             </Grid>
@@ -544,17 +590,21 @@ const LiveHome = () => {
           {view === 'nodes' ? criticalCards : nonCriticalCards}
           {!(view === 'nodes' ? criticalCards : nonCriticalCards).some(
             Boolean,
-          ) && <Button onClick={openSettings}>选择显示的工具</Button>}
+          ) && (
+            <Button onClick={openSettings}>
+              {bi('选择显示的工具', 'Choose Visible Tools')}
+            </Button>
+          )}
           {view === 'nodes' && (
             <Grid size={12}>
               <Button onClick={() => void navigate('/profile')}>
-                管理订阅
+                {bi('管理订阅', 'Manage Subscriptions')}
               </Button>
               <Button onClick={() => void navigate('/proxies')}>
-                管理日常代理组
+                {bi('管理日常代理组', 'Manage Daily Proxy Groups')}
               </Button>
               <Button onClick={() => void navigate('/fixed-ip?step=airport')}>
-                专线入口与质量评估
+                {bi('专线入口与质量评估', 'Line Entry & Quality')}
               </Button>
             </Grid>
           )}
@@ -563,7 +613,7 @@ const LiveHome = () => {
         <NetworkOverview
           selected={selected}
           select={setSelected}
-          openApp={(name) => go('apps', name)}
+          openApp={(target) => go('apps', target)}
           showLines={() => go('lines')}
           showNodes={() => go('nodes')}
         />

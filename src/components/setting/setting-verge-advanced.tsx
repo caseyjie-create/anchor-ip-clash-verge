@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import { DialogRef, TooltipIcon } from '@/components/base'
 import { updateLastCheckTime } from '@/hooks/use-update'
+import { useBi } from '@/services/anchor-i18n'
 import {
   exitApp,
   exportDiagnosticInfo,
@@ -35,6 +36,7 @@ interface Props {
 
 const SettingVergeAdvanced = ({ onError: _ }: Props) => {
   const { t } = useTranslation()
+  const bi = useBi()
 
   const configRef = useRef<DialogRef>(null)
   const hotkeyRef = useRef<DialogRef>(null)
@@ -93,10 +95,16 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
       <SettingItem
         data-setting-target="settings.components.verge.advanced.fields.backupSetting"
         onClick={() => backupRef.current?.open()}
-        label="传统 Clash 备份（ZIP / WebDAV，不含固定专线）"
+        label={bi(
+          '传统 Clash 备份（ZIP / WebDAV，不含固定专线）',
+          'Legacy Clash Backup (ZIP / WebDAV, excludes Fixed IP)',
+        )}
         extra={
           <TooltipIcon
-            title="仅备份原版 Clash 订阅与偏好；如需含固定专线的加密整机迁移，请使用顶部「恢复中心」。"
+            title={bi(
+              '仅备份原版 Clash 订阅与偏好；如需含固定专线的加密整机迁移，请使用顶部「恢复中心」。',
+              'Only backs up standard Clash profiles & preferences. For encrypted transfer including Fixed IP lines, use Recovery Center at the top.',
+            )}
             sx={{ opacity: '0.7' }}
           />
         }

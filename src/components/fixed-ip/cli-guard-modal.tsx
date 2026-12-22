@@ -26,6 +26,7 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useState } from 'react'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
+import { useBi } from '@/services/anchor-i18n'
 import {
   launchProxyTerminal,
   type FixedIpRouteProfile,
@@ -82,6 +83,7 @@ export const CliGuardModal = ({
   currentExitIp,
   onClose,
 }: CliGuardModalProps) => {
+  const t = useBi()
   const isWindows = getSystem() === 'windows'
   const [tab, setTab] = useState<'terminal' | 'hook' | 'drift'>('terminal')
   const [hookOs, setHookOs] = useState<'win' | 'unix'>(
@@ -212,11 +214,19 @@ PY`
   const activeHookPath =
     hookOs === 'win'
       ? '~/.claude/anchor-ip-guard.ps1'
-      : '~/.claude/anchor-ip-guard.sh（保存后执行 chmod +x ~/.claude/anchor-ip-guard.sh）'
+      : t(
+          '~/.claude/anchor-ip-guard.sh（保存后执行 chmod +x ~/.claude/anchor-ip-guard.sh）',
+          '~/.claude/anchor-ip-guard.sh (run chmod +x ~/.claude/anchor-ip-guard.sh after saving)',
+        )
 
   const handleLaunchTerminal = async () => {
     if (!port) {
-      showNotice.warning('请先为本专线分配独立端口并保存应用')
+      showNotice.warning(
+        t(
+          '请先为本专线分配独立端口并保存应用',
+          'Assign a dedicated local port to this line and click Save & Apply first',
+        ),
+      )
       return
     }
     setLaunching(true)
@@ -227,16 +237,28 @@ PY`
         line.localPortPassword || null,
         line.name,
       )
-      showNotice.success(`已打开绑定「${line.name}」(:${port}) 的终端窗口！`)
+      showNotice.success(
+        t(
+          `已打开绑定「${line.name}」(:${port}) 的终端窗口！`,
+          `Opened terminal bound to "${line.name}" (:${port})`,
+        ),
+      )
     } catch (err) {
-      showNotice.error(`打开终端失败：${errorDetail(err)}`)
+      showNotice.error(
+        t(
+          `打开终端失败：${errorDetail(err)}`,
+          `Failed to open terminal: ${errorDetail(err)}`,
+        ),
+      )
     } finally {
       setLaunching(false)
     }
   }
 
   const copyText = (text: string, label: string) => {
-    void writeText(text).then(() => showNotice.success(`已复制${label}`))
+    void writeText(text).then(() =>
+      showNotice.success(t(`已复制${label}`, `Copied ${label}`)),
+    )
   }
 
   return (
@@ -255,7 +277,8 @@ PY`
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <TerminalRounded color="primary" />
             <Typography variant="h6" sx={{ fontWeight: 700 }}>
-              终端 / Claude Code 防封套件 · {line.name}
+              {t('终端 / Claude Code 防封套件', 'Terminal / Claude Code Guard Kit')}{' '}
+              · {line.name}
             </Typography>
           </Stack>
           <IconButton size="small" onClick={onClose}>
@@ -274,19 +297,22 @@ PY`
               <Tab
                 icon={<TerminalRounded fontSize="small" />}
                 iconPosition="start"
-                label="一键隔离终端"
+                label={t('一键隔离终端', 'Isolated Terminal')}
                 value="terminal"
               />
               <Tab
                 icon={<SecurityRounded fontSize="small" />}
                 iconPosition="start"
-                label="Claude Code 防封 Hook"
+                label={t('Claude Code 防封 Hook', 'Claude Code Guard Hook')}
                 value="hook"
               />
               <Tab
                 icon={<HistoryRounded fontSize="small" />}
                 iconPosition="start"
-                label={`30 天 IP 漂移${drift ? ` (${drift.uniqueIps})` : ''}`}
+                label={t(
+                  `30 天 IP 漂移${drift ? ` (${drift.uniqueIps})` : ''}`,
+                  `30d IP Drift${drift ? ` (${drift.uniqueIps})` : ''}`,
+                )}
                 value="drift"
               />
             </Tabs>
@@ -296,16 +322,27 @@ PY`
             <Stack spacing={1.75}>
               {!port ? (
                 <Alert severity="warning">
-                  本专线尚未配置「独立端口」。请先在专线设置中填写独立端口（如
-                  18101）并点击「保存并应用」，即可一键启动预绑定此专线的终端窗口。
+                  {t(
+                    '本专线尚未配置「独立端口」。请先在专线设置中填写独立端口（如 18101）并点击「保存并应用」，即可一键启动预绑定此专线的终端窗口。',
+                    'This line has no dedicated port yet. Assign one (e.g. 18101) and click "Save & Apply" to launch a pre-bound terminal.',
+                  )}
                 </Alert>
               ) : (
                 <>
                   <Alert severity="info">
-                    一键打开的新终端窗口会自动注入 <code>HTTP_PROXY</code> /{' '}
-                    <code>HTTPS_PROXY</code> / <code>ALL_PROXY</code> 指向本专线独立端口{' '}
-                    <strong>127.0.0.1:{port}</strong>。在里面直接运行{' '}
-                    <code>claude</code>、<code>codex</code> 或脚本，全程锁死纯净住宅出口，绝不串普通机场 IP。
+                    {t('一键打开的新终端窗口会自动注入 ', 'Launches a terminal with ')}
+                    <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> /{' '}
+                    <code>ALL_PROXY</code>{' '}
+                    {t('指向本专线独立端口 ', 'pointed to this line’s local port ')}
+                    <strong>127.0.0.1:{port}</strong>
+                    {t('。在里面直接运行 ', '. Run ')}
+                    <code>claude</code>
+                    {t('、', ', ')}
+                    <code>codex</code>
+                    {t(
+                      ' 或脚本，全程锁死纯净住宅出口，绝不串普通机场 IP。',
+                      ', or scripts inside it to keep traffic isolated to this fixed exit.',
+                    )}
                   </Alert>
 
                   <Stack direction="row" spacing={1}>
@@ -315,7 +352,10 @@ PY`
                       loading={launching}
                       onClick={() => void handleLaunchTerminal()}
                     >
-                      一键打开绑定本专线的终端窗口
+                      {t(
+                        '一键打开绑定本专线的终端窗口',
+                        'Open terminal bound to this line',
+                      )}
                     </Button>
                   </Stack>
 
@@ -325,14 +365,22 @@ PY`
                       sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}
                     >
                       <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                        Windows PowerShell 手动注入命令
+                        {t(
+                          'Windows PowerShell 手动注入命令',
+                          'Windows PowerShell manual proxy env',
+                        )}
                       </Typography>
                       <Button
                         size="small"
                         startIcon={<ContentCopyRounded fontSize="small" />}
-                        onClick={() => copyText(psCmd, 'PowerShell 代理命令')}
+                        onClick={() =>
+                          copyText(
+                            psCmd,
+                            t('PowerShell 代理命令', 'PowerShell proxy commands'),
+                          )
+                        }
                       >
-                        复制
+                        {t('复制', 'Copy')}
                       </Button>
                     </Stack>
                     <Box component="pre" sx={codeBoxSx}>
@@ -346,14 +394,22 @@ PY`
                       sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}
                     >
                       <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                        macOS / Linux / Git Bash / WSL 注入命令
+                        {t(
+                          'macOS / Linux / Git Bash / WSL 注入命令',
+                          'macOS / Linux / Git Bash / WSL proxy env',
+                        )}
                       </Typography>
                       <Button
                         size="small"
                         startIcon={<ContentCopyRounded fontSize="small" />}
-                        onClick={() => copyText(bashCmd, 'Bash/Zsh 代理命令')}
+                        onClick={() =>
+                          copyText(
+                            bashCmd,
+                            t('Bash/Zsh 代理命令', 'Bash/Zsh proxy commands'),
+                          )
+                        }
                       >
-                        复制
+                        {t('复制', 'Copy')}
                       </Button>
                     </Stack>
                     <Box component="pre" sx={codeBoxSx}>
@@ -368,15 +424,21 @@ PY`
           {tab === 'hook' && (
             <Stack spacing={1.75}>
               <Alert severity="info">
-                参考开源防封最佳实践：在 <code>Claude Code</code> 每次启动会话（
-                <code>SessionStart</code>）和发送提示词（
-                <code>UserPromptSubmit</code>）前，先校验当前出口 IP、国家地区与纯净度，一旦发现串
-                IP、落入受限地区（CN/HK/RU 等）或机房段立即硬阻断，从根源避免账号误封。
+                {t('在 ', 'Before each ')}
+                <code>Claude Code</code>{' '}
+                {t('每次启动会话（', 'session start (')}
+                <code>SessionStart</code>
+                {t('）和发送提示词（', ') and prompt submit (')}
+                <code>UserPromptSubmit</code>
+                {t(
+                  '）前，先校验当前出口 IP、国家地区与纯净度，一旦发现串 IP、落入受限地区（CN/HK/RU 等）或机房段立即硬阻断，从根源避免账号误封。',
+                  '), verify current exit IP, country, and IP type; immediately block if the IP drifted, hit a restricted region, or looks like a datacenter exit.',
+                )}
               </Alert>
 
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-                  目标系统：
+                  {t('目标系统：', 'Target OS:')}
                 </Typography>
                 <Chip
                   size="small"
@@ -402,14 +464,22 @@ PY`
                   sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                    步骤 1：将以下脚本保存为 {activeHookPath}
+                    {t(
+                      `步骤 1：将以下脚本保存为 ${activeHookPath}`,
+                      `Step 1: Save this script to ${activeHookPath}`,
+                    )}
                   </Typography>
                   <Button
                     size="small"
                     startIcon={<ContentCopyRounded fontSize="small" />}
-                    onClick={() => copyText(activeHookScript, '防封校验脚本')}
+                    onClick={() =>
+                      copyText(
+                        activeHookScript,
+                        t('防封校验脚本', 'pre-flight guard script'),
+                      )
+                    }
                   >
-                    复制脚本
+                    {t('复制脚本', 'Copy script')}
                   </Button>
                 </Stack>
                 <Box component="pre" sx={[codeBoxSx, { maxHeight: 220 }]}>
@@ -423,16 +493,22 @@ PY`
                   sx={{ justifyContent: 'space-between', alignItems: 'center', mb: 0.5 }}
                 >
                   <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                    步骤 2：合并到 ~/.claude/settings.json 的 hooks 字段
+                    {t(
+                      '步骤 2：合并到 ~/.claude/settings.json 的 hooks 字段',
+                      'Step 2: Merge into the hooks field of ~/.claude/settings.json',
+                    )}
                   </Typography>
                   <Button
                     size="small"
                     startIcon={<ContentCopyRounded fontSize="small" />}
                     onClick={() =>
-                      copyText(claudeSettingsJson, 'Claude Code Hook 配置')
+                      copyText(
+                        claudeSettingsJson,
+                        t('Claude Code Hook 配置', 'Claude Code hook config'),
+                      )
                     }
                   >
-                    复制 JSON
+                    {t('复制 JSON', 'Copy JSON')}
                   </Button>
                 </Stack>
                 <Box component="pre" sx={[codeBoxSx, { maxHeight: 190 }]}>
@@ -457,10 +533,13 @@ PY`
                 <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                   <Chip
                     color={driftChipColor(drift?.level ?? 'ok')}
-                    label={drift?.label ?? '暂无记录'}
+                    label={drift?.label ?? t('暂无记录', 'No history')}
                   />
                   <Typography variant="caption" color="text.secondary">
-                    标准：1 个稳定 · 2–3 注意 · 4–6 警告 · 7+ 高危（30 天滑动窗口）
+                    {t(
+                      '标准：1 个稳定 · 2–3 注意 · 4–6 警告 · 7+ 高危（30 天滑动窗口）',
+                      'Scale: 1 stable · 2–3 notice · 4–6 warning · 7+ high risk (30-day rolling window)',
+                    )}
                   </Typography>
                 </Stack>
                 {!!drift?.records.length && (
@@ -470,17 +549,25 @@ PY`
                     startIcon={<DeleteOutlineRounded fontSize="small" />}
                     onClick={() => {
                       clearExitDriftHistory(line.id)
-                      showNotice.success('已清空本线 30 天出口漂移记录')
+                      showNotice.success(
+                        t(
+                          '已清空本线 30 天出口漂移记录',
+                          'Cleared 30-day exit drift history for this line',
+                        ),
+                      )
                     }}
                   >
-                    清空记录
+                    {t('清空记录', 'Clear history')}
                   </Button>
                 )}
               </Stack>
 
               {!drift?.records.length ? (
                 <Alert severity="info">
-                  本专线近 30 天尚无双源确认的实测 IP 记录。点击「实测出口」或开启「每 5 分钟自动检测」后将自动记录，帮你随时识别住宅 IP 供应商是否悄悄换段。
+                  {t(
+                    '本专线近 30 天尚无双源确认的实测 IP 记录。点击「实测出口」或开启「每 5 分钟自动检测」后将自动记录，帮你随时识别住宅 IP 供应商是否悄悄换段。',
+                    'No dual-source verified exit IP history in the past 30 days. Run "Verify Exit" or enable 5-minute auto-checks to track silent provider IP changes.',
+                  )}
                 </Alert>
               ) : (
                 <Stack spacing={0.75}>
@@ -511,7 +598,9 @@ PY`
                         )}
                       </Stack>
                       <Typography variant="caption" color="text.secondary">
-                        首次 {new Date(rec.firstSeen).toLocaleDateString()} · 最近{' '}
+                        {t('首次', 'First')}{' '}
+                        {new Date(rec.firstSeen).toLocaleDateString()} ·{' '}
+                        {t('最近', 'Last')}{' '}
                         {new Date(rec.lastSeen).toLocaleString()}
                       </Typography>
                     </Box>
@@ -524,7 +613,7 @@ PY`
       </DialogContent>
 
       <DialogActions sx={{ px: 3, py: 1.5 }}>
-        <Button onClick={onClose}>关闭</Button>
+        <Button onClick={onClose}>{t('关闭', 'Close')}</Button>
       </DialogActions>
     </Dialog>
   )

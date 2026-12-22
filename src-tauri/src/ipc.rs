@@ -109,6 +109,7 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::verify_fixed_ip_exit,
             cmd::get_fixed_ip_lock_pauses,
             cmd::set_fixed_ip_lock_pause,
+            cmd::confirm_fixed_ip_exit_swap,
             cmd::simulate_fixed_ip_route,
             cmd::audit_fixed_ip_change,
             cmd::get_process_tree_snapshot,

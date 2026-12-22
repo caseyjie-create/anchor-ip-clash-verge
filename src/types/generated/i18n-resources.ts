@@ -235,6 +235,61 @@ export interface TranslationResources {
     layout: {
       components: {
         navigation: {
+          anchor: {
+            dailyProxies: string
+            fixedIp: string
+            networkTest: string
+            notices: {
+              announcement: string
+              portConflict: string
+              versionAlert: string
+            }
+            overview: string
+            portPool: string
+            providers: string
+            routing: string
+            search: {
+              appsScenes: string
+              chainDiag: string
+              empty: string
+              importVerge: string
+              lineStatus: string
+              liveTraffic: string
+              networkTools: string
+              placeholder: string
+              portPool: string
+              ruleCatalogPrefix: string
+              trigger: string
+              vpsDeploy: string
+              wizardEntry: string
+              yamlPreview: string
+            }
+            settings: string
+            sidebar: {
+              badgeNew: string
+              badgePromo: string
+              coexistSidecar: string
+              coexistTooltip: string
+              coreStopped: string
+              serviceRunning: string
+            }
+            subTabs: {
+              appDispatch: string
+              appsScenes: string
+              coreRules: string
+              liveConnections: string
+              mainLine: string
+              networkTest: string
+              nodes: string
+              portPool: string
+              ruleCatalog: string
+              runtimeLogs: string
+              subscriptions: string
+              trafficLedger: string
+              yamlPreview: string
+            }
+            trafficMonitor: string
+          }
           menu: {
             collapseNavBar: string
             expandNavBar: string
@@ -1493,6 +1548,39 @@ export interface TranslationResources {
       }
       feedback: {
         errors: {
+          anchor: {
+            aiSocialProbeFailed: string
+            exitCheckMode: string
+            exitEntryBlocked: string
+            exitRouteChanged: string
+            fixedIpApplyFailed: string
+            fixedIpExitCheckFailed: string
+            fixedIpExportFailed: string
+            fixedIpFixLeakFailed: string
+            fixedIpImportFailed: string
+            fixedIpInactive: string
+            fixedIpInvalidConfig: string
+            fixedIpInvalidDomain: string
+            fixedIpLineNotFound: string
+            fixedIpLockPauseFailed: string
+            fixedIpLockPersistFailed: string
+            fixedIpLockStaleResume: string
+            fixedIpNotReady: string
+            fixedIpPortConflict: string
+            fixedIpReadFailed: string
+            fixedIpSaveFailed: string
+            invalidAuth: string
+            invalidDomain: string
+            invalidPort: string
+            localApiUnavailable: string
+            presetSyncFailed: string
+            processTreeFailed: string
+            terminalLaunchFailed: string
+            trafficReadFailed: string
+            trafficSaveFailed: string
+            vpsDeployFailed: string
+            vpsMaintainFailed: string
+          }
           componentStack: string
           details: string
           label: string

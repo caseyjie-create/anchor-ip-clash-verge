@@ -7,6 +7,7 @@ import { lineEvidence, linePolicy } from './line-evidence'
 import {
   blockedRoute,
   exitSampleKey,
+  probeFor,
   reportExitLatencyMs,
   resolveEntry,
   sampleEntry,
@@ -167,4 +168,25 @@ it('extracts real public exit latency rather than stage 1 local proxy latency', 
       exitIntel: null,
     }),
   ).toBeUndefined()
+})
+
+it('preserves outbound alongside localPort in probeFor for swap/resume probes', () => {
+  const mainLine = {
+    id: 'main',
+    localPort: 18101,
+  } as FixedIpRouteProfile
+  const extraLine = {
+    id: 'jp-01',
+    localPort: 18102,
+  } as FixedIpRouteProfile
+  expect(probeFor(mainLine, 'Residential_ISP')).toEqual({
+    port: 18101,
+    profileId: undefined,
+    outbound: 'Residential_ISP',
+  })
+  expect(probeFor(extraLine, 'AnchorIP_ISP_jp-01')).toEqual({
+    port: 18102,
+    profileId: 'jp-01',
+    outbound: 'AnchorIP_ISP_jp-01',
+  })
 })

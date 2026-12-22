@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 
 import { BaseLoading } from '@/components/base'
 import { useProxyDelayState } from '@/hooks/use-proxy-delay-state'
+import { useBi } from '@/services/anchor-i18n'
 import delayManager from '@/services/delay'
 import {
   memberDetails,
@@ -32,6 +33,7 @@ export const ProxyItemMini = (props: Props) => {
   const now = member.kind === 'group' ? member.group.now : undefined
 
   const { t } = useTranslation()
+  const bi = useBi()
 
   // -1/<=0 为不显示，-2 为 loading
   const { delayValue, isPreset, timeout, onDelay } = useProxyDelayState(
@@ -117,7 +119,7 @@ export const ProxyItemMini = (props: Props) => {
             }}
           >
             {selected && !unresolved && (
-              <span className="route-tag current-node">当前</span>
+              <span className="route-tag current-node">{bi('当前', 'Current')}</span>
             )}
             {now && (
               <Typography

@@ -1,5 +1,7 @@
 import useSWR, { mutate as swrMutate } from 'swr'
 
+import { bi } from '@/services/anchor-i18n'
+
 const STORAGE_KEY = 'anchor_ip_line_health_v2'
 const LEGACY_STORAGE_KEY = 'anchor_ip_line_health_v1'
 const WINDOW_30D_MS = 30 * 24 * 60 * 60 * 1000
@@ -491,7 +493,10 @@ export function buildHealthTimeline(
       events.push({
         ts: s.ts,
         tone: 'info',
-        title: '恢复观测（此前休眠或软件未运行）',
+        title: bi(
+          '恢复观测（此前休眠或软件未运行）',
+          'Observation resumed (device slept or app was closed)',
+        ),
       })
       prevOk = null
       prevDriftIp = null
@@ -501,7 +506,10 @@ export function buildHealthTimeline(
       events.push({
         ts: s.ts,
         tone: 'error',
-        title: '出口偏离基准 · 已锁定暂停受保护应用',
+        title: bi(
+          '出口偏离基准 · 已锁定暂停受保护应用',
+          'Exit drifted from baseline · Protected apps paused',
+        ),
         detail: s.note,
       })
       prevOk = false
@@ -510,7 +518,10 @@ export function buildHealthTimeline(
       events.push({
         ts: s.ts,
         tone: 'error',
-        title: '出口偏离基准 · 阻断未生效（暂停失败）',
+        title: bi(
+          '出口偏离基准 · 阻断未生效（暂停失败）',
+          'Exit drifted from baseline · Lock pause failed',
+        ),
         detail: s.note,
       })
       prevOk = false
@@ -521,7 +532,9 @@ export function buildHealthTimeline(
         events.push({
           ts: s.ts,
           tone: 'warn',
-          title: !s.ok ? '检测到出口偏离锁定基准' : '检测到公网出口发生变化',
+          title: !s.ok
+            ? bi('检测到出口偏离锁定基准', 'Exit drifted from locked baseline')
+            : bi('检测到公网出口发生变化', 'Public exit IP changed'),
           detail: s.note,
         })
         prevDriftIp = ipKey || null
@@ -531,14 +544,14 @@ export function buildHealthTimeline(
       events.push({
         ts: s.ts,
         tone: 'info',
-        title: '中转入口发生切换',
+        title: bi('中转入口发生切换', 'Transit entry hop switched'),
         detail: s.note,
       })
     } else if (!s.ok && prevOk !== false) {
       events.push({
         ts: s.ts,
         tone: 'error',
-        title: '专线探测不可用',
+        title: bi('专线探测不可用', 'Line probe unreachable'),
         detail: s.note,
       })
       prevOk = false
@@ -546,8 +559,10 @@ export function buildHealthTimeline(
       events.push({
         ts: s.ts,
         tone: 'ok',
-        title: '专线恢复正常并验证通过',
-        detail: s.latencyMs ? `延迟 ${s.latencyMs}ms` : s.note,
+        title: bi('专线恢复正常并验证通过', 'Line recovered and verified'),
+        detail: s.latencyMs
+          ? bi(`延迟 ${s.latencyMs}ms`, `Latency ${s.latencyMs}ms`)
+          : s.note,
       })
       prevOk = true
       prevDriftIp = null
@@ -555,8 +570,10 @@ export function buildHealthTimeline(
       events.push({
         ts: s.ts,
         tone: 'ok',
-        title: '专线运行正常',
-        detail: s.latencyMs ? `延迟 ${s.latencyMs}ms` : undefined,
+        title: bi('专线运行正常', 'Line healthy'),
+        detail: s.latencyMs
+          ? bi(`延迟 ${s.latencyMs}ms`, `Latency ${s.latencyMs}ms`)
+          : undefined,
       })
       prevOk = true
       prevDriftIp = null
@@ -583,7 +600,7 @@ const buildLineHealthReport = (
   const h24 = computeWindowMetrics(
     samples,
     24 * 60 * 60 * 1000,
-    '最近 24 小时',
+    bi('最近 24 小时', 'Last 24h'),
     now,
     hourly,
     record.carry,
@@ -591,7 +608,7 @@ const buildLineHealthReport = (
   const d7 = computeWindowMetrics(
     samples,
     7 * 24 * 60 * 60 * 1000,
-    '最近 7 天',
+    bi('最近 7 天', 'Last 7d'),
     now,
     hourly,
     record.carry,
@@ -599,7 +616,7 @@ const buildLineHealthReport = (
   const d30 = computeWindowMetrics(
     samples,
     WINDOW_30D_MS,
-    '最近 30 天',
+    bi('最近 30 天', 'Last 30d'),
     now,
     hourly,
     record.carry,

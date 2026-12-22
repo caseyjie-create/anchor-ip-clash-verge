@@ -19,31 +19,12 @@ import {
   UNOBSERVED_GAP_MS,
   useLineHealthReport,
 } from '@/components/fixed-ip/line-health-history'
+import { useBi } from '@/services/anchor-i18n'
 import type { FixedIpConfig } from '@/services/cmds'
 import { configuredLines } from '@/utils/connection-route'
 
 interface LineHealthPanelProps {
   config?: FixedIpConfig
-}
-
-const formatDuration = (ms: number): string => {
-  if (ms <= 0) return '0 分钟'
-  const mins = Math.max(1, Math.round(ms / 60_000))
-  if (mins < 60) return `${mins} 分钟`
-  const hours = Math.floor(mins / 60)
-  const rem = mins % 60
-  return rem ? `${hours} 小时 ${rem} 分钟` : `${hours} 小时`
-}
-
-const formatCoverage = (spanMs: number, sampleCount: number): string => {
-  if (sampleCount <= 0) return '尚未观测'
-  if (spanMs < 60_000) return `覆盖 <1 分钟 · ${sampleCount} 次`
-  const mins = Math.round(spanMs / 60_000)
-  if (mins < 60) return `覆盖 ${mins} 分钟 · ${sampleCount} 次`
-  const hours = Math.floor(mins / 60)
-  if (hours < 48) return `覆盖 ${hours} 小时 · ${sampleCount} 次`
-  const days = Math.round((hours / 24) * 10) / 10
-  return `覆盖 ${days} 天 · ${sampleCount} 次`
 }
 
 const formatClock = (ts: number): string => {
@@ -56,6 +37,39 @@ const formatClock = (ts: number): string => {
 }
 
 export function LineHealthPanel({ config }: LineHealthPanelProps) {
+  const bi = useBi()
+  const formatDuration = (ms: number): string => {
+    if (ms <= 0) return bi('0 分钟', '0 min')
+    const mins = Math.max(1, Math.round(ms / 60_000))
+    if (mins < 60) return bi(`${mins} 分钟`, `${mins} min`)
+    const hours = Math.floor(mins / 60)
+    const rem = mins % 60
+    return rem
+      ? bi(`${hours} 小时 ${rem} 分钟`, `${hours}h ${rem}m`)
+      : bi(`${hours} 小时`, `${hours}h`)
+  }
+  const formatCoverage = (spanMs: number, sampleCount: number): string => {
+    if (sampleCount <= 0) return bi('尚未观测', 'Unobserved')
+    if (spanMs < 60_000)
+      return bi(`覆盖 <1 分钟 · ${sampleCount} 次`, `<1m span · ${sampleCount} checks`)
+    const mins = Math.round(spanMs / 60_000)
+    if (mins < 60)
+      return bi(`覆盖 ${mins} 分钟 · ${sampleCount} 次`, `${mins}m span · ${sampleCount} checks`)
+    const hours = Math.floor(mins / 60)
+    if (hours < 48)
+      return bi(`覆盖 ${hours} 小时 · ${sampleCount} 次`, `${hours}h span · ${sampleCount} checks`)
+    const days = Math.round((hours / 24) * 10) / 10
+    return bi(`覆盖 ${days} 天 · ${sampleCount} 次`, `${days}d span · ${sampleCount} checks`)
+  }
+  const localizeWindowLabel = (label: string) =>
+    label === '最近 24 小时'
+      ? bi('最近 24 小时', 'Last 24h')
+      : label === '最近 7 天'
+        ? bi('最近 7 天', 'Last 7d')
+        : label === '最近 30 天'
+          ? bi('最近 30 天', 'Last 30d')
+          : label
+
   const lines = configuredLines(config)
   const [selectedId, setSelectedId] = useState<string>(lines[0]?.id ?? 'main')
   const activeId = lines.some((l) => l.id === selectedId)
@@ -85,19 +99,25 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
               <MonitorHeartRounded color="primary" fontSize="small" />
               <Box>
                 <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                  7×24 专线可用率与故障时间轴
+                  {bi(
+                    '7×24 专线可用率与故障时间轴',
+                    '24×7 Line Availability & Incident Timeline',
+                  )}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  自动记录 5 分钟巡检、唤醒复检与手动体检；关机或休眠空窗标为「未观测」，不误计故障。
+                  {bi(
+                    '自动记录 5 分钟巡检、唤醒复检与手动体检；关机或休眠空窗标为「未观测」，不误计故障。',
+                    'Logs 5-minute probes, wake re-checks, and manual tests. Offline/sleep gaps are marked unobserved and never counted as incidents.',
+                  )}
                 </Typography>
               </Box>
             </Stack>
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
               {lines.length > 0 && (
                 <FormControl size="small" sx={{ minWidth: 165 }}>
-                  <InputLabel>查看专线</InputLabel>
+                  <InputLabel>{bi('查看专线', 'Select Line')}</InputLabel>
                   <Select
-                    label="查看专线"
+                    label={bi('查看专线', 'Select Line')}
                     value={activeId}
                     onChange={(e) => setSelectedId(e.target.value)}
                   >
@@ -117,16 +137,15 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
                 onClick={() => clearLineHealthHistory(activeId)}
                 sx={{ whiteSpace: 'nowrap' }}
               >
-                清空记录
+                {bi('清空记录', 'Clear History')}
               </Button>
             </Stack>
           </Stack>
 
-          {/* Top 3 KPI Summary Cards matching AnchorIP V2 language */}
           <div className="v2-kpi-grid">
             <div className="v2-kpi-card">
               <div className="v2-kpi-label">
-                <span>24 小时观测在线率</span>
+                <span>{bi('24 小时观测在线率', '24h Observed Uptime')}</span>
                 <span
                   className={
                     h24.uptimePct === null
@@ -138,7 +157,9 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
                           : 'v2-badge v2-badge-rose'
                   }
                 >
-                  {h24.sampleCount > 0 ? `${h24.sampleCount} 次采样` : '未观测'}
+                  {h24.sampleCount > 0
+                    ? bi(`${h24.sampleCount} 次采样`, `${h24.sampleCount} samples`)
+                    : bi('未观测', 'Unobserved')}
                 </span>
               </div>
               <div className="v2-kpi-value">
@@ -146,14 +167,23 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
               </div>
               <Typography variant="caption" color="text.secondary">
                 {formatCoverage(h24.observedSpanMs, h24.sampleCount)}
-                {report.lastOkAt ? ` · 最近成功 ${formatClock(report.lastOkAt)}` : ''}
+                {report.lastOkAt
+                  ? bi(
+                      ` · 最近成功 ${formatClock(report.lastOkAt)}`,
+                      ` · Last OK ${formatClock(report.lastOkAt)}`,
+                    )
+                  : ''}
               </Typography>
             </div>
 
             <div className="v2-kpi-card">
               <div className="v2-kpi-label">
-                <span>平均实测延迟（24h / 30d）</span>
-                <span className="v2-badge v2-badge-cyan">稳定度观测</span>
+                <span>
+                  {bi('平均实测延迟（24h / 30d）', 'Avg Exit Latency (24h / 30d)')}
+                </span>
+                <span className="v2-badge v2-badge-cyan">
+                  {bi('稳定度观测', 'Stability')}
+                </span>
               </div>
               <div className="v2-kpi-value" style={{ fontSize: 19 }}>
                 {h24.avgLatencyMs !== null ? `${h24.avgLatencyMs}ms` : '—'}
@@ -171,7 +201,7 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
 
             <div className="v2-kpi-card">
               <div className="v2-kpi-label">
-                <span>30 天故障与出口变化</span>
+                <span>{bi('30 天故障与出口变化', '30d Incidents & Drift')}</span>
                 <span
                   className={
                     d30.incidentCount > 0 || d30.driftCount > 0
@@ -180,17 +210,19 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
                   }
                 >
                   {d30.incidentCount === 0 && d30.driftCount === 0
-                    ? '运行平稳'
-                    : '有波动记录'}
+                    ? bi('运行平稳', 'Steady')
+                    : bi('有波动记录', 'Events Logged')}
                 </span>
               </div>
               <div className="v2-kpi-value" style={{ fontSize: 19 }}>
-                {d30.incidentCount} 故障 · {d30.driftCount} 漂移
+                {bi(
+                  `${d30.incidentCount} 故障 · ${d30.driftCount} 漂移`,
+                  `${d30.incidentCount} incidents · ${d30.driftCount} drift`,
+                )}
               </div>
             </div>
           </div>
 
-          {/* Uptime Kuma-style Heartbeat Strip */}
           <div className="v2-heartbeat-strip">
             <Stack
               direction="row"
@@ -202,18 +234,27 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
               }}
             >
               <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                近期观测心跳条（每格为一次独立探测，虚线代表休眠/未运行间隔）
+                {bi(
+                  '近期观测心跳条（每格为一次独立探测，虚线代表休眠/未运行间隔）',
+                  'Recent Probe Heartbeat (each bar is one probe; dashed gap marks sleep/offline)',
+                )}
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 {report.lastSampleAt
-                  ? `最近观测：${formatClock(report.lastSampleAt)}`
-                  : '等待首次巡检采样'}
+                  ? bi(
+                      `最近观测：${formatClock(report.lastSampleAt)}`,
+                      `Last probe: ${formatClock(report.lastSampleAt)}`,
+                    )
+                  : bi('等待首次巡检采样', 'Waiting for first probe')}
               </Typography>
             </Stack>
-            <div className="v2-heartbeat-bars" role="img" aria-label="近期专线观测心跳">
+            <div
+              className="v2-heartbeat-bars"
+              role="img"
+              aria-label={bi('近期专线观测心跳', 'Recent line heartbeat')}
+            >
               {Array.from({ length: emptyPrefix }).map((_, idx) => (
                 <span
-                  // Static placeholder slots before first observations
                   // eslint-disable-next-line @eslint-react/no-array-index-key
                   key={`empty-${idx}`}
                   className="v2-hb-tick"
@@ -231,15 +272,20 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
                     : 'ok'
                 const tip = `${formatClock(sample.ts)} · ${
                   !sample.ok
-                    ? sample.note || '探测失败'
+                    ? sample.note || bi('探测失败', 'Probe failed')
                     : sample.kind === 'drift'
-                      ? '出口变化'
-                      : '正常'
+                      ? bi('出口变化', 'Exit IP drift')
+                      : bi('正常', 'OK')
                 }${sample.latencyMs ? ` · ${sample.latencyMs}ms` : ''}`
                 return (
                   <Fragment key={`${sample.ts}-${sample.kind}`}>
                     {hasGap && (
-                      <Tooltip title="休眠或未运行空窗（未观测）">
+                      <Tooltip
+                        title={bi(
+                          '休眠或未运行空窗（未观测）',
+                          'Sleep or offline gap (unobserved)',
+                        )}
+                      >
                         <span className="v2-hb-gap" />
                       </Tooltip>
                     )}
@@ -252,20 +298,19 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
             </div>
           </div>
 
-          {/* Consistent Traffic Ledger Table for 24h / 7d / 30d */}
           <div className="ledger-table">
             <table>
               <thead>
                 <tr>
-                  <th>质量指标</th>
+                  <th>{bi('质量指标', 'Metric')}</th>
                   {windows.map((w) => (
-                    <th key={w.label}>{w.label}</th>
+                    <th key={w.label}>{localizeWindowLabel(w.label)}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td>观测在线率与覆盖</td>
+                  <td>{bi('观测在线率与覆盖', 'Observed Uptime & Span')}</td>
                   {windows.map((w) => (
                     <td key={w.label}>
                       {w.uptimePct !== null ? (
@@ -283,17 +328,22 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
                           </span>
                           <Typography variant="caption" color="text.secondary">
                             {formatCoverage(w.observedSpanMs, w.sampleCount)}
-                            {w.lastOkAt ? ` · 成功 ${formatClock(w.lastOkAt)}` : ''}
+                            {w.lastOkAt
+                              ? bi(
+                                  ` · 成功 ${formatClock(w.lastOkAt)}`,
+                                  ` · OK ${formatClock(w.lastOkAt)}`,
+                                )
+                              : ''}
                           </Typography>
                         </Stack>
                       ) : (
-                        '未观测'
+                        bi('未观测', 'Unobserved')
                       )}
                     </td>
                   ))}
                 </tr>
                 <tr>
-                  <td>平均延迟</td>
+                  <td>{bi('平均延迟', 'Avg Latency')}</td>
                   {windows.map((w) => (
                     <td key={w.label}>
                       {w.avgLatencyMs !== null ? `${w.avgLatencyMs}ms` : '—'}
@@ -301,23 +351,32 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
                   ))}
                 </tr>
                 <tr>
-                  <td>确认故障（连续≥2次或锁定暂停）</td>
+                  <td>
+                    {bi(
+                      '确认故障（连续≥2次或锁定暂停）',
+                      'Confirmed Incidents (≥2 fails or lock pause)',
+                    )}
+                  </td>
                   {windows.map((w) => (
                     <td key={w.label}>
-                      {w.sampleCount > 0 ? `${w.incidentCount} 次` : '—'}
+                      {w.sampleCount > 0
+                        ? bi(`${w.incidentCount} 次`, String(w.incidentCount))
+                        : '—'}
                     </td>
                   ))}
                 </tr>
                 <tr>
-                  <td>公网出口变化</td>
+                  <td>{bi('公网出口变化', 'Public Exit Drift')}</td>
                   {windows.map((w) => (
                     <td key={w.label}>
-                      {w.sampleCount > 0 ? `${w.driftCount} 次` : '—'}
+                      {w.sampleCount > 0
+                        ? bi(`${w.driftCount} 次`, String(w.driftCount))
+                        : '—'}
                     </td>
                   ))}
                 </tr>
                 <tr>
-                  <td>观测期最长中断</td>
+                  <td>{bi('观测期最长中断', 'Longest Observed Outage')}</td>
                   {windows.map((w) => (
                     <td key={w.label}>
                       {w.sampleCount > 0
@@ -330,14 +389,16 @@ export function LineHealthPanel({ config }: LineHealthPanelProps) {
             </table>
           </div>
 
-          {/* Vertical Status Timeline */}
           <Box>
             <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
-              状态与故障时间轴
+              {bi('状态与故障时间轴', 'Status & Incident Timeline')}
             </Typography>
             {report.timeline.length === 0 ? (
               <Typography variant="body2" color="text.secondary">
-                暂无观测记录。开启首页出口监控、执行端口池批量体检或点击「体检所选专线」后，这里会自动累计在线率与故障恢复时间轴。
+                {bi(
+                  '暂无观测记录。开启首页出口监控、执行端口池批量体检或点击「体检所选专线」后，这里会自动累计在线率与故障恢复时间轴。',
+                  'No observations yet. Enable cockpit exit monitoring, run a Port Pool batch audit, or test a line to build availability and incident history.',
+                )}
               </Typography>
             ) : (
               <div className="v2-timeline">

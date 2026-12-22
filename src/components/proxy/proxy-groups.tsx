@@ -25,6 +25,7 @@ import { useProfiles } from '@/hooks/use-profiles'
 import { useProxySelection } from '@/hooks/use-proxy-selection'
 import { useVerge } from '@/hooks/use-verge'
 import { useProxiesData, useSystemData } from '@/providers/app-data-context'
+import { useBi } from '@/services/anchor-i18n'
 import { getFixedIpConfig } from '@/services/cmds'
 import delayManager from '@/services/delay'
 import {
@@ -415,6 +416,7 @@ function NormalProxyGroups({
   mode,
   advanced,
 }: Pick<Props, 'mode' | 'advanced'>) {
+  const bi = useBi()
   const stickyListRef = useRef<StickyVirtualListHandle>(null)
   const {
     verge,
@@ -685,9 +687,9 @@ function NormalProxyGroups({
       <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
         <ProxyRegionFilter {...regionFilter} />
         <div className="node-search-empty" role="status">
-          当前筛选下没有匹配的节点
+          {bi('当前筛选下没有匹配的节点', 'No nodes match the current filter')}
           <button type="button" onClick={search.reset}>
-            清空筛选
+            {bi('清空筛选', 'Clear Filters')}
           </button>
         </div>
       </div>
@@ -699,11 +701,13 @@ function NormalProxyGroups({
       {pending && pendingGroup && (
         <BaseDialog
           open
-          title="此次切换会影响专线"
+          title={bi('此次切换会影响专线', 'This Switch Affects a Fixed IP Line')}
           okBtn={
-            pending.target === pendingGroup.fixed ? '恢复自动选择' : '确认切换'
+            pending.target === pendingGroup.fixed
+              ? bi('恢复自动选择', 'Restore Auto')
+              : bi('确认切换', 'Confirm Switch')
           }
-          cancelBtn="保持原样"
+          cancelBtn={bi('保持原样', 'Keep Current')}
           contentSx={{ width: { xs: 320, sm: 440 }, overflowWrap: 'anywhere' }}
           onCancel={() => setPending(undefined)}
           onClose={() => setPending(undefined)}
@@ -718,20 +722,35 @@ function NormalProxyGroups({
           }}
         >
           {pending.target === pendingGroup.fixed
-            ? '「' + pending.group + '」将恢复自动选择。'
-            : '「' + pending.group + '」将切换到「' + pending.target + '」。'}
+            ? bi(
+                `「${pending.group}」将恢复自动选择。`,
+                `"${pending.group}" will return to automatic selection. `,
+              )
+            : bi(
+                `「${pending.group}」将切换到「${pending.target}」。`,
+                `"${pending.group}" will switch to "${pending.target}". `,
+              )}
           {pending.target === 'REJECT'
-            ? '匹配的应用与网站将无法连接。'
+            ? bi(
+                '匹配的应用与网站将无法连接。',
+                'Matching apps and sites will be blocked.',
+              )
             : pendingGroup.type !== 'Selector' &&
                 pending.target !== pendingGroup.fixed
-              ? '手动指定会暂停自动选择。再次点击该节点可恢复。'
-              : '请核对专线的新连接和出口。'}
+              ? bi(
+                  '手动指定会暂停自动选择。再次点击该节点可恢复。',
+                  'Pinning a node pauses auto-selection. Click it again to restore.',
+                )
+              : bi(
+                  '请核对专线的新连接和出口。',
+                  'Verify new connections and exits on the affected line.',
+                )}
           {impact?.map((line) => (
             <p key={line.id}>
               <strong>{line.name}</strong>{' '}
-              {line.processNames.join('、') || '未绑定应用'}
+              {line.processNames.join(', ') || bi('未绑定应用', 'No bound apps')}
               {line.presetIds.length + line.customDomains.length > 0 &&
-                '，以及匹配的站点'}
+                bi('，以及匹配的站点', ', plus matching websites')}
             </p>
           ))}
         </BaseDialog>

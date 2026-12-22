@@ -1,3 +1,9 @@
+import { bi, isEnglishUi } from '@/services/anchor-i18n'
+import type { FixedIpRouteProfile } from '@/services/cmds'
+import type { ProxyViewV1 } from '@/types/proxy-view'
+
+import { lineEndpointFingerprint } from './purity-cache'
+
 export type ExitLockModeValue = 'alertOnly' | 'regionLock' | 'exactIpLock'
 
 export interface ExitLockTarget {
@@ -166,23 +172,36 @@ export const extractExitRegion = (
 
 export const regionDisplayName = (region?: string | null): string => {
   const norm = extractExitRegion(region)
-  if (!norm) return '未识别地区'
+  if (!norm) return bi('未识别地区', 'Unknown region')
+  const upper = norm.toUpperCase()
+  if (isEnglishUi()) {
+    try {
+      const en = new Intl.DisplayNames(['en'], {
+        type: 'region',
+        fallback: 'none',
+      }).of(upper)
+      if (en) return `${en} (${upper})`
+    } catch {
+      // fall through
+    }
+    return upper
+  }
   const known = REGION_ALIASES[norm.toLowerCase()]
   if (known) return known.label
-  const zh = getIntlRegionIndex().codeToZh.get(norm.toUpperCase())
-  return zh ? `${zh} (${norm.toUpperCase()})` : norm
+  const zh = getIntlRegionIndex().codeToZh.get(upper)
+  return zh ? `${zh} (${upper})` : norm
 }
 
 export const lockModeLabel = (mode?: ExitLockModeValue): string => {
-  if (mode === 'exactIpLock') return '精确 IP 锁定'
-  if (mode === 'regionLock') return '地区锁定'
-  return '普通保护（仅提醒）'
+  if (mode === 'exactIpLock') return bi('精确 IP 锁定', 'Exact IP Lock')
+  if (mode === 'regionLock') return bi('地区锁定', 'Region Lock')
+  return bi('普通保护（仅提醒）', 'Alert Only')
 }
 
 export const lockModeShortLabel = (mode?: ExitLockModeValue): string => {
-  if (mode === 'exactIpLock') return '精确 IP 锁定'
-  if (mode === 'regionLock') return '地区锁定'
-  return '仅提醒'
+  if (mode === 'exactIpLock') return bi('精确 IP 锁定', 'Exact IP Lock')
+  if (mode === 'regionLock') return bi('地区锁定', 'Region Lock')
+  return bi('仅提醒', 'Alert Only')
 }
 
 export const evaluateExitLock = (
@@ -201,7 +220,10 @@ export const evaluateExitLock = (
     return {
       status: 'unknown',
       violated: false,
-      reason: '缺少双源确认结果，暂无法判定是否符合锁定条件',
+      reason: bi(
+        '缺少双源确认结果，暂无法判定是否符合锁定条件',
+        'Dual-source confirmation missing; cannot verify exit lock yet',
+      ),
     }
   }
 
@@ -213,7 +235,7 @@ export const evaluateExitLock = (
         status: 'unknown',
         violated: false,
         observedIp,
-        reason: '尚未设置锁定基准 IP',
+        reason: bi('尚未设置锁定基准 IP', 'Locked baseline IP not set'),
       }
     }
     if (expectedIp !== observedIp) {
@@ -223,7 +245,10 @@ export const evaluateExitLock = (
         kind: 'ip',
         expectedIp,
         observedIp,
-        reason: `出口 IP 已变更（预期 ${expectedIp}，实测 ${observedIp}），已自动暂停该专线`,
+        reason: bi(
+          `出口 IP 已变更（预期 ${expectedIp}，实测 ${observedIp}），已自动暂停该专线`,
+          `Exit IP changed (expected ${expectedIp}, observed ${observedIp}); line auto-paused`,
+        ),
       }
     }
     return {
@@ -245,8 +270,11 @@ export const evaluateExitLock = (
       expectedRegion: expectedRegion ?? undefined,
       observedIp,
       reason: !expectedRegion
-        ? '尚未设置锁定地区'
-        : '本次探测未返回出口地区信息，无法确认是否符合地区锁定',
+        ? bi('尚未设置锁定地区', 'Locked region not set')
+        : bi(
+            '本次探测未返回出口地区信息，无法确认是否符合地区锁定',
+            'Probe did not return region metadata; cannot verify Region Lock',
+          ),
     }
   }
   if (expectedRegion.toLowerCase() !== observedRegion.toLowerCase()) {
@@ -257,7 +285,10 @@ export const evaluateExitLock = (
       expectedRegion,
       observedRegion,
       observedIp,
-      reason: `出口地区已漂移（锁定 ${regionDisplayName(expectedRegion)}，实测 ${regionDisplayName(observedRegion)}），已自动暂停该专线`,
+      reason: bi(
+        `出口地区已漂移（锁定 ${regionDisplayName(expectedRegion)}，实测 ${regionDisplayName(observedRegion)}），已自动暂停该专线`,
+        `Exit region drifted (locked ${regionDisplayName(expectedRegion)}, observed ${regionDisplayName(observedRegion)}); line auto-paused`,
+      ),
     }
   }
   return {
@@ -311,6 +342,327 @@ export const canAutoResumeLock = (
     return false
   }
   return true
+}
+
+export type ManualSwapCandidate =
+  | {
+      ok: false
+      code:
+        | 'missing_sample'
+        | 'unconfirmed'
+        | 'stale_sample'
+        | 'config_changed'
+        | 'route_changed'
+        | 'pause_changed'
+        | 'region_unknown'
+      reason: string
+    }
+  | {
+      ok: true
+      action: 'resume_original' | 'confirm_new_exit'
+      nextIp: string
+      nextRegion: string | null
+      driftedAgainFromPause: boolean
+      checkedAt: number
+    }
+
+const canonicalPoolSignature = (
+  pool?: FixedIpRouteProfile['firstHopPool'],
+): string => {
+  if (!pool?.length) return ''
+  const rows = pool
+    .map((item) => ({
+      region: item.region.trim().toUpperCase(),
+      nodes: [...new Set(item.nodes.map((n) => n.trim()).filter(Boolean))].sort(),
+    }))
+    .filter((item) => item.region.length > 0)
+    .sort((a, b) => a.region.localeCompare(b.region))
+  return rows.length ? JSON.stringify(rows) : ''
+}
+
+/**
+ * Full path fingerprint for manual exit-swap/resume verification.
+ * Extends `lineEndpointFingerprint` with transit target/region/pool, VPS auth/type,
+ * local port, and lock mode without changing cached purity keys.
+ */
+export const lineSwapPathFingerprint = (
+  line: FixedIpRouteProfile,
+): string => {
+  const parts = [
+    lineEndpointFingerprint(line),
+    line.skipVpsHop
+      ? 'novps'
+      : `${line.vps.proxyType}:${(line.vps.username ?? '').trim()}`,
+    String(line.localPort ?? ''),
+    line.exitLockMode ?? 'alertOnly',
+    line.enabled ? '1' : '0',
+  ]
+  if (line.useThreeHop) {
+    parts.push(
+      (line.firstHopTarget ?? '').trim(),
+      (line.firstHopRegion ?? '').trim().toUpperCase(),
+      canonicalPoolSignature(line.firstHopPool),
+    )
+  }
+  return parts.join('||')
+}
+
+export const loadBalanceMembersSignature = (
+  view: ProxyViewV1 | undefined,
+  groupName: string | undefined,
+): string | null => {
+  if (!view || !groupName) return null
+  const group = view.groups.find((g) => g.name === groupName)
+  if (!group || group.type !== 'LoadBalance') return null
+  const sorted = [...new Set(group.members.map((m) => m.name.trim()).filter(Boolean))].sort()
+  return JSON.stringify(sorted)
+}
+
+export const loadBalanceMembersList = (
+  view: ProxyViewV1 | undefined,
+  groupName: string | undefined,
+): string[] | null => {
+  if (!view || !groupName) return null
+  const group = view.groups.find((g) => g.name === groupName)
+  if (!group || group.type !== 'LoadBalance') return null
+  return [...new Set(group.members.map((m) => m.name.trim()).filter(Boolean))].sort()
+}
+
+/**
+ * Validates a freshly re-probed sample before allowing manual exit swap or resume.
+ * Never allows accepting a stale paused-time `observedIp` without fresh dual-source verification,
+ * and rejects any transit, pool, dialer, revision, or config drift since the probe ran.
+ */
+export const validateManualSwapCandidate = (
+  line: ExitLockTarget | undefined,
+  freshSample: ExitLockSample | undefined,
+  activePause:
+    | {
+        pausedAt: number
+        observedIp?: string | null
+        observedRegion?: string | null
+      }
+    | null
+    | undefined,
+  opts?: {
+    initialFingerprint?: string
+    currentFingerprint?: string
+    initialRevision?: string
+    currentRevision?: string
+    initialDialerTarget?: string
+    currentDialerTarget?: string
+    probedEntry?: string
+    currentEntry?: string
+    useThreeHop?: boolean
+    entryBlocked?: boolean
+    initialLoadBalanceMembers?: string | null
+    currentLoadBalanceMembers?: string | null
+    initialPausedAt?: number
+    legacyReferenceIp?: string | null
+    nowMs?: number
+    maxAgeMs?: number
+  },
+): ManualSwapCandidate => {
+  if (!line || !activePause) {
+    return {
+      ok: false,
+      code: 'pause_changed',
+      reason: bi(
+        '暂停记录已变化或专线不再处于锁定暂停状态，请刷新后重试。',
+        'Lock pause state changed or line is no longer paused. Refresh and retry.',
+      ),
+    }
+  }
+  if (
+    opts?.initialFingerprint &&
+    opts?.currentFingerprint &&
+    opts.initialFingerprint !== opts.currentFingerprint
+  ) {
+    return {
+      ok: false,
+      code: 'config_changed',
+      reason: bi(
+        '检测后专线配置、中转或端口已变更，请重新双源检测后再确认恢复。',
+        'Line configuration, transit, or port changed after probing. Re-probe before resuming.',
+      ),
+    }
+  }
+  if (
+    typeof opts?.initialPausedAt === 'number' &&
+    opts.initialPausedAt !== activePause.pausedAt
+  ) {
+    return {
+      ok: false,
+      code: 'pause_changed',
+      reason: bi(
+        '检测到新的暂停记录，请基于最新状态重新检测。',
+        'A newer lock pause occurred. Re-probe before confirming.',
+      ),
+    }
+  }
+  if (opts?.entryBlocked) {
+    return {
+      ok: false,
+      code: 'route_changed',
+      reason: bi(
+        '当前中转入口不可用或指向直连/拦截，请更换中转节点后重新检测。',
+        'Current transit entry is blocked or points to DIRECT/REJECT. Switch transit and re-probe.',
+      ),
+    }
+  }
+  if (
+    opts?.initialRevision !== undefined &&
+    opts.currentRevision !== opts.initialRevision
+  ) {
+    return {
+      ok: false,
+      code: 'route_changed',
+      reason: bi(
+        '运行配置版本在检测后已发生变化，请重新双源检测后再确认恢复。',
+        'Runtime route revision changed after probing. Re-probe before confirming.',
+      ),
+    }
+  }
+  if (
+    (opts?.initialDialerTarget !== undefined ||
+      opts?.currentDialerTarget !== undefined) &&
+    (opts?.initialDialerTarget ?? '') !== (opts?.currentDialerTarget ?? '')
+  ) {
+    return {
+      ok: false,
+      code: 'route_changed',
+      reason: bi(
+        '专线中转代理组在检测后已发生变化，请重新双源检测后再确认恢复。',
+        'Transit dialer group changed after probing. Re-probe before confirming.',
+      ),
+    }
+  }
+  if (opts?.useThreeHop === true) {
+    const probed = opts.probedEntry?.trim() || ''
+    const current = opts.currentEntry?.trim() || ''
+    if (!probed || !current || probed !== current) {
+      return {
+        ok: false,
+        code: 'route_changed',
+        reason: bi(
+          '中转节点在检测后已切换，旧检测结果不能用于当前链路，请重新双源检测。',
+          'Transit node switched after probing; previous probe cannot resume this route. Re-probe now.',
+        ),
+      }
+    }
+    if (
+      (opts.initialLoadBalanceMembers ?? null) !==
+      (opts.currentLoadBalanceMembers ?? null)
+    ) {
+      return {
+        ok: false,
+        code: 'route_changed',
+        reason: bi(
+          '负载均衡中转候选池在检测后已变化，请重新双源检测后再确认恢复。',
+          'LoadBalance transit member pool changed after probing. Re-probe before confirming.',
+        ),
+      }
+    }
+  } else if (opts?.useThreeHop === false) {
+    if (opts.probedEntry?.trim() || opts.currentEntry?.trim()) {
+      return {
+        ok: false,
+        code: 'route_changed',
+        reason: bi(
+          '专线拓扑已在直连与中转模式间切换，请重新双源检测后再确认恢复。',
+          'Line topology changed between direct and transit modes. Re-probe before confirming.',
+        ),
+      }
+    }
+  }
+  if (!freshSample || !freshSample.exitIp.trim()) {
+    return {
+      ok: false,
+      code: 'missing_sample',
+      reason: bi(
+        '尚未拿到最新公网出口检测结果，请点击重新检测。',
+        'No fresh public exit probe result yet. Click Re-probe.',
+      ),
+    }
+  }
+  if (!freshSample.confirmed) {
+    return {
+      ok: false,
+      code: 'unconfirmed',
+      reason: bi(
+        '最新检测仅为单源或两源不一致，暂不能确认更换基准，请重试检测。',
+        'Latest probe is single-source or mismatched; dual-source confirmation is required before resuming.',
+      ),
+    }
+  }
+  const checkedAt = freshSample.checkedAt ?? 0
+  const probeStart =
+    typeof freshSample.startedAt === 'number' &&
+    Number.isFinite(freshSample.startedAt)
+      ? Math.min(freshSample.startedAt, checkedAt)
+      : checkedAt
+  const nowMs = opts?.nowMs ?? Date.now()
+  const maxAgeMs = opts?.maxAgeMs ?? LOCK_AUTO_RESUME_MAX_AGE_MS
+  if (
+    !Number.isFinite(checkedAt) ||
+    probeStart <= activePause.pausedAt ||
+    nowMs - checkedAt > maxAgeMs
+  ) {
+    return {
+      ok: false,
+      code: 'stale_sample',
+      reason: bi(
+        '当前检测早于暂停时间或已过期，请重新检测后再确认。',
+        'Probe predates the pause or has expired. Re-probe before confirming.',
+      ),
+    }
+  }
+
+  const nextIp = freshSample.exitIp.trim()
+  const nextRegion = extractExitRegion(freshSample.location)
+  const mode: ExitLockModeValue = line.exitLockMode ?? 'alertOnly'
+  if (mode === 'regionLock' && !nextRegion) {
+    return {
+      ok: false,
+      code: 'region_unknown',
+      reason: bi(
+        '最新检测未返回出口地区信息，无法确认地区锁定新基准，请重试。',
+        'Fresh probe returned no region metadata; cannot confirm a Region Lock baseline.',
+      ),
+    }
+  }
+
+  const evaluation = evaluateExitLock(line, freshSample, opts?.legacyReferenceIp)
+  if (evaluation.status === 'compliant') {
+    return {
+      ok: true,
+      action: 'resume_original',
+      nextIp,
+      nextRegion: nextRegion ?? extractExitRegion(line.lockedExitRegion),
+      driftedAgainFromPause: false,
+      checkedAt,
+    }
+  }
+
+  const pauseIp = activePause.observedIp?.trim() || null
+  const pauseRegion = extractExitRegion(activePause.observedRegion)
+  const driftedAgainFromPause =
+    mode === 'regionLock'
+      ? Boolean(
+          pauseRegion &&
+            nextRegion &&
+            pauseRegion.toLowerCase() !== nextRegion.toLowerCase(),
+        )
+      : Boolean(pauseIp && pauseIp !== nextIp)
+
+  return {
+    ok: true,
+    action: 'confirm_new_exit',
+    nextIp,
+    nextRegion: nextRegion ?? extractExitRegion(line.lockedExitRegion),
+    driftedAgainFromPause,
+    checkedAt,
+  }
 }
 
 /**

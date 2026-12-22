@@ -29,22 +29,38 @@ import {
   dispatchRecords,
   type DispatchFilter,
 } from '@/components/connection/dispatch-records'
-import { configuredPath } from '@/components/fixed-ip/line-status'
+import {
+  evaluateAppExitTruth,
+  evaluateConnectionExitTruth,
+  evaluateLineProbeReading,
+  formatProbeClock,
+  probeFreshnessLabel,
+  type ExitTruthContext,
+} from '@/components/fixed-ip/exit-truth'
+import {
+  configuredPath,
+  sampleEntry,
+  useExitRoutes,
+} from '@/components/fixed-ip/line-status'
 import { ExitLabel, VerifyExits } from '@/components/fixed-ip/live-exit'
 import {
   applicationBusiness,
   businessLabel,
   businessMatcher,
 } from '@/components/fixed-ip/protection-scope'
-import {
-  isPuritySnapshotValidForLine,
-  useAllCachedPurities,
-} from '@/components/fixed-ip/purity-cache'
+import { useAllCachedPurities } from '@/components/fixed-ip/purity-cache'
 import { RuleRecorderDialog } from '@/components/fixed-ip/rule-recorder-dialog'
+import {
+  useLockEnforcementFailures,
+  useLockPauses,
+} from '@/components/fixed-ip/use-lock-pauses'
 import { useConnectionData } from '@/hooks/use-connection-data'
+import { useProxiesData } from '@/providers/app-data-context'
+import { bi, useBi } from '@/services/anchor-i18n'
 import {
   type FixedIpConfig,
   type FixedIpRouteProfile,
+  type PresetCatalogResponse,
   type ProcessTreeEntry,
   getFixedIpConfig,
   getFixedIpPresetCatalog,
@@ -77,7 +93,7 @@ const keyOf = (name: string) => processBasename(name).toLowerCase()
 const EMPTY_PROCESS_TREE: ProcessTreeEntry[] = []
 const destination = ({ metadata: m }: IConnectionsItem) =>
   [
-    m.host || m.destinationIP || m.remoteDestination || '未知目标',
+    m.host || m.destinationIP || m.remoteDestination || bi('未知目标', 'Unknown target'),
     m.destinationPort,
   ]
     .filter(Boolean)
@@ -142,20 +158,20 @@ function rankApplication(
   const missed = !!business?.misses
   const backups = business?.backup ?? 0
   const warning = blockedEntry
-    ? '中转已阻断'
+    ? bi('中转已阻断', 'Transit blocked')
     : missed
-      ? '业务未命中'
+      ? bi('业务未命中', 'Traffic missed')
       : business?.blocked
-        ? '业务已拦截'
+        ? bi('业务已拦截', 'Traffic blocked')
         : backups
-          ? '使用备用'
+          ? bi('使用备用', 'Using backup')
           : ''
   const background =
     !business?.total &&
     !app.bindings.length &&
     !fixed &&
     (!key || key === '内核中转' || systemProcess.test(key))
-  const badge = warning || (mixed && app.active.length ? '多出口' : '')
+  const badge = warning || (mixed && app.active.length ? bi('多出口', 'Multi-exit') : '')
   const rank = background
     ? 6
     : blockedEntry || missed || business?.blocked
@@ -182,6 +198,7 @@ function rankApplication(
 }
 
 function AppTraffic({ app }: { app: Application }) {
+  const biLocal = useBi()
   const [samples, setSamples] = useState<number[]>([])
   const read = useEffectEvent(
     () =>
@@ -216,7 +233,10 @@ function AppTraffic({ app }: { app: Application }) {
     <div className="dispatch-traffic">
       <div className="dispatch-row">
         <span>
-          应用流量 · {samples.length ? `近 ${samples.length} 秒` : '开始采集'}
+          {biLocal('应用流量', 'App Traffic')} ·{' '}
+          {samples.length
+            ? biLocal(`近 ${samples.length} 秒`, `Last ${samples.length}s`)
+            : biLocal('开始采集', 'Sampling')}
         </span>
         <b>{amount(samples.reduce((total, x) => total + x, 0))}</b>
       </div>
@@ -224,7 +244,7 @@ function AppTraffic({ app }: { app: Application }) {
         viewBox="0 0 354 48"
         preserveAspectRatio="none"
         role="img"
-        aria-label="应用每秒传输量"
+        aria-label={biLocal('应用每秒传输量', 'Per-second app throughput')}
       >
         {samples.length > 1 && (
           <>
@@ -248,9 +268,19 @@ function AppTraffic({ app }: { app: Application }) {
   )
 }
 
-type DispatchProps = { initialProcess?: string; demo?: RouteDemo }
+type DispatchProps = {
+  initialProcess?: string
+  initialConnectionId?: string
+  initialLineId?: string
+  demo?: RouteDemo
+}
 
-export function ApplicationDispatch({ initialProcess, demo }: DispatchProps) {
+export function ApplicationDispatch({
+  initialProcess,
+  initialConnectionId,
+  initialLineId,
+  demo,
+}: DispatchProps) {
   if (demo)
     return (
       <DispatchPanel
@@ -261,12 +291,23 @@ export function ApplicationDispatch({ initialProcess, demo }: DispatchProps) {
         enabled
       />
     )
-  return <LiveDispatch initialProcess={initialProcess} />
+  return (
+    <LiveDispatch
+      initialProcess={initialProcess}
+      initialConnectionId={initialConnectionId}
+      initialLineId={initialLineId}
+    />
+  )
 }
 
 function LiveDispatch({
   initialProcess,
-}: Pick<DispatchProps, 'initialProcess'>) {
+  initialConnectionId,
+  initialLineId,
+}: Pick<
+  DispatchProps,
+  'initialProcess' | 'initialConnectionId' | 'initialLineId'
+>) {
   const {
     response: { data },
   } = useConnectionData({ enabled: true })
@@ -302,9 +343,12 @@ function LiveDispatch({
     <>
       <DispatchPanel
         initialProcess={initialProcess}
+        initialConnectionId={initialConnectionId}
+        initialLineId={initialLineId}
         data={data}
         lines={lines}
         config={config}
+        catalog={catalog}
         processTree={processTree}
         refreshProcessTree={() => void refreshProcessTree()}
         onRulesSaved={() => void mutateFixedIp()}
@@ -322,10 +366,13 @@ function LiveDispatch({
 
 function DispatchPanel({
   initialProcess,
+  initialConnectionId,
+  initialLineId,
   demo,
   data,
   lines,
   config,
+  catalog,
   processTree = EMPTY_PROCESS_TREE,
   refreshProcessTree,
   onRulesSaved,
@@ -339,6 +386,7 @@ function DispatchPanel({
   data: Pick<RouteDemo, 'activeConnections' | 'closedConnections'>
   lines: FixedIpRouteProfile[]
   config?: FixedIpConfig
+  catalog?: PresetCatalogResponse
   processTree?: ProcessTreeEntry[]
   refreshProcessTree?: () => void
   onRulesSaved?: () => void
@@ -349,6 +397,7 @@ function DispatchPanel({
   match?: ReturnType<typeof businessMatcher>
   requestBinding?: (name: string, line: FixedIpRouteProfile) => void
 }) {
+  const biLocal = useBi()
   const [recorderOpen, setRecorderOpen] = useState(false)
   const [childrenExpanded, setChildrenExpanded] = useState(false)
   const detailsRef = useRef<ConnectionDetailRef>(null)
@@ -358,10 +407,104 @@ function DispatchPanel({
   const [search, setSearch] = useState({ text: '', masked })
   const query = search.masked === masked ? search.text : ''
   const setQuery = (text: string) => setSearch({ text, masked })
-  const [selected, setSelected] = useState(() =>
-    initialProcess ? keyOf(initialProcess) : undefined,
-  )
-  const [selection, setSelection] = useState<DispatchFilter>()
+  const targetToken = `${initialProcess ?? ''}|${initialConnectionId ?? ''}|${initialLineId ?? ''}`
+  const derivedTarget = useMemo(() => {
+    if (!initialProcess && !initialConnectionId) {
+      return {
+        selected: undefined as string | undefined,
+        selection: undefined as DispatchFilter | undefined,
+        closedNotice: false,
+      }
+    }
+    const nextKey = initialProcess ? keyOf(initialProcess) : undefined
+    if (initialConnectionId) {
+      const activeMatch = data.activeConnections.find(
+        (c) => c.id === initialConnectionId,
+      )
+      const closedMatch = data.closedConnections.find(
+        (c) => c.id === initialConnectionId,
+      )
+      const resolvedKey =
+        nextKey ??
+        (activeMatch
+          ? keyOf(
+              activeMatch.metadata.process ||
+                activeMatch.metadata.processPath ||
+                '',
+            )
+          : closedMatch
+            ? keyOf(
+                closedMatch.metadata.process ||
+                  closedMatch.metadata.processPath ||
+                  '',
+              )
+            : '')
+      if (activeMatch) {
+        return {
+          selected: resolvedKey || undefined,
+          selection: {
+            app: resolvedKey,
+            closed: false,
+            id: initialConnectionId,
+          },
+          closedNotice: false,
+        }
+      }
+      if (closedMatch) {
+        return {
+          selected: resolvedKey || undefined,
+          selection: {
+            app: resolvedKey,
+            closed: true,
+            id: initialConnectionId,
+          },
+          closedNotice: true,
+        }
+      }
+      return {
+        selected: resolvedKey || undefined,
+        selection: { app: resolvedKey, closed: true },
+        closedNotice: true,
+      }
+    }
+    return {
+      selected: nextKey,
+      selection: undefined,
+      closedNotice: false,
+    }
+  }, [
+    initialProcess,
+    initialConnectionId,
+    data.activeConnections,
+    data.closedConnections,
+  ])
+  const [override, setOverride] = useState<{
+    token: string
+    selected?: string
+    selection?: DispatchFilter
+    closedNotice: boolean
+  } | null>(null)
+  const activeOverride = override?.token === targetToken ? override : null
+  const selected = activeOverride
+    ? activeOverride.selected
+    : derivedTarget.selected
+  const selection = activeOverride
+    ? activeOverride.selection
+    : derivedTarget.selection
+  const closedNotice = activeOverride
+    ? activeOverride.closedNotice
+    : derivedTarget.closedNotice
+  const setUserSelection = (
+    nextSelected: string | undefined,
+    nextSelection: DispatchFilter | undefined,
+    nextClosedNotice = false,
+  ) =>
+    setOverride({
+      token: targetToken,
+      selected: nextSelected,
+      selection: nextSelection,
+      closedNotice: nextClosedNotice,
+    })
   const groups = useMemo(() => {
     const all = new Map<string, Application>()
     function add(name: string, key = keyOf(name)) {
@@ -405,13 +548,19 @@ function DispatchPanel({
   const bindingName = (line: FixedIpRouteProfile) =>
     line.name +
     (!enabled || !line.enabled
-      ? '（已暂停）'
+      ? biLocal('（已暂停）', ' (Paused)')
       : blockedLines?.has(line.id)
-        ? '（中转已阻断）'
+        ? biLocal('（中转已阻断）', ' (Transit blocked)')
         : '')
   const appLabel = (item: Application, id: string) =>
     item.name.replace(/\.exe$/i, '') ||
-    (masked && id.startsWith('独立端口 ') ? '独立端口' : id || '未识别进程')
+    (id === '内核中转'
+      ? biLocal('内核中转', 'Core Transit')
+      : id.startsWith('独立端口 ')
+        ? masked
+          ? biLocal('独立端口', 'Dedicated Port')
+          : biLocal(id, id.replace(/^独立端口 /, 'Dedicated Port '))
+        : id || biLocal('未识别进程', 'Unidentified Process'))
   const term = query.trim().toLowerCase()
   const matchingLines = new Set(
     term
@@ -424,30 +573,92 @@ function DispatchPanel({
       : [],
   )
   const { data: allPurities } = useAllCachedPurities()
-  const verifiedSnapForLine = (line?: FixedIpRouteProfile) => {
+  const { data: lockPauses } = useLockPauses(!demo)
+  const enforcementFailures = useLockEnforcementFailures()
+  const { data: exitRoutes } = useExitRoutes()
+  const { proxyView } = useProxiesData()
+  const currentEntryByLine = useMemo(() => {
+    const entries = new Map<string, string | undefined>()
+    for (const [leafName, line] of byLeaf) {
+      entries.set(line.id, sampleEntry(leafName, exitRoutes, proxyView))
+    }
+    return entries
+  }, [byLeaf, exitRoutes, proxyView])
+  const truthCtx = useMemo<ExitTruthContext>(
+    () => ({
+      byLeaf,
+      catalog,
+      excludedDomains: config?.excludedDomains,
+      purities: allPurities,
+      lockPauses,
+      enforcementFailures,
+      blockedLines,
+      currentEntryByLine,
+      proxyView,
+      masked,
+    }),
+    [
+      byLeaf,
+      catalog,
+      config?.excludedDomains,
+      allPurities,
+      lockPauses,
+      enforcementFailures,
+      blockedLines,
+      currentEntryByLine,
+      proxyView,
+      masked,
+    ],
+  )
+  const freshVerifiedExitForLine = (
+    line?: FixedIpRouteProfile,
+  ): string | undefined => {
     if (!line || masked) return undefined
-    const snap = allPurities?.[line.id]
-    if (!isPuritySnapshotValidForLine(snap, line, { requireConfirmed: false })) {
-      return undefined
-    }
-    return snap
+    const reading = evaluateLineProbeReading(line, allPurities?.[line.id], {
+      currentEntry: currentEntryByLine.get(line.id),
+      proxyView,
+      masked,
+    })
+    return reading.freshConfirmed && reading.baselineStatus === 'aligned'
+      ? reading.exitIp
+      : undefined
   }
-  const verifiedExitForLine = (line?: FixedIpRouteProfile): string | undefined =>
-    verifiedSnapForLine(line)?.exitIp
   const lineOf = (r: IConnectionsItem) => residentialLine(r, byLeaf)
-  const exitLabel = (r: IConnectionsItem) => {
-    const outbound = connectionOutbound(r.chains) || '未知出站'
+  const exitLabel = (r: IConnectionsItem, isClosedRow = false) => {
+    const outbound = connectionOutbound(r.chains) || biLocal('未知出站', 'Unknown outbound')
     if (masked) {
-      if (r.metadata.type === 'Inner') return '内部中转'
-      if (outbound === 'DIRECT') return '本地直连'
-      if (/^REJECT(-DROP)?$/i.test(outbound)) return '已拦截'
-      return lineOf(r)?.name ?? '其他出口'
+      if (r.metadata.type === 'Inner') return biLocal('内部中转', 'Internal transit')
+      if (outbound === 'DIRECT') return biLocal('本地直连', 'Direct')
+      if (/^REJECT(-DROP)?$/i.test(outbound)) return biLocal('已拦截', 'Blocked')
+      return lineOf(r)?.name ?? biLocal('其他出口', 'Other exit')
     }
-    if (r.metadata.type === 'Inner') return '内部中转 · ' + outbound
+    if (r.metadata.type === 'Inner')
+      return biLocal('内部中转 · ', 'Internal transit · ') + outbound
+    if (/^REJECT(-DROP)?$/i.test(outbound))
+      return biLocal('已拦截 · 无外网出口', 'Blocked · No external exit')
+    if (outbound === 'DIRECT') return biLocal('DIRECT 本地直连', 'DIRECT (Local)')
     const line = lineOf(r)
     if (!line) return outbound
-    const measuredIp = verifiedExitForLine(line)
-    return measuredIp ? `${line.name} · 出口 ${measuredIp}` : `${line.name} · 公网待实测`
+    if (isClosedRow) return `${line.name} · ${biLocal('已关闭历史', 'Closed history')}`
+    const reading = evaluateLineProbeReading(line, allPurities?.[line.id], {
+      recordedEntryName: recordedEntry(r.chains),
+      currentEntry: currentEntryByLine.get(line.id),
+      proxyView,
+      masked,
+    })
+    if (reading.freshConfirmed && reading.displayIp) {
+      if (reading.baselineStatus === 'drifted') {
+        return `${line.name} · ${biLocal('出口异常', 'Exit Anomaly')} ${reading.displayIp}`
+      }
+      if (reading.baselineStatus === 'unconfirmed') {
+        return `${line.name} · ${biLocal('出口待确认', 'Exit Unconfirmed')} ${reading.displayIp}`
+      }
+      return `${line.name} · ${biLocal('已核验', 'Verified')} ${reading.displayIp}`
+    }
+    if (reading.historicalOnly && reading.displayIp) {
+      return `${line.name} · ${biLocal('历史', 'Historical')} ${reading.displayIp}`
+    }
+    return `${line.name} · ${biLocal('公网待实测', 'Unprobed')}`
   }
   const matches = (row: IConnectionsItem) => {
     const line = lineOf(row)
@@ -475,7 +686,7 @@ function DispatchPanel({
         (a.rank === 3 ? b.item.active.length - a.item.active.length : 0) ||
         a.id.localeCompare(b.id),
     )
-  const foreground = ranked.filter(({ background }) => !background)
+  const foreground = ranked.filter(({ id, background }) => !background || id === selected)
   const visible = term
     ? ranked.filter(
         ({ id, item }) =>
@@ -487,7 +698,14 @@ function DispatchPanel({
     : showAll || demo
       ? ranked
       : foreground
-  const current = visible.find(({ id }) => id === selected) ?? visible[0]
+  const requestedMissing = Boolean(
+    initialProcess &&
+      selected === keyOf(initialProcess) &&
+      !visible.some(({ id }) => id === selected),
+  )
+  const current = requestedMissing
+    ? undefined
+    : (visible.find(({ id }) => id === selected) ?? visible[0])
   const key = current?.id
   const app = current?.item
 
@@ -522,15 +740,41 @@ function DispatchPanel({
     bound?.id,
     term && !key?.includes(term) ? matches : undefined,
     scope,
+    match
+      ? (r) => {
+          const outcome = match(r)
+          if (outcome === 'misses') return 0
+          if (outcome === 'blocked') return 1
+          if (outcome === 'unresolved') return 2
+          if (outcome === 'backup') return 3
+          if (outcome === 'hits') return 4
+          return 5
+        }
+      : undefined,
+  )
+  const appTruth = useMemo(
+    () =>
+      !demo && app
+        ? evaluateAppExitTruth(app.active, bound, truthCtx)
+        : undefined,
+    [demo, app, bound, truthCtx],
+  )
+  const rowTruth = useMemo(
+    () =>
+      !demo && row
+        ? evaluateConnectionExitTruth(row, truthCtx, {
+            closed,
+            fallbackBoundLine: bound,
+          })
+        : undefined,
+    [demo, row, truthCtx, closed, bound],
   )
   const applyFilter = (history: boolean, outlet?: string, id?: string) => {
-    setSelected(key)
-    setSelection({ app: key ?? '', closed: history, outlet, id })
+    setUserSelection(key, { app: key ?? '', closed: history, outlet, id }, false)
   }
   const clearFilters = () => {
     setQuery('')
-    setSelected(key)
-    setSelection(undefined)
+    setUserSelection(key, undefined, false)
   }
   const business = current?.business
   const backupHits = business?.backup ?? 0
@@ -538,26 +782,26 @@ function DispatchPanel({
     !match || closed || record.metadata.type === 'Inner'
       ? ''
       : {
-          hits: '业务 · 命中',
-          misses: '业务 · 未命中',
-          blocked: '业务 · 已拦截',
-          backup: '业务 · 指定备用',
-          outside: '其他请求',
-          unresolved: '业务 · 出口待确认',
-          unknown: '待确认',
+          hits: biLocal('业务 · 命中', 'Protected · Matched'),
+          misses: biLocal('业务 · 未命中', 'Protected · Missed'),
+          blocked: biLocal('业务 · 已拦截', 'Protected · Blocked'),
+          backup: biLocal('业务 · 指定备用', 'Protected · Backup'),
+          outside: biLocal('其他请求', 'Other traffic'),
+          unresolved: biLocal('业务 · 出口待确认', 'Protected · Exit pending'),
+          unknown: biLocal('待确认', 'Pending'),
         }[match(record)]
   const primaryExit = app?.active[0] && connectionOutbound(app.active[0].chains)
   const routeSummary = mixed
-    ? '多出口'
+    ? biLocal('多出口', 'Multiple Exits')
     : backupHits
-      ? '已切至指定备用'
+      ? biLocal('已切至指定备用', 'Switched to Backup')
       : !primaryExit
-        ? '路径未知'
+        ? biLocal('路径未知', 'Unknown Path')
         : /^REJECT(-DROP)?$/i.test(primaryExit)
-          ? '已拦截'
+          ? biLocal('已拦截', 'Blocked')
           : primaryExit.toUpperCase() === 'DIRECT'
-            ? '本地直连'
-            : '单一出口'
+            ? biLocal('本地直连', 'Direct')
+            : biLocal('单一出口', 'Single Exit')
   const availableLines = [...byLeaf.values()].filter(
     (line) => !blockedLines?.has(line.id),
   )
@@ -587,7 +831,7 @@ function DispatchPanel({
     if (demo) {
       if (app?.name && targetId) {
         demo.assign(app.name, targetId)
-        setSelection(undefined)
+        setUserSelection(selected, undefined, false)
       }
       return
     }
@@ -614,18 +858,24 @@ function DispatchPanel({
             type="search"
             size="small"
             fullWidth
-            placeholder={masked ? '应用或专线' : '应用、网站、专线或 IP'}
+            placeholder={
+              masked
+                ? biLocal('应用或专线', 'App or line')
+                : biLocal('应用、网站、专线或 IP', 'App, host, line, or IP')
+            }
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
-              setSelected(key)
-              setSelection(undefined)
+              setUserSelection(key, undefined, false)
             }}
             slotProps={{
               htmlInput: {
                 'aria-label': masked
-                  ? '查找应用或专线'
-                  : '查找应用、网站、专线或 IP',
+                  ? biLocal('查找应用或专线', 'Filter apps or lines')
+                  : biLocal(
+                      '查找应用、网站、专线或 IP',
+                      'Filter apps, hosts, lines, or IPs',
+                    ),
               },
               input: {
                 startAdornment: (
@@ -640,7 +890,7 @@ function DispatchPanel({
             <div
               className="dispatch-visibility"
               role="group"
-              aria-label="应用列表范围"
+              aria-label={biLocal('应用列表范围', 'App list scope')}
             >
               {[false, true].map((all) => (
                 <button
@@ -649,35 +899,42 @@ function DispatchPanel({
                   aria-pressed={showAll === all}
                   title={
                     all
-                      ? '包括系统进程与内部中转'
-                      : '优先显示绑定应用和专线连接，隐藏无关系统进程'
+                      ? biLocal(
+                          '包括系统进程与内部中转',
+                          'Include system processes and internal transit',
+                        )
+                      : biLocal(
+                          '优先显示绑定应用和专线连接，隐藏无关系统进程',
+                          'Focus on bound apps and fixed-line traffic; hide background system processes',
+                        )
                   }
                   onClick={() => {
                     setShowAll(all)
                     if (!all && current?.background) {
-                      setSelected(undefined)
-                      setSelection(undefined)
+                      setUserSelection(undefined, undefined, false)
                     }
                   }}
                 >
-                  {all ? '全部 ' + ranked.length : '应用 ' + foreground.length}
+                  {all
+                    ? biLocal(`全部 ${ranked.length}`, `All ${ranked.length}`)
+                    : biLocal(`应用 ${foreground.length}`, `Apps ${foreground.length}`)}
                 </button>
               ))}
             </div>
           )}
           <div className="dispatch-list">
             {visible.map(({ id, item, primary, warning, badge }) => {
+              const isPrimaryClosed = !item.active.length && !!item.closed.length
               const summary = primary
-                ? exitLabel(primary)
-                : item.bindings.map(bindingName).join('、')
+                ? exitLabel(primary, isPrimaryClosed)
+                : item.bindings.map(bindingName).join(biLocal('、', ', '))
               return (
                 <button
                   key={id}
                   type="button"
                   aria-pressed={id === key}
                   onClick={() => {
-                    setSelected(id)
-                    setSelection(undefined)
+                    setUserSelection(id, undefined, false)
                   }}
                 >
                   <DispatchIcon name={item.name} />
@@ -692,11 +949,11 @@ function DispatchPanel({
                             ? badge + ' · '
                             : item.active.length
                               ? item.bindings.length
-                                ? '已绑定 · '
+                                ? biLocal('已绑定 · ', 'Bound · ')
                                 : ''
                               : item.closed.length
-                                ? '近期 · '
-                                : '已绑定 · '}
+                                ? biLocal('近期 · ', 'Recent · ')
+                                : biLocal('已绑定 · ', 'Bound · ')}
                           {primary && lineOf(primary)
                             ? lineOf(primary)?.name
                             : summary}
@@ -710,10 +967,13 @@ function DispatchPanel({
             {!visible.length && (
               <small>
                 {term
-                  ? '没有匹配的进程或连接'
+                  ? biLocal('没有匹配的进程或连接', 'No matching processes or connections')
                   : ranked.length
-                    ? '切到「全部」可查看系统进程'
-                    : '暂无连接或应用绑定'}
+                    ? biLocal(
+                        '切到「全部」可查看系统进程',
+                        'Switch to "All" to view system processes',
+                      )
+                    : biLocal('暂无连接或应用绑定', 'No connections or app bindings')}
               </small>
             )}
           </div>
@@ -723,50 +983,25 @@ function DispatchPanel({
             <>
               <div className="dispatch-row">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-                  <h2 title={app.name}>{appLabel(app, key)}</h2>
-                  {!demo && (() => {
-                    const activeLine = bound
-                      ? bound
-                      : !mixed && row
-                        ? lineOf(row)
-                        : undefined
-                    if (!activeLine) return null
-                    if (bound && blockedLines?.has(bound.id)) {
-                      return (
-                        <span className="v2-badge v2-badge-amber">
-                          {bound.name} · 中转已阻断
-                        </span>
-                      )
-                    }
-                    if (bound && mixed) {
-                      return (
-                        <span className="v2-badge v2-badge-amber">
-                          {bound.name} · 存在多出口
-                        </span>
-                      )
-                    }
-                    const liveIp = verifiedExitForLine(activeLine)
-                    return (
-                      <span
-                        className={
-                          liveIp
-                            ? 'v2-badge v2-badge-emerald'
-                            : 'v2-badge v2-badge-cobalt'
-                        }
-                        title={
-                          masked
-                            ? activeLine.name
-                            : `代理端点 ${endpointAddress(activeLine.residential)}（实际出口以实测为准）`
-                        }
-                      >
-                        {masked
-                          ? activeLine.name
-                          : liveIp
-                            ? `实测出口 ${liveIp}`
-                            : `${activeLine.name} · 公网待实测`}
-                      </span>
-                    )
-                  })()}
+                  <h2 title={app.name}>{appLabel(app, key ?? '')}</h2>
+                  {!demo && appTruth && (
+                    <span
+                      className={
+                        appTruth.tone === 'bad'
+                          ? 'v2-badge v2-badge-rose'
+                          : appTruth.state === 'unconfirmed'
+                            ? 'v2-badge v2-badge-orange'
+                            : appTruth.tone === 'warn'
+                              ? 'v2-badge v2-badge-amber'
+                              : appTruth.tone === 'ok'
+                                ? 'v2-badge v2-badge-emerald'
+                                : 'v2-badge v2-badge-cobalt'
+                      }
+                      title={appTruth.detail}
+                    >
+                      {appTruth.badgeLabel}
+                    </span>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -784,14 +1019,14 @@ function DispatchPanel({
                           )
                         }
                       >
-                        重选中转入口
+                        {biLocal('重选中转入口', 'Reselect Transit')}
                       </Button>
                     ) : !demo && availableLines.length === 0 ? (
                       <Button
                         size="small"
                         onClick={() => void navigate?.('/fixed-ip?step=airport')}
                       >
-                        设置专线
+                        {biLocal('设置专线', 'Set Up Line')}
                       </Button>
                     ) : !demo && availableLines.length === 1 ? (
                       <Button
@@ -801,12 +1036,19 @@ function DispatchPanel({
                           edit(bound ? undefined : availableLines[0].id)
                         }
                       >
-                        {bound ? '管理应用绑定' : '绑定整个应用'}
+                        {bound
+                          ? biLocal('管理应用绑定', 'Manage Binding')
+                          : biLocal('绑定整个应用', 'Bind Whole App')}
                       </Button>
                     ) : (
                       <select
                         aria-label={
-                          demo ? '切换演示线路' : '选择专线并确认绑定整个应用'
+                          demo
+                            ? biLocal('切换演示线路', 'Switch demo line')
+                            : biLocal(
+                                '选择专线并确认绑定整个应用',
+                                'Select a fixed IP line to bind this app',
+                              )
                         }
                         value={
                           demo
@@ -820,10 +1062,10 @@ function DispatchPanel({
                       >
                         <option value="" disabled>
                           {demo
-                            ? '切换演示线路'
+                            ? biLocal('切换演示线路', 'Switch Demo Line')
                             : bound
-                              ? '更改应用绑定'
-                              : '绑定整个应用'}
+                              ? biLocal('更改应用绑定', 'Change Binding')
+                              : biLocal('绑定整个应用', 'Bind Whole App')}
                         </option>
                         {lines.map((line, index) => (
                           <option
@@ -837,30 +1079,67 @@ function DispatchPanel({
                             }
                           >
                             {line.name}
-                            {!demo && !masked && verifiedExitForLine(line)
-                              ? ' · ' + verifiedExitForLine(line)
+                            {!demo && !masked && freshVerifiedExitForLine(line)
+                              ? ' · ' + freshVerifiedExitForLine(line)
                               : ''}
                             {!line.enabled
-                              ? '（已暂停）'
+                              ? biLocal('（已暂停）', ' (Paused)')
                               : blockedLines?.has(line.id)
-                                ? '（中转已阻断）'
+                                ? biLocal('（中转已阻断）', ' (Transit blocked)')
                                 : line.id === bound?.id
-                                  ? '（已绑定）'
+                                  ? biLocal('（已绑定）', ' (Bound)')
                                   : ''}
                           </option>
                         ))}
-                        {!demo && <option value={-1}>管理应用绑定…</option>}
+                        {!demo && (
+                          <option value={-1}>
+                            {biLocal('管理应用绑定…', 'Manage App Bindings…')}
+                          </option>
+                        )}
                       </select>
                     ))}
                 </div>
               </div>
-              {!demo && row && (() => {
-                const activeLine = lineOf(row) ?? bound
-                const snap = verifiedSnapForLine(activeLine)
-                const firstHop = recordedEntry(row.chains)
+              {closedNotice && (
+                <small style={{ color: 'var(--warning-main, #b45309)' }}>
+                  {biLocal(
+                    '原活动连接已关闭，已为你切换到历史连接记录查看当时的内核出站。',
+                    'The active connection has closed; switched to closed connection history to inspect its recorded core outbound.',
+                  )}
+                </small>
+              )}
+              {!demo && row && rowTruth && (() => {
                 const targetText = masked
-                  ? '已隐藏目标'
-                  : destination(row) || '未知目标'
+                  ? biLocal('已隐藏目标', 'Target masked')
+                  : destination(row) || biLocal('未知目标', 'Unknown target')
+                const outboundDisplay = rowTruth.actualLine
+                  ? rowTruth.actualLine.name
+                  : /^REJECT(-DROP)?$/i.test(rowTruth.actualOutbound)
+                    ? biLocal('REJECT 已拦截', 'REJECT Blocked')
+                    : rowTruth.actualOutbound.toUpperCase() === 'DIRECT'
+                      ? biLocal('DIRECT 本地直连', 'DIRECT (Local)')
+                      : masked
+                        ? biLocal('其他出口', 'Other exit')
+                        : rowTruth.actualOutbound || biLocal('未知出站', 'Unknown outbound')
+                const probeClock = formatProbeClock(rowTruth.probe?.checkedAt)
+                const probeText = closed
+                  ? biLocal(
+                      '已关闭连接（不套用后续检测）',
+                      'Closed connection (later probes not applied)',
+                    )
+                  : rowTruth.state === 'blocked'
+                    ? biLocal('已拦截 · 无外网出口', 'Blocked · No external exit')
+                    : !rowTruth.actualLine
+                      ? rowTruth.state === 'missed'
+                        ? biLocal('未命中 · 出口未知', 'Missed · Exit unknown')
+                        : rowTruth.state === 'outside'
+                          ? biLocal('常规分流（非固定专线）', 'General routing (non-fixed)')
+                          : biLocal('出口未知', 'Exit unknown')
+                      : rowTruth.probe?.freshConfirmed
+                        ? `${masked ? '••••••' : rowTruth.probe.displayIp}${probeClock ? biLocal(`（${probeClock} 双源${rowTruth.state === 'unconfirmed' ? ' · 待确认基准' : ''}）`, ` (${probeClock} dual-source${rowTruth.state === 'unconfirmed' ? ' · unconfirmed' : ''})`) : biLocal(rowTruth.state === 'unconfirmed' ? '（双源 · 待确认基准）' : '（双源）', rowTruth.state === 'unconfirmed' ? ' (dual-source · unconfirmed)' : ' (dual-source)')}`
+                        : rowTruth.probe?.historicalOnly
+                          ? `${biLocal('历史参考', 'Historical')} ${masked ? '••••••' : rowTruth.probe.displayIp}${probeClock ? biLocal(`（${probeClock}`, ` (${probeClock}`) : biLocal('（', ' (')}${` · ${probeFreshnessLabel(rowTruth.probe.freshness)}${biLocal('）', ')')}`}`
+                          : biLocal('公网待实测', 'Unprobed')
                 return (
                   <Stack
                     direction="row"
@@ -873,44 +1152,63 @@ function DispatchPanel({
                       py: 0.7,
                       borderRadius: 1.5,
                       border: '1px solid',
-                      borderColor: 'divider',
+                      borderColor:
+                        rowTruth.tone === 'bad'
+                          ? 'error.main'
+                          : rowTruth.tone === 'warn'
+                            ? 'warning.main'
+                            : 'divider',
                       bgcolor: 'var(--v2-surface-tint)',
                       fontSize: 12,
                     }}
                   >
                     <span>
-                      目标：<strong>{targetText}</strong>
+                      {biLocal('目标：', 'Target: ')}
+                      <strong>{targetText}</strong>
                     </span>
-                    {firstHop && !masked && (
+                    <span>
+                      · {biLocal('预期：', 'Expected: ')}
+                      <strong>
+                        {rowTruth.expectedLine
+                          ? rowTruth.expectedLine.name
+                          : biLocal('按规则分流', 'Rule-based')}
+                      </strong>
+                    </span>
+                    <span>
+                      · {biLocal('实际出站：', 'Actual outbound: ')}
+                      <strong>{outboundDisplay}</strong>
+                    </span>
+                    {rowTruth.firstHop && !masked && (
                       <span>
-                        · 首跳：<strong>{firstHop}</strong>
+                        · {biLocal('首跳：', 'First hop: ')}
+                        <strong>{rowTruth.firstHop}</strong>
                       </span>
                     )}
-                    {activeLine && (
-                      <span>
-                        · 线路实测：
-                        <strong>
-                          {masked
-                            ? activeLine.name
-                            : snap?.exitIp
-                              ? `${snap.exitIp}${snap.checkedAt ? ` (${new Date(snap.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })})` : ''}`
-                              : '公网待实测'}
-                        </strong>
-                      </span>
-                    )}
+                    <span>
+                      · {biLocal('专线检测：', 'Line probe: ')}
+                      <strong>{probeText}</strong>
+                    </span>
                   </Stack>
                 )
               })()}
               {demo ? (
                 <small>
-                  {app.name || '未识别进程'} · {app.active.length} 条模拟连接
+                  {app.name || biLocal('未识别进程', 'Unidentified Process')} ·{' '}
+                  {biLocal(
+                    `${app.active.length} 条模拟连接`,
+                    `${app.active.length} simulated connection(s)`,
+                  )}
                 </small>
               ) : app.name ? (
                 <>
                   <small>
                     {app.bindings.length
-                      ? '已绑定 ' + app.bindings.map(bindingName).join('、')
-                      : '按规则分流，未绑定整个应用'}
+                      ? biLocal('已绑定 ', 'Bound to ') +
+                        app.bindings.map(bindingName).join(biLocal('、', ', '))
+                      : biLocal(
+                          '按规则分流，未绑定整个应用',
+                          'Rule-routed; whole app not bound to a line',
+                        )}
                   </small>
                   {needsEntry && (
                     <Button
@@ -918,7 +1216,7 @@ function DispatchPanel({
                       sx={{ alignSelf: 'flex-start' }}
                       onClick={() => edit()}
                     >
-                      管理应用绑定
+                      {biLocal('管理应用绑定', 'Manage Binding')}
                     </Button>
                   )}
                   {!!app.active.length && (
@@ -927,7 +1225,11 @@ function DispatchPanel({
                       data-mixed={!!current?.warning || !!business?.unknown}
                     >
                       <strong>
-                        {routeSummary} · {app.active.length} 条连接
+                        {routeSummary} ·{' '}
+                        {biLocal(
+                          `${app.active.length} 条连接`,
+                          `${app.active.length} connection(s)`,
+                        )}
                       </strong>
                       {business && <span>{businessLabel(business)}</span>}
                     </div>
@@ -935,23 +1237,42 @@ function DispatchPanel({
                   {business?.misses || backupHits > 0 ? (
                     <small>
                       {backupHits > 0 &&
-                        backupHits + ' 条连接正使用指定备用专线，出口已切换。'}
+                        biLocal(
+                          `${backupHits} 条连接正使用指定备用专线，出口已切换。`,
+                          `${backupHits} connection(s) using the configured backup line; exit has switched.`,
+                        )}
                       {!!business?.misses &&
-                        '有业务连接未命中指定专线，请检查策略和已有连接。'}
+                        biLocal(
+                          '有业务连接未命中指定专线，请检查策略和已有连接。',
+                          'Some protected traffic missed the assigned fixed line; check rules and existing sockets.',
+                        )}
                     </small>
                   ) : (
                     mixed &&
                     business && (
                       <small>
-                        业务范围按当前端口、进程和网站规则判断。其他请求可使用不同出口。
+                        {biLocal(
+                          '业务范围按当前端口、进程和网站规则判断。其他请求可使用不同出口。',
+                          'Protected scope is determined by port, process, and domain rules; unrelated requests may use other exits.',
+                        )}
                       </small>
                     )
                   )}
                 </>
               ) : key === '内核中转' ? (
-                <small>这里列出内核建立的中转连接，不归属于单个应用。</small>
+                <small>
+                  {biLocal(
+                    '这里列出内核建立的中转连接，不归属于单个应用。',
+                    'Lists internal transit connections created by the core, not owned by a single app.',
+                  )}
+                </small>
               ) : (
-                <small>内核未返回进程名，可通过连接详情设置域名规则。</small>
+                <small>
+                  {biLocal(
+                    '内核未返回进程名，可通过连接详情设置域名规则。',
+                    'Process name unavailable from core; configure domain rules from connection details.',
+                  )}
+                </small>
               )}
               {!demo && app.name && (childRoutes.length > 0 || (enabled && lines.length > 0)) && (
                 <div
@@ -961,18 +1282,34 @@ function DispatchPanel({
                   <div className="dispatch-children-head">
                     <strong>
                       {childRoutes.length > 0
-                        ? `子进程树巡检（${childRoutes.length} 类派生进程${
-                            driftedChildren.length > 0
-                              ? ` · ${driftedChildren.length} 类走偏`
-                              : ambiguousChildren.length > 0
-                                ? ` · ${ambiguousChildren.length} 类同名待确认`
-                                : bound
-                                  ? ' · 与父应用一致'
-                                  : activeChildren.length > 0
-                                    ? ` · ${activeChildren.length} 类活动连接`
-                                    : ' · 当前无活动子连接'
-                          }）`
-                        : '次级工具：子进程与域名学习'}
+                        ? biLocal(
+                            `子进程树巡检（${childRoutes.length} 类派生进程${
+                              driftedChildren.length > 0
+                                ? ` · ${driftedChildren.length} 类走偏`
+                                : ambiguousChildren.length > 0
+                                  ? ` · ${ambiguousChildren.length} 类同名待确认`
+                                  : bound
+                                    ? ' · 与父应用一致'
+                                    : activeChildren.length > 0
+                                      ? ` · ${activeChildren.length} 类活动连接`
+                                      : ' · 当前无活动子连接'
+                            }）`,
+                            `Child Process Audit (${childRoutes.length} child group(s)${
+                              driftedChildren.length > 0
+                                ? ` · ${driftedChildren.length} drifted`
+                                : ambiguousChildren.length > 0
+                                  ? ` · ${ambiguousChildren.length} ambiguous`
+                                  : bound
+                                    ? ' · aligned with parent'
+                                    : activeChildren.length > 0
+                                      ? ` · ${activeChildren.length} active`
+                                      : ' · idle'
+                            })`,
+                          )
+                        : biLocal(
+                            '次级工具：子进程与域名学习',
+                            'Tools: Child Processes & Domain Recorder',
+                          )}
                     </strong>
                     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                       {childRoutes.length > 0 && driftedChildren.length === 0 && (
@@ -981,7 +1318,9 @@ function DispatchPanel({
                           variant="text"
                           onClick={() => setChildrenExpanded((v) => !v)}
                         >
-                          {childrenExpanded ? '收起进程树' : '展开进程树'}
+                          {childrenExpanded
+                            ? biLocal('收起进程树', 'Hide Tree')
+                            : biLocal('展开进程树', 'Show Tree')}
                         </Button>
                       )}
                       {refreshProcessTree && (
@@ -990,7 +1329,7 @@ function DispatchPanel({
                           startIcon={<RefreshRounded fontSize="small" />}
                           onClick={refreshProcessTree}
                         >
-                          刷新进程树
+                          {biLocal('刷新进程树', 'Refresh Tree')}
                         </Button>
                       )}
                       {enabled && lines.length > 0 && (
@@ -999,11 +1338,11 @@ function DispatchPanel({
                           variant="text"
                           startIcon={<FiberManualRecordRounded sx={{ fontSize: 13 }} />}
                           onClick={() => {
-                            setSelected(key)
+                            setUserSelection(key, selection, closedNotice)
                             setRecorderOpen(true)
                           }}
                         >
-                          学习域名
+                          {biLocal('学习域名', 'Learn Domains')}
                         </Button>
                       )}
                     </Stack>
@@ -1035,14 +1374,23 @@ function DispatchPanel({
                           }
                         >
                           {child.status === 'drifted'
-                            ? `走偏：${child.actualOutbound}`
+                            ? biLocal(
+                                `走偏：${child.actualOutbound}`,
+                                `Drifted: ${child.actualOutbound}`,
+                              )
                             : child.status === 'ambiguous'
-                              ? '同名进程，待确认'
+                              ? biLocal('同名进程，待确认', 'Shared name, verify')
                               : child.status === 'matched'
-                                ? `一致：${child.actualOutbound}`
+                                ? biLocal(
+                                    `一致：${child.actualOutbound}`,
+                                    `Aligned: ${child.actualOutbound}`,
+                                  )
                                 : child.status === 'active'
-                                  ? `活动：${child.actualOutbound}`
-                                  : '暂无活动连接'}
+                                  ? biLocal(
+                                      `活动：${child.actualOutbound}`,
+                                      `Active: ${child.actualOutbound}`,
+                                    )
+                                  : biLocal('暂无活动连接', 'No active sockets')}
                         </span>
                       </div>
                     ))}
@@ -1050,8 +1398,12 @@ function DispatchPanel({
                   {driftedChildren.length > 0 && (
                     <div className="dispatch-child-hint">
                       <span>
-                        通用解释器（如 node / python）不建议全局绑定；推荐用独立端口终端或{' '}
-                        <code>anchor run --line {bound?.id ?? 'main'}</code> 启动。
+                        {biLocal(
+                          '通用解释器（如 node / python）不建议全局绑定；推荐用独立端口终端或 ',
+                          'Avoid globally binding shared runtimes (node / python); launch via dedicated-port shell or ',
+                        )}
+                        <code>anchor run --line {bound?.id ?? 'main'}</code>
+                        {biLocal(' 启动。', '.')}
                       </span>
                       <Button
                         size="small"
@@ -1062,11 +1414,16 @@ function DispatchPanel({
                           void writeText(cmd)
                             .catch(() => navigator.clipboard.writeText(cmd))
                             .then(() =>
-                              showNotice.success('已复制隔离启动命令前缀'),
+                              showNotice.success(
+                                biLocal(
+                                  '已复制隔离启动命令前缀',
+                                  'Copied isolated launch command prefix',
+                                ),
+                              ),
                             )
                         }}
                       >
-                        复制启动命令
+                        {biLocal('复制启动命令', 'Copy Command')}
                       </Button>
                     </div>
                   )}
@@ -1080,20 +1437,20 @@ function DispatchPanel({
                 !!scope) && (
                 <>
                   <div className="dispatch-scope">
-                    <div role="group" aria-label="连接状态">
+                    <div role="group" aria-label={biLocal('连接状态', 'Connection state')}>
                       <button
                         type="button"
                         aria-pressed={!closed}
                         onClick={() => applyFilter(false)}
                       >
-                        活动 {activeCount}
+                        {biLocal(`活动 ${activeCount}`, `Active ${activeCount}`)}
                       </button>
                       <button
                         type="button"
                         aria-pressed={closed}
                         onClick={() => applyFilter(true)}
                       >
-                        已关闭 {closedCount}
+                        {biLocal(`已关闭 ${closedCount}`, `Closed ${closedCount}`)}
                       </button>
                     </div>
                     {!!activeTargets.size && (
@@ -1103,14 +1460,17 @@ function DispatchPanel({
                   {(!!term || !!scope?.outlet) && (
                     <div className="dispatch-filter">
                       <span>
-                        筛选结果 {resultCount} 条
-                        {term && ' · “' + query.trim() + '”'}
+                        {biLocal(
+                          `筛选结果 ${resultCount} 条`,
+                          `${resultCount} filtered result(s)`,
+                        )}
+                        {term && ` · "${query.trim()}"`}
                         {scope?.outlet &&
                           !exits.has(scope.outlet) &&
-                          ' · 该出口暂无连接'}
+                          biLocal(' · 该出口暂无连接', ' · No connections on this exit')}
                       </span>
                       <button type="button" onClick={clearFilters}>
-                        清除筛选
+                        {biLocal('清除筛选', 'Clear Filter')}
                       </button>
                     </div>
                   )}
@@ -1118,14 +1478,15 @@ function DispatchPanel({
                     <div
                       className="dispatch-exits"
                       role="group"
-                      aria-label="按出口筛选连接"
+                      aria-label={biLocal('按出口筛选连接', 'Filter connections by exit')}
                     >
                       <button
                         type="button"
                         aria-pressed={!scope?.outlet}
                         onClick={() => applyFilter(closed)}
                       >
-                        全部出口 <b>{closed ? closedCount : activeCount}</b>
+                        {biLocal('全部出口', 'All Exits')}{' '}
+                        <b>{closed ? closedCount : activeCount}</b>
                       </button>
                       {[...exits]
                         .sort(
@@ -1149,8 +1510,8 @@ function DispatchPanel({
                             {lineOf(first)?.name ??
                               (label === 'DIRECT' &&
                               first.metadata.type !== 'Inner'
-                                ? '本地直连'
-                                : exitLabel(first))}{' '}
+                                ? biLocal('本地直连', 'Direct')
+                                : exitLabel(first, closed))}{' '}
                             <b>{count}</b>
                             {!closed && first.metadata.type !== 'Inner' && (
                               <>
@@ -1171,10 +1532,10 @@ function DispatchPanel({
               {row ? (
                 <>
                   <label className="dispatch-target">
-                    <small>访问目标</small>
+                    <small>{biLocal('访问目标', 'Destination')}</small>
                     <select
                       className="dispatch-destination"
-                      aria-label="选择访问目标"
+                      aria-label={biLocal('选择访问目标', 'Select destination')}
                       value={row.id}
                       onChange={(e) =>
                         applyFilter(closed, scope?.outlet, e.target.value)
@@ -1183,11 +1544,13 @@ function DispatchPanel({
                       {shown.map((r, index) => (
                         <option key={r.id} value={r.id}>
                           {[
-                            closed ? '已关闭' : '',
+                            closed ? biLocal('已关闭', 'Closed') : '',
                             context(r),
-                            masked ? '目标 ' + (index + 1) : destination(r),
+                            masked
+                              ? biLocal(`目标 ${index + 1}`, `Target ${index + 1}`)
+                              : destination(r),
                             r.metadata.network.toUpperCase(),
-                            demo ? '' : exitLabel(r),
+                            demo ? '' : exitLabel(r, closed),
                             amount(bytes(r)),
                           ]
                             .filter(Boolean)
@@ -1198,28 +1561,41 @@ function DispatchPanel({
                   </label>
                   {shown.length < resultCount && (
                     <small>
-                      显示 {resultCount} 条中的 {shown.length} 条，
-                      {demo ? '可搜索其他记录。' : '可搜索或前往全部连接。'}
+                      {biLocal(
+                        `显示 ${resultCount} 条中的 ${shown.length} 条，${demo ? '可搜索其他记录。' : '可搜索或前往全部连接。'}`,
+                        `Showing ${shown.length} of ${resultCount}; ${demo ? 'search for other records.' : 'search or open All Connections.'}`,
+                      )}
                     </small>
                   )}
                   <div className="dispatch-row">
-                    <h3>{closed ? '已关闭连接的路径' : '当前连接路径'}</h3>
+                    <h3>
+                      {closed
+                        ? biLocal('已关闭连接的路径', 'Closed Connection Path')
+                        : biLocal('当前连接路径', 'Active Connection Path')}
+                    </h3>
                     {demo ? (
                       simulated &&
                       !closed && (
                         <small>
-                          独立端口 {simulated.localPort} · 模拟入口延迟{' '}
-                          {simulated.entry.delay} ms
+                          {biLocal(
+                            `独立端口 ${simulated.localPort} · 模拟入口延迟 ${simulated.entry.delay} ms`,
+                            `Port ${simulated.localPort} · Simulated entry ${simulated.entry.delay} ms`,
+                          )}
                         </small>
                       )
                     ) : masked ? (
-                      <small>已隐藏访问目标和连接详情</small>
+                      <small>
+                        {biLocal(
+                          '已隐藏访问目标和连接详情',
+                          'Destinations and details masked',
+                        )}
+                      </small>
                     ) : (
                       <Button
                         size="small"
                         onClick={() => detailsRef.current?.open(row, closed)}
                       >
-                        连接详情
+                        {biLocal('连接详情', 'Details')}
                       </Button>
                     )}
                   </div>
@@ -1227,10 +1603,10 @@ function DispatchPanel({
                   {simulated && (
                     <RouteTrack
                       steps={[
-                        ['应用', app.name || '本机'],
-                        ['订阅节点', row.chains[1] || simulated.entry.name],
-                        ['跳板 VPS', endpointAddress(simulated.vps)],
-                        ['模拟出口', simulated.exitIp],
+                        [biLocal('应用', 'App'), app.name || biLocal('本机', 'Local')],
+                        [biLocal('订阅节点', 'Transit'), row.chains[1] || simulated.entry.name],
+                        [biLocal('跳板 VPS', 'Jump VPS'), endpointAddress(simulated.vps)],
+                        [biLocal('模拟出口', 'Simulated Exit'), simulated.exitIp],
                       ]}
                     />
                   )}
@@ -1239,7 +1615,7 @@ function DispatchPanel({
                       route={route}
                       row={row}
                       closed={closed}
-                      source={appLabel(app, key)}
+                      source={appLabel(app, key ?? '')}
                     />
                   )}
                 </>
@@ -1247,11 +1623,21 @@ function DispatchPanel({
                 <>
                   <p>
                     {term || scope?.outlet
-                      ? '没有符合筛选条件的连接。'
+                      ? biLocal(
+                          '没有符合筛选条件的连接。',
+                          'No connections match the current filter.',
+                        )
                       : closed
-                        ? '暂无已关闭的连接。'
-                        : '该应用暂无活动连接。'}
-                    {!!app.bindings.length && '下方仅显示绑定配置。'}
+                        ? biLocal('暂无已关闭的连接。', 'No closed connections yet.')
+                        : biLocal(
+                            '该应用暂无活动连接。',
+                            'No active connections for this app.',
+                          )}
+                    {!!app.bindings.length &&
+                      biLocal(
+                        '下方仅显示绑定配置。',
+                        ' Configured binding path shown below.',
+                      )}
                   </p>
                   {app.bindings.map((line) => (
                     <RouteTrack
@@ -1269,14 +1655,60 @@ function DispatchPanel({
                 />
               )}
             </>
+          ) : requestedMissing ? (
+            <div className="dispatch-empty">
+              <AltRouteRounded />
+              <h3>
+                {initialProcess
+                  ? biLocal(
+                      `未找到「${initialProcess.replace(/\.exe$/i, '')}」的活动连接`,
+                      `No active connection found for "${initialProcess.replace(/\.exe$/i, '')}"`,
+                    )
+                  : biLocal('该连接已关闭', 'Connection Closed')}
+              </h3>
+              <p>
+                {biLocal(
+                  '目标连接可能已关闭或被内核清理，已保留原定位而不跳转到无关应用。请让该应用发起新请求，或查看全部连接历史。',
+                  'The target connection may have closed or been purged by the core. Stayed on your selection instead of jumping to an unrelated app.',
+                )}
+              </p>
+              <Stack direction="row" spacing={1}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => {
+                    setShowAll(true)
+                    setUserSelection(visible[0]?.id, undefined, false)
+                  }}
+                >
+                  {biLocal('查看全部应用', 'View All Apps')}
+                </Button>
+                <Button
+                  size="small"
+                  onClick={() => void navigate?.('/connections')}
+                >
+                  {biLocal('查看全部连接历史', 'All Connection History')}
+                </Button>
+              </Stack>
+            </div>
           ) : (
             <div className="dispatch-empty">
               <AltRouteRounded />
-              <h3>{term ? '没有找到匹配项' : '为应用选择专线'}</h3>
+              <h3>
+                {term
+                  ? biLocal('没有找到匹配项', 'No matches found')
+                  : biLocal('为应用选择专线', 'Assign a Fixed Line to Apps')}
+              </h3>
               <p>
                 {term
-                  ? '可按进程名、网站或目标 IP 查找。'
-                  : '有流量经过内核时，这里会显示实际的连接路径。也可以先按进程名设置分流。'}
+                  ? biLocal(
+                      '可按进程名、网站或目标 IP 查找。',
+                      'Search by process name, domain, or target IP.',
+                    )
+                  : biLocal(
+                      '有流量经过内核时，这里会显示实际的连接路径。也可以先按进程名设置分流。',
+                      'Live connection paths appear here once traffic passes through the core, or you can bind processes ahead of time.',
+                    )}
               </p>
               {(!demo || term) && (
                 <Button
@@ -1284,7 +1716,9 @@ function DispatchPanel({
                   variant="outlined"
                   onClick={() => (term ? clearFilters() : edit())}
                 >
-                  {term ? '清空搜索' : '添加应用'}
+                  {term
+                    ? biLocal('清空搜索', 'Clear Search')
+                    : biLocal('添加应用', 'Add App')}
                 </Button>
               )}
             </div>
@@ -1293,8 +1727,18 @@ function DispatchPanel({
       </div>
       {demo ? (
         <div className="dispatch-row dispatch-footer">
-          <small>演示模式 · 切换线路仅影响示例应用</small>
-          <small>{data.activeConnections.length} 条模拟连接</small>
+          <small>
+            {biLocal(
+              '演示模式 · 切换线路仅影响示例应用',
+              'Demo Mode · Switching lines affects sample apps only',
+            )}
+          </small>
+          <small>
+            {biLocal(
+              `${data.activeConnections.length} 条模拟连接`,
+              `${data.activeConnections.length} simulated connection(s)`,
+            )}
+          </small>
         </div>
       ) : (
         <>
@@ -1303,13 +1747,16 @@ function DispatchPanel({
               size="small"
               onClick={() => void navigate?.('/fixed-ip?tab=apps')}
             >
-              所有应用与场景
+              {biLocal('所有应用与场景', 'All Apps & Scenes')}
             </Button>
             <Button
               size="small"
               onClick={() => void navigate?.('/connections')}
             >
-              全部连接（{data.activeConnections.length}）
+              {biLocal(
+                `全部连接（${data.activeConnections.length}）`,
+                `All Connections (${data.activeConnections.length})`,
+              )}
             </Button>
           </div>
           {!masked && <ConnectionDetail ref={detailsRef} />}

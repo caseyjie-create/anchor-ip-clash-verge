@@ -643,6 +643,12 @@
   border-color: light-dark(#fde68a, rgba(245, 158, 11, 0.36));
 }
 
+.v2-badge-orange {
+  color: light-dark(#c2410c, #fb923c);
+  background: light-dark(#fff7ed, rgba(249, 115, 22, 0.16));
+  border-color: light-dark(#fed7aa, rgba(249, 115, 22, 0.38));
+}
+
 .v2-badge-cyan {
   color: light-dark(#0e7490, #22d3ee);
   background: light-dark(#ecfeff, rgba(6, 182, 212, 0.16));

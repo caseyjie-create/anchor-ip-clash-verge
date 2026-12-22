@@ -25,6 +25,7 @@ import {
   Autocomplete,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -68,6 +69,7 @@ import { FirstHopPicker } from '@/components/fixed-ip/first-hop-picker'
 import { LocalPortField } from '@/components/fixed-ip/local-ports'
 import { ProtectionChoice } from '@/components/fixed-ip/protection-choice'
 import { RouteLocationEditor } from '@/components/home/route-locations'
+import { bi, useBi } from '@/services/anchor-i18n'
 import {
   diagnoseFixedIpChain,
   getFixedIpLockPauses,
@@ -91,6 +93,7 @@ import {
   canAutoResumeLock,
   evaluateExitLock,
 } from './exit-lock'
+import { ExitSwapResumeDialog } from './exit-swap-resume-dialog'
 import { ListField } from './extra-profiles-panel'
 import { recordLineHealthSample } from './line-health-history'
 import {
@@ -100,8 +103,15 @@ import {
 } from './line-status'
 import {
   analyzePortPool,
+  applyPortPoolRowCheck,
+  applyPortPoolSelectAll,
   exportPortPoolAcceptancePng,
+  formatCopiedEndpointNotice,
+  formatPortPoolExport,
+  selectPortPoolExportLines,
   type PoolLineAuditState,
+  type PortPoolExportCredentialMode,
+  type PortPoolExportScope,
 } from './port-pool-report'
 import {
   isPuritySnapshotValidForLine,
@@ -130,6 +140,7 @@ interface PortPoolWorkspaceProps {
   onOpenBatchExport: (opts?: {
     verifiedOnly?: boolean
     allowedLineIds?: string[]
+    scopeLabel?: string
   }) => void
   onOpenCliGuard: (line: FixedIpRouteProfile) => void
   onOpenMultiDevice: (line: FixedIpRouteProfile) => void
@@ -165,7 +176,8 @@ const createProfile = (
 ): FixedIpRouteProfile => {
   const usedNames = new Set(config.extraProfiles.map((p) => p.name.trim()))
   let num = config.extraProfiles.length + 1
-  while (usedNames.has(`住宅端口 #${num}`)) num++
+  const makeName = (n: number) => bi(`住宅端口 #${n}`, `Port Line #${n}`)
+  while (usedNames.has(makeName(num))) num++
   const usedPorts = new Set<number>([
     config.localPort ?? 18100,
     ...config.extraProfiles.map((p) => p.localPort ?? 0),
@@ -174,7 +186,7 @@ const createProfile = (
   while (usedPorts.has(port) && port < 65535) port++
   return {
     id: `region-${Date.now().toString(36).slice(-4)}-${num}`,
-    name: `住宅端口 #${num}`,
+    name: makeName(num),
     enabled: true,
     localPort: port,
     localPortAllowLan: false,
@@ -239,11 +251,17 @@ export const PortPoolWorkspace = ({
   onSaveAndApply,
 }: PortPoolWorkspaceProps) => {
   const navigate = useNavigate()
+  const biLocal = useBi()
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'lock_issue' | PoolLineAuditState
   >('all')
   const [exportVerifiedOnly, setExportVerifiedOnly] = useState(false)
+  const [exportScope, setExportScope] = useState<PortPoolExportScope>('filtered')
+  const [exportCredentialMode, setExportCredentialMode] =
+    useState<PortPoolExportCredentialMode>('sanitized')
+  const [checkedLineIds, setCheckedLineIds] = useState<Set<string>>(() => new Set())
+  const [swapResumeLineId, setSwapResumeLineId] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string>('main')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editTab, setEditTab] = useState<'chain' | 'port' | 'binding'>('chain')
@@ -275,7 +293,8 @@ export const PortPoolWorkspace = ({
   })
   const { data: purities } = useAllCachedPurities()
   const { data: routes } = useExitRoutes()
-  const { byLineId: lockPauses } = useFixedIpLockPauses()
+  const { byLineId: lockPauses, mutate: mutateLockPauses } =
+    useFixedIpLockPauses()
   const enforcementFailures = useLockEnforcementFailures()
 
   const allLines = useMemo(() => configuredLines(config), [config])
@@ -380,20 +399,35 @@ export const PortPoolWorkspace = ({
     : 0
   const primaryLanIp = lanIps?.[0]
 
+  const visibleCheckedIds = useMemo(() => {
+    const next = new Set<string>()
+    for (const line of filteredLines) {
+      if (checkedLineIds.has(line.id)) next.add(line.id)
+    }
+    return next
+  }, [checkedLineIds, filteredLines])
+
   const exportableLines = useMemo(
     () =>
-      allLines.filter((line) => {
-        if (!line.localPort || !isLineConfigured(line)) return false
-        if (exportVerifiedOnly) {
-          return (
-            config.enabled &&
-            line.enabled &&
-            auditSummary.byLineId[line.id]?.state === 'independent'
-          )
-        }
-        return config.enabled ? line.enabled : true
+      selectPortPoolExportLines({
+        allLines,
+        filteredLines,
+        selectedIds: visibleCheckedIds,
+        scope: exportScope,
+        exportVerifiedOnly,
+        masterEnabled: config.enabled,
+        auditSummary,
+        isConfigured: isLineConfigured,
       }),
-    [allLines, auditSummary.byLineId, config.enabled, exportVerifiedOnly],
+    [
+      allLines,
+      filteredLines,
+      visibleCheckedIds,
+      exportScope,
+      exportVerifiedOnly,
+      config.enabled,
+      auditSummary,
+    ],
   )
 
   const handleRetryPauseForLine = async (line: FixedIpRouteProfile) => {
@@ -410,7 +444,10 @@ export const PortPoolWorkspace = ({
     const reason =
       lockEval?.reason ||
       existingFail?.reason ||
-      '实测出口偏离锁定基准，手动重试暂停该专线'
+      biLocal(
+        '实测出口偏离锁定基准，手动重试暂停该专线',
+        'Probed exit drifted from locked baseline; manually retrying pause',
+      )
     const expectedIp = lockEval?.expectedIp ?? existingFail?.expectedIp
     const observedIp =
       lockEval?.observedIp ?? existingFail?.observedIp ?? snap?.exitIp
@@ -437,7 +474,12 @@ export const PortPoolWorkspace = ({
         exitIp: observedIp,
         note: reason,
       })
-      showNotice.error(`「${line.name}」已强制暂停该专线联网`)
+      showNotice.error(
+        biLocal(
+          `「${line.name}」已强制暂停该专线联网`,
+          `"${line.name}" traffic forcefully paused`,
+        ),
+      )
     } catch (err) {
       const msg = errorDetail(err)
       reportLockEnforcementFailure({
@@ -456,9 +498,14 @@ export const PortPoolWorkspace = ({
         ok: false,
         kind: 'lock_pause_failed',
         exitIp: observedIp,
-        note: `阻断未生效：${msg}`,
+        note: biLocal(`阻断未生效：${msg}`, `Pause not applied: ${msg}`),
       })
-      showNotice.error(`「${line.name}」阻断仍未生效：${msg}`)
+      showNotice.error(
+        biLocal(
+          `「${line.name}」阻断仍未生效：${msg}`,
+          `"${line.name}" pause still failed: ${msg}`,
+        ),
+      )
     } finally {
       setRetryingLockLineId(null)
     }
@@ -466,16 +513,31 @@ export const PortPoolWorkspace = ({
 
   const handleBatchAuditPool = async () => {
     if (dirty) {
-      showNotice.warning('请先点击右上角「保存并应用」后再批量体检端口池')
+      showNotice.warning(
+        biLocal(
+          '请先点击右上角「保存并应用」后再批量体检端口池',
+          'Click "Save & Apply" first before batch-probing the port pool',
+        ),
+      )
       return
     }
     if (!config.enabled) {
-      showNotice.warning('请先开启并保存固定专线总控，再批量体检端口池')
+      showNotice.warning(
+        biLocal(
+          '请先开启并保存固定专线总控，再批量体检端口池',
+          'Enable and save the Fixed IP master switch before batch-probing',
+        ),
+      )
       return
     }
     const targets = allLines.filter((l) => l.enabled && isLineConfigured(l))
     if (!targets.length) {
-      showNotice.warning('暂无已启用且配置完整的专线可检测')
+      showNotice.warning(
+        biLocal(
+          '暂无已启用且配置完整的专线可检测',
+          'No enabled and fully configured lines to probe',
+        ),
+      )
       return
     }
     setBatchProgress({ done: 0, total: targets.length })
@@ -541,7 +603,10 @@ export const PortPoolWorkspace = ({
                 latencyMs: exitLatencyMs,
                 exitIp: report.exitIntel.exitIp,
                 note: lockEval.violated
-                  ? `${lockEval.reason}（正在等待内核确认暂停）`
+                  ? biLocal(
+                      `${lockEval.reason}（正在等待内核确认暂停）`,
+                      `${lockEval.reason} (waiting for core pause confirmation)`,
+                    )
                   : undefined,
               })
               pendingLockChecks.push({
@@ -563,7 +628,8 @@ export const PortPoolWorkspace = ({
             }
           } else {
             failedCount++
-            const reason = report.summary || '未能获取出口 IP'
+            const reason =
+              report.summary || biLocal('未能获取出口 IP', 'Failed to obtain exit IP')
             nextErrors[line.id] = reason
             recordLineHealthSample(line.id, {
               probeId,
@@ -633,6 +699,7 @@ export const PortPoolWorkspace = ({
             await updateFixedIpLockPause({
               profileId: line.id,
               paused: false,
+              expectedPausedAt: existingPause.pausedAt,
             })
           }
         } catch (err) {
@@ -657,7 +724,7 @@ export const PortPoolWorkspace = ({
               kind: 'lock_pause_failed',
               latencyMs,
               exitIp: liveSample.exitIp,
-              note: `阻断未生效：${msg}`,
+              note: biLocal(`阻断未生效：${msg}`, `Pause not applied: ${msg}`),
             })
           }
         }
@@ -668,21 +735,38 @@ export const PortPoolWorkspace = ({
     setBatchProgress(null)
     if (enforcementFailedCount > 0) {
       showNotice.error(
-        `批量体检发现 ${enforcementFailedCount} 条专线出口偏离但阻断未生效，已移出已验清单，请立即点击重试阻断`,
+        biLocal(
+          `批量体检发现 ${enforcementFailedCount} 条专线出口偏离但阻断未生效，已移出已验清单，请立即点击重试阻断`,
+          `Batch audit found ${enforcementFailedCount} line(s) whose exit drifted but pause failed; removed from verified export. Retry pause immediately.`,
+        ),
       )
     } else if (failedCount > 0 || lockPausedCount > 0 || lockUnverifiedCount > 0) {
       const issues = [
-        lockPausedCount > 0 ? `${lockPausedCount} 条锁定暂停` : '',
-        lockUnverifiedCount > 0 ? `${lockUnverifiedCount} 条地区待核实` : '',
-        failedCount > 0 ? `${failedCount} 条不可用` : '',
+        lockPausedCount > 0
+          ? biLocal(`${lockPausedCount} 条锁定暂停`, `${lockPausedCount} lock paused`)
+          : '',
+        lockUnverifiedCount > 0
+          ? biLocal(`${lockUnverifiedCount} 条地区待核实`, `${lockUnverifiedCount} region unverified`)
+          : '',
+        failedCount > 0
+          ? biLocal(`${failedCount} 条不可用`, `${failedCount} failed`)
+          : '',
       ]
         .filter(Boolean)
-        .join('、')
+        .join(biLocal('、', ', '))
       showNotice.warning(
-        `批量体检完成：${issues}，异常线路已移出已验清单`,
+        biLocal(
+          `批量体检完成：${issues}，异常线路已移出已验清单`,
+          `Batch audit complete: ${issues}; affected lines excluded from verified export`,
+        ),
       )
     } else {
-      showNotice.success(`已完成全部 ${targets.length} 条端口的出口纯净度与重复检测`)
+      showNotice.success(
+        biLocal(
+          `已完成全部 ${targets.length} 条端口的出口纯净度与重复检测`,
+          `Completed exit purity & duplicate checks for all ${targets.length} port(s)`,
+        ),
+      )
     }
   }
 
@@ -695,49 +779,45 @@ export const PortPoolWorkspace = ({
         auditSummary,
       )
       if (saved) {
-        showNotice.success('已保存脱敏端口池购买验收单 PNG')
+        showNotice.success(
+          biLocal(
+            '已保存脱敏端口池购买验收单 PNG',
+            'Saved redacted port-pool acceptance report PNG',
+          ),
+        )
       }
     } catch (err) {
-      showNotice.error(`导出验收单失败：${errorDetail(err)}`)
+      showNotice.error(
+        biLocal(
+          `导出验收单失败：${errorDetail(err)}`,
+          `Failed to export acceptance report: ${errorDetail(err)}`,
+        ),
+      )
     } finally {
       setExportingReport(false)
     }
   }
 
-  const quickFingerprintRaw = useMemo(() => {
-    return exportableLines
-      .map((line) => {
-        const user = line.localPortUsername?.trim() ?? ''
-        const pass = line.localPortPassword ?? ''
-        return user && pass
-          ? `127.0.0.1:${line.localPort}:${user}:${pass}`
-          : `127.0.0.1:${line.localPort}`
-      })
-      .join('\n')
-  }, [exportableLines])
-
-  const quickFingerprintPreview = useMemo(() => {
-    if (showExportPasswords) return quickFingerprintRaw
-    return exportableLines
-      .map((line) => {
-        const user = line.localPortUsername?.trim() ?? ''
-        const pass = line.localPortPassword ?? ''
-        return user && pass
-          ? `127.0.0.1:${line.localPort}:${user}:••••••`
-          : `127.0.0.1:${line.localPort}`
-      })
-      .join('\n')
-  }, [exportableLines, quickFingerprintRaw, showExportPasswords])
-
-  const hasExportPasswords = useMemo(
+  const exportFormatted = useMemo(
     () =>
-      exportableLines.some(
-        (line) =>
-          Boolean(line.localPortUsername?.trim()) &&
-          Boolean(line.localPortPassword),
-      ),
-    [exportableLines],
+      formatPortPoolExport({
+        lines: exportableLines,
+        credentialMode: exportCredentialMode,
+        showPasswords: showExportPasswords,
+        masterEnabled: config.enabled,
+        auditSummary,
+      }),
+    [
+      exportableLines,
+      exportCredentialMode,
+      showExportPasswords,
+      config.enabled,
+      auditSummary,
+    ],
   )
+  const quickFingerprintRaw = exportFormatted.raw
+  const quickFingerprintPreview = exportFormatted.preview
+  const hasExportPasswords = exportFormatted.includesPasswords
 
   const handleToggleLine = (line: FixedIpRouteProfile, checked: boolean) => {
     if (line.id === 'main') {
@@ -784,62 +864,93 @@ export const PortPoolWorkspace = ({
   }
 
   const copyLineEndpoint = (line: FixedIpRouteProfile) => {
-    const auth =
-      line.localPortUsername?.trim() && line.localPortPassword
-        ? `${encodeURIComponent(line.localPortUsername.trim())}:${encodeURIComponent(line.localPortPassword)}@`
-        : ''
+    const hasLocalAuth = Boolean(
+      line.localPortUsername?.trim() && line.localPortPassword,
+    )
+    const auth = hasLocalAuth
+      ? `${encodeURIComponent(line.localPortUsername!.trim())}:${encodeURIComponent(line.localPortPassword!)}@`
+      : ''
     if (line.localPort) {
       const host =
         line.localPortAllowLan && primaryLanIp ? primaryLanIp : '127.0.0.1'
       const uri = `socks5://${auth}${host}:${line.localPort}`
-      void writeText(uri).then(() => showNotice.success(`已复制 ${uri}`))
+      void writeText(uri).then(() =>
+        showNotice.success(
+          formatCopiedEndpointNotice({
+            scheme: 'socks5',
+            host,
+            port: line.localPort,
+            hasAuth: hasLocalAuth,
+            lineName: line.name,
+          }),
+        ),
+      )
       return
     }
     if (line.residential.server.trim()) {
-      const resAuth = line.residential.username?.trim()
-        ? `${encodeURIComponent(line.residential.username.trim())}:${encodeURIComponent(line.residential.password ?? '')}@`
+      const hasResAuth = Boolean(line.residential.username?.trim())
+      const resAuth = hasResAuth
+        ? `${encodeURIComponent(line.residential.username!.trim())}:${encodeURIComponent(line.residential.password ?? '')}@`
         : ''
       const uri = `${line.residential.proxyType}://${resAuth}${line.residential.server.trim()}:${line.residential.port}`
-      void writeText(uri).then(() => showNotice.success('已复制住宅代理地址'))
+      void writeText(uri).then(() =>
+        showNotice.success(
+          formatCopiedEndpointNotice({
+            hasAuth: hasResAuth,
+            lineName: line.name,
+          }),
+        ),
+      )
     }
   }
 
   const handleQuickCsvExport = async () => {
     if (!exportableLines.length) {
-      showNotice.warning('暂无可导出的独立端口')
+      showNotice.warning(
+        biLocal(
+          '当前导出范围内暂无可导出的独立端口',
+          'No exportable dedicated ports in the current export scope',
+        ),
+      )
       return
     }
-    const header =
-      'name,protocol,host,port,username,password,residential_server'
-    const esc = (v: string) =>
-      /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
-    const csv = [
-      header,
-      ...exportableLines.map((line) =>
-        [
-          line.name,
-          'socks5',
-          '127.0.0.1',
-          String(line.localPort),
-          line.localPortUsername?.trim() ?? '',
-          line.localPortPassword ?? '',
-          `${line.residential.server}:${line.residential.port}`,
-        ]
-          .map(esc)
-          .join(','),
-      ),
-    ].join('\n')
+    const csv = exportFormatted.csv
     try {
       const path = await saveDialog({
-        defaultPath: 'anchor-ip-port-pool.csv',
+        defaultPath:
+          exportCredentialMode === 'sanitized'
+            ? 'anchor-ip-port-pool-sanitized.csv'
+            : 'anchor-ip-port-pool-credentials.csv',
         filters: [{ name: 'CSV File', extensions: ['csv'] }],
       })
       if (path) {
         await writeTextFile(path, csv)
-        showNotice.success(`已导出 ${exportableLines.length} 条端口到 CSV`)
+        showNotice.success(
+          biLocal(
+            `已导出 ${exportableLines.length} 条端口到 CSV（${
+              exportCredentialMode === 'sanitized'
+                ? '脱敏无密码'
+                : hasExportPasswords
+                  ? '含明文密码'
+                  : '无密码'
+            }）`,
+            `Exported ${exportableLines.length} port(s) to CSV (${
+              exportCredentialMode === 'sanitized'
+                ? 'sanitized, no passwords'
+                : hasExportPasswords
+                  ? 'with plaintext passwords'
+                  : 'no passwords'
+            })`,
+          ),
+        )
       }
     } catch (err) {
-      showNotice.error(`导出 CSV 失败：${errorDetail(err)}`)
+      showNotice.error(
+        biLocal(
+          `导出 CSV 失败：${errorDetail(err)}`,
+          `CSV export failed: ${errorDetail(err)}`,
+        ),
+      )
     }
   }
 
@@ -848,7 +959,12 @@ export const PortPoolWorkspace = ({
       const text = await readText()
       const parsed = parseProxyEndpointString(text)
       if (!parsed) {
-        showNotice.error('未能识别剪贴板内容，支持 IP:端口:用户:密码 或 socks5:// 链接')
+        showNotice.error(
+          biLocal(
+            '未能识别剪贴板内容，支持 IP:端口:用户:密码 或 socks5:// 链接',
+            'Could not parse clipboard text; supports IP:Port:User:Pass or socks5:// URI',
+          ),
+        )
         return
       }
       handleUpdateExtra(id, (prev) => ({
@@ -862,9 +978,14 @@ export const PortPoolWorkspace = ({
           password: parsed.password ?? '',
         },
       }))
-      showNotice.success(`已解析并填充住宅代理：${parsed.server}:${parsed.port}`)
+      showNotice.success(
+        biLocal(
+          `已解析并填充住宅代理：${parsed.server}:${parsed.port}`,
+          `Parsed residential proxy: ${parsed.server}:${parsed.port}`,
+        ),
+      )
     } catch {
-      showNotice.error('读取剪贴板失败')
+      showNotice.error(biLocal('读取剪贴板失败', 'Failed to read clipboard'))
     }
   }
 
@@ -915,8 +1036,8 @@ export const PortPoolWorkspace = ({
     }
     return selectedLine.residential.server.trim()
       ? `${selectedLine.residential.proxyType}://${selectedLine.residential.server.trim()}:${selectedLine.residential.port}`
-      : '尚未配置代理地址'
-  }, [primaryLanIp, selectedLine])
+      : biLocal('尚未配置代理地址', 'Proxy endpoint not configured')
+  }, [biLocal, primaryLanIp, selectedLine])
 
   const totalIssueCount =
     auditSummary.failedCount +
@@ -929,17 +1050,19 @@ export const PortPoolWorkspace = ({
       {/* Compact single-line KPI summary on <=640px narrow viewports so port rows appear above the fold */}
       <div className="port-pool-narrow-summary">
         {!config.enabled ? (
-          <span className="v2-badge v2-badge-amber">总控已关 · 0 监听</span>
+          <span className="v2-badge v2-badge-amber">
+            {biLocal('总控已关 · 0 监听', 'Master Off · 0 Listening')}
+          </span>
         ) : totalIssueCount > 0 ? (
           <span className="v2-badge v2-badge-rose">
-            {totalIssueCount} 项异常/暂停
+            {biLocal(`${totalIssueCount} 项异常/暂停`, `${totalIssueCount} Issue(s)`)}
           </span>
         ) : (
           <span className="v2-badge v2-badge-emerald">
-            {auditSummary.uniqueExitCount} 独立出口
+            {biLocal(`${auditSummary.uniqueExitCount} 独立出口`, `${auditSummary.uniqueExitCount} Unique Exits`)}
           </span>
         )}
-        <span>{activePortsCount} 端口运行</span>
+        <span>{biLocal(`${activePortsCount} 端口运行`, `${activePortsCount} Active Port(s)`)}</span>
         {primaryLanIp && <span>LAN {primaryLanIp}</span>}
       </div>
 
@@ -947,7 +1070,7 @@ export const PortPoolWorkspace = ({
       <div className="v2-kpi-grid port-pool-kpi-grid">
         <div className="v2-kpi-card">
           <div className="v2-kpi-label">
-            <span>运行中独立端口</span>
+            <span>{biLocal('运行中独立端口', 'Active Dedicated Ports')}</span>
             <span
               className={
                 activePortsCount > 0
@@ -955,7 +1078,9 @@ export const PortPoolWorkspace = ({
                   : 'v2-badge v2-badge-amber'
               }
             >
-              {config.enabled ? '总控已启' : '总控已关 · 未监听'}
+              {config.enabled
+                ? biLocal('总控已启', 'Master On')
+                : biLocal('总控已关 · 未监听', 'Master Off · Stopped')}
             </span>
           </div>
           <div className="v2-kpi-value">{activePortsCount}</div>
@@ -967,26 +1092,34 @@ export const PortPoolWorkspace = ({
           onClick={() => {
             if (primaryLanIp) {
               void writeText(primaryLanIp).then(() =>
-                showNotice.success(`已复制本机局域网 IP：${primaryLanIp}`),
+                showNotice.success(
+                  biLocal(
+                    `已复制本机局域网 IP：${primaryLanIp}`,
+                    `Copied local LAN IP: ${primaryLanIp}`,
+                  ),
+                ),
               )
             }
           }}
         >
           <div className="v2-kpi-label">
-            <span>局域网共享（ProxyCat）</span>
+            <span>{biLocal('局域网共享（ProxyCat）', 'LAN Sharing')}</span>
             <span className="v2-badge v2-badge-cyan">
               <LanRounded sx={{ fontSize: 12 }} />
-              {primaryLanIp ? '点击复制 IP' : '本机仅回环'}
+              {primaryLanIp
+                ? biLocal('点击复制 IP', 'Click to Copy')
+                : biLocal('本机仅回环', 'Loopback Only')}
             </span>
           </div>
           <div className="v2-kpi-value" style={{ fontSize: 18 }}>
-            {lanPortsCount} 端口{primaryLanIp ? ` · ${primaryLanIp}` : ''}
+            {biLocal(`${lanPortsCount} 端口`, `${lanPortsCount} Port(s)`)}
+            {primaryLanIp ? ` · ${primaryLanIp}` : ''}
           </div>
         </div>
 
         <div className="v2-kpi-card">
           <div className="v2-kpi-label">
-            <span>独立出口与稳定度</span>
+            <span>{biLocal('独立出口与稳定度', 'Unique Exits & Stability')}</span>
             <span
               className={
                 !config.enabled
@@ -1006,33 +1139,57 @@ export const PortPoolWorkspace = ({
               }
             >
               {!config.enabled
-                ? '总控关闭 · 未监听'
+                ? biLocal('总控关闭 · 未监听', 'Master Off · Stopped')
                 : auditSummary.lockIssueCount > 0
-                  ? `${auditSummary.lockIssueCount} 条锁定异常`
+                  ? biLocal(
+                      `${auditSummary.lockIssueCount} 条锁定异常`,
+                      `${auditSummary.lockIssueCount} Lock Alert(s)`,
+                    )
                   : auditSummary.duplicateGroupCount > 0
-                    ? `${auditSummary.duplicateGroupCount} 组重复出口`
+                    ? biLocal(
+                        `${auditSummary.duplicateGroupCount} 组重复出口`,
+                        `${auditSummary.duplicateGroupCount} Dup Group(s)`,
+                      )
                     : auditSummary.lockPausedCount > 0
-                      ? `${auditSummary.lockPausedCount} 条锁定暂停`
+                      ? biLocal(
+                          `${auditSummary.lockPausedCount} 条锁定暂停`,
+                          `${auditSummary.lockPausedCount} Lock Paused`,
+                        )
                       : auditSummary.failedCount > 0
-                        ? `${auditSummary.failedCount} 条不可用`
+                        ? biLocal(
+                            `${auditSummary.failedCount} 条不可用`,
+                            `${auditSummary.failedCount} Failed`,
+                          )
                         : auditSummary.driftedCount > 0
-                          ? `${auditSummary.driftedCount} 条有变化`
+                          ? biLocal(
+                              `${auditSummary.driftedCount} 条有变化`,
+                              `${auditSummary.driftedCount} Drifted`,
+                            )
                           : auditSummary.tested === 0
-                            ? '尚未检测'
+                            ? biLocal('尚未检测', 'Not Probed')
                             : auditSummary.stableCount === auditSummary.tested
-                              ? '观察期内稳定'
-                              : `${auditSummary.observingCount} 条观察中`}
+                              ? biLocal('观察期内稳定', 'Stable in Window')
+                              : biLocal(
+                                  `${auditSummary.observingCount} 条观察中`,
+                                  `${auditSummary.observingCount} Observing`,
+                                )}
             </span>
           </div>
           <div className="v2-kpi-value" style={{ fontSize: 18 }}>
-            {auditSummary.uniqueExitCount} 独立出口 · {auditSummary.stableCount} 稳定 / {auditSummary.total}
+            {biLocal(
+              `${auditSummary.uniqueExitCount} 独立出口 · ${auditSummary.stableCount} 稳定 / ${auditSummary.total}`,
+              `${auditSummary.uniqueExitCount} Unique · ${auditSummary.stableCount} Stable / ${auditSummary.total}`,
+            )}
           </div>
         </div>
       </div>
 
       {!config.enabled && (
         <Alert severity="warning" sx={{ py: 0.4, borderRadius: 2 }}>
-          全部专线总控当前已关闭，本地独立端口均处于「未监听」状态（仅展示已保存配置与历史检测）。开启右上角「全部专线」并保存后即可恢复监听与扫码接入。
+          {biLocal(
+            '全部专线总控当前已关闭，本地独立端口均处于「未监听」状态（仅展示已保存配置与历史检测）。开启右上角「全部专线」并保存后即可恢复监听与扫码接入。',
+            'The Fixed IP master switch is off; local dedicated ports are not listening (showing saved configs and cached checks). Turn on the master switch and save to resume listening.',
+          )}
         </Alert>
       )}
 
@@ -1062,25 +1219,39 @@ export const PortPoolWorkspace = ({
                   if (target) void handleRetryPauseForLine(target)
                 }}
               >
-                {retryingLockLineId ? '正在重试…' : '立即重试阻断'}
+                {retryingLockLineId
+                  ? biLocal('正在重试…', 'Retrying…')
+                  : biLocal('立即重试阻断', 'Retry Pause Now')}
               </Button>
             ) : undefined
           }
         >
-          检测到 {lockIssueLines.length} 条专线存在锁定异常（
-          {lockIssueLines
-            .map((l) => {
-              const st = auditSummary.byLineId[l.id]?.state
-              const tag =
-                st === 'lock_enforcement_failed'
-                  ? '阻断未生效'
-                  : st === 'lock_mismatch'
-                    ? '出口不符'
-                    : '地区待核实'
-              return `${l.name}：${tag}`
-            })
-            .join('；')}
-          ），已自动移出「仅独立已验」导出清单。
+          {biLocal(
+            `检测到 ${lockIssueLines.length} 条专线存在锁定异常（${lockIssueLines
+              .map((l) => {
+                const st = auditSummary.byLineId[l.id]?.state
+                const tag =
+                  st === 'lock_enforcement_failed'
+                    ? '阻断未生效'
+                    : st === 'lock_mismatch'
+                      ? '出口不符'
+                      : '地区待核实'
+                return `${l.name}：${tag}`
+              })
+              .join('；')}），已自动移出「仅独立已验」导出清单。`,
+            `${lockIssueLines.length} line(s) have lock alerts (${lockIssueLines
+              .map((l) => {
+                const st = auditSummary.byLineId[l.id]?.state
+                const tag =
+                  st === 'lock_enforcement_failed'
+                    ? 'Pause failed'
+                    : st === 'lock_mismatch'
+                      ? 'Exit drift'
+                      : 'Region unverified'
+                return `${l.name}: ${tag}`
+              })
+              .join('; ')}) and were excluded from Verified Unique export.`,
+          )}
         </Alert>
       )}
 
@@ -1096,7 +1267,10 @@ export const PortPoolWorkspace = ({
         }}
       >
         <Typography variant="body2" color="text.secondary">
-          为 AdsPower / 比特浏览器 / 手机局域网分配一账号一端口，支持一键批量验重、五项纯净度与脱敏验收单导出。
+          {biLocal(
+            '为 AdsPower / 比特浏览器 / 手机局域网分配一账号一端口，支持一键批量验重、五项纯净度与脱敏验收单导出。',
+            'Assign one dedicated port per AdsPower / BitBrowser profile or LAN device, with one-click duplicate checks, purity scoring, and redacted PNG reports.',
+          )}
         </Typography>
         <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button
@@ -1105,7 +1279,7 @@ export const PortPoolWorkspace = ({
             startIcon={<PlaylistAddRounded />}
             onClick={onOpenBatchImport}
           >
-            + 批量粘贴住宅 IP
+            {biLocal('+ 批量粘贴住宅 IP', '+ Batch Import IPs')}
           </Button>
           <Button
             size="small"
@@ -1116,8 +1290,11 @@ export const PortPoolWorkspace = ({
             onClick={() => void handleBatchAuditPool()}
           >
             {batchProgress
-              ? `批量体检 ${batchProgress.done}/${batchProgress.total}`
-              : '一键体检全部端口'}
+              ? biLocal(
+                  `批量体检 ${batchProgress.done}/${batchProgress.total}`,
+                  `Probing ${batchProgress.done}/${batchProgress.total}`,
+                )
+              : biLocal('一键体检全部端口', 'Audit All Ports')}
           </Button>
           <Button
             size="small"
@@ -1126,7 +1303,7 @@ export const PortPoolWorkspace = ({
             startIcon={<ImageOutlined fontSize="small" />}
             onClick={() => void handleExportAcceptancePng()}
           >
-            验收单 PNG
+            {biLocal('验收单 PNG', 'Report PNG')}
           </Button>
           <Button
             size="small"
@@ -1135,13 +1312,20 @@ export const PortPoolWorkspace = ({
             onClick={() =>
               onOpenBatchExport({
                 verifiedOnly: exportVerifiedOnly,
-                allowedLineIds: exportVerifiedOnly
-                  ? exportableLines.map((l) => l.id)
-                  : undefined,
+                allowedLineIds: exportableLines.map((l) => l.id),
+                scopeLabel:
+                  exportScope === 'selected'
+                    ? biLocal('仅已勾选专线', 'Selected lines only')
+                    : exportScope === 'filtered'
+                      ? biLocal('当前筛选结果', 'Current filtered view')
+                      : biLocal('全部已启用端口', 'All enabled ports'),
               })
             }
           >
-            导出清单
+            {biLocal(
+              `导出清单 (${exportableLines.length})`,
+              `Export Modal (${exportableLines.length})`,
+            )}
           </Button>
           <Button
             size="small"
@@ -1149,7 +1333,7 @@ export const PortPoolWorkspace = ({
             startIcon={<AddRounded />}
             onClick={handleAddSingle}
           >
-            单条
+            {biLocal('单条', 'Add Line')}
           </Button>
         </Stack>
       </Stack>
@@ -1188,33 +1372,57 @@ export const PortPoolWorkspace = ({
               >
                 <Typography variant="caption" sx={{ fontWeight: 700 }} color="text.secondary">
                   {!config.enabled
-                    ? `总控已关闭 · 0 条监听中（共 ${auditSummary.total} 条配置）`
-                    : `${auditSummary.total} 条专线 · ${auditSummary.available} 条可用 · ${auditSummary.uniqueExitCount} 个独立出口`}
+                    ? biLocal(
+                        `总控已关闭 · 0 条监听中（共 ${auditSummary.total} 条配置）`,
+                        `Master off · 0 listening (${auditSummary.total} configured)`,
+                      )
+                    : biLocal(
+                        `${auditSummary.total} 条专线 · ${auditSummary.available} 条可用 · ${auditSummary.uniqueExitCount} 个独立出口`,
+                        `${auditSummary.total} line(s) · ${auditSummary.available} available · ${auditSummary.uniqueExitCount} unique exit(s)`,
+                      )}
                   {config.enabled && auditSummary.duplicateGroupCount > 0
-                    ? ` · ${auditSummary.duplicateGroupCount} 组重复`
+                    ? biLocal(
+                        ` · ${auditSummary.duplicateGroupCount} 组重复`,
+                        ` · ${auditSummary.duplicateGroupCount} dup group(s)`,
+                      )
                     : ''}
                   {config.enabled &&
                   auditSummary.failedCount +
                     auditSummary.lockPausedCount +
                     auditSummary.lockIssueCount >
                     0
-                    ? ` · ${auditSummary.failedCount + auditSummary.lockPausedCount + auditSummary.lockIssueCount} 条异常`
+                    ? biLocal(
+                        ` · ${auditSummary.failedCount + auditSummary.lockPausedCount + auditSummary.lockIssueCount} 条异常`,
+                        ` · ${auditSummary.failedCount + auditSummary.lockPausedCount + auditSummary.lockIssueCount} issue(s)`,
+                      )
                     : ''}
                 </Typography>
                 <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
                   {(
                     [
-                      ['all', `全部 (${auditSummary.total})`],
+                      ['all', biLocal(`全部 (${auditSummary.total})`, `All (${auditSummary.total})`)],
                       [
                         'independent',
-                        `独立可用 (${auditSummary.available - auditSummary.duplicateLineCount})`,
+                        biLocal(
+                          `独立可用 (${auditSummary.available - auditSummary.duplicateLineCount})`,
+                          `Unique OK (${auditSummary.available - auditSummary.duplicateLineCount})`,
+                        ),
                       ],
-                      ['duplicate', `重复出口 (${auditSummary.duplicateLineCount})`],
+                      [
+                        'duplicate',
+                        biLocal(
+                          `重复出口 (${auditSummary.duplicateLineCount})`,
+                          `Duplicate (${auditSummary.duplicateLineCount})`,
+                        ),
+                      ],
                       ...(auditSummary.lockIssueCount > 0
                         ? ([
                             [
                               'lock_issue',
-                              `锁定异常 (${auditSummary.lockIssueCount})`,
+                              biLocal(
+                                `锁定异常 (${auditSummary.lockIssueCount})`,
+                                `Lock Alert (${auditSummary.lockIssueCount})`,
+                              ),
                             ],
                           ] as const)
                         : []),
@@ -1222,12 +1430,27 @@ export const PortPoolWorkspace = ({
                         ? ([
                             [
                               'lock_paused',
-                              `锁定暂停 (${auditSummary.lockPausedCount})`,
+                              biLocal(
+                                `锁定暂停 (${auditSummary.lockPausedCount})`,
+                                `Lock Paused (${auditSummary.lockPausedCount})`,
+                              ),
                             ],
                           ] as const)
                         : []),
-                      ['failed', `不可用 (${auditSummary.failedCount})`],
-                      ['untested', `未检测 (${auditSummary.untestedCount})`],
+                      [
+                        'failed',
+                        biLocal(
+                          `不可用 (${auditSummary.failedCount})`,
+                          `Failed (${auditSummary.failedCount})`,
+                        ),
+                      ],
+                      [
+                        'untested',
+                        biLocal(
+                          `未检测 (${auditSummary.untestedCount})`,
+                          `Untested (${auditSummary.untestedCount})`,
+                        ),
+                      ],
                     ] as const
                   ).map(([key, label]) => (
                     <Chip
@@ -1256,7 +1479,10 @@ export const PortPoolWorkspace = ({
               <TextField
                 size="small"
                 fullWidth
-                placeholder="搜索端口、专线名称、地区或出口 IP…"
+                placeholder={biLocal(
+                  '搜索端口、专线名称、地区或出口 IP…',
+                  'Search port, line name, region, or exit IP…',
+                )}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 slotProps={{
@@ -1280,29 +1506,54 @@ export const PortPoolWorkspace = ({
               >
                 <TableHead>
                   <TableRow>
+                    <TableCell padding="checkbox" sx={{ px: 0.5, width: 34 }}>
+                      <Checkbox
+                        size="small"
+                        disabled={filteredLines.length === 0}
+                        aria-label={biLocal('全选当前筛选专线', 'Select all filtered lines')}
+                        checked={
+                          filteredLines.length > 0 &&
+                          visibleCheckedIds.size === filteredLines.length
+                        }
+                        indeterminate={
+                          visibleCheckedIds.size > 0 &&
+                          visibleCheckedIds.size < filteredLines.length
+                        }
+                        onChange={(e) => {
+                          const { nextCheckedIds, nextScope } =
+                            applyPortPoolSelectAll({
+                              filteredLineIds: filteredLines.map((l) => l.id),
+                              checked: e.target.checked,
+                              currentScope: exportScope,
+                            })
+                          setCheckedLineIds(nextCheckedIds)
+                          setExportScope(nextScope)
+                        }}
+                      />
+                    </TableCell>
                     <TableCell sx={{ fontWeight: 700, px: 1, width: 58, whiteSpace: 'nowrap' }}>
-                      启用
+                      {biLocal('启用', 'On')}
                     </TableCell>
                     <TableCell sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}>
-                      专线
+                      {biLocal('专线', 'Line')}
                     </TableCell>
                     <TableCell sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}>
-                      端口
+                      {biLocal('端口', 'Port')}
                     </TableCell>
                     <TableCell sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}>
-                      实测出口
+                      {biLocal('实测出口', 'Probed Exit')}
                     </TableCell>
                     <TableCell
                       className="port-pool-col-hide-narrow"
                       sx={{ fontWeight: 700, px: 1, whiteSpace: 'nowrap' }}
                     >
-                      稳定度
+                      {biLocal('稳定度', 'Stability')}
                     </TableCell>
                     <TableCell
                       align="right"
                       sx={{ fontWeight: 700, px: 1, width: 96, whiteSpace: 'nowrap' }}
                     >
-                      操作
+                      {biLocal('操作', 'Actions')}
                     </TableCell>
                   </TableRow>
                 </TableHead>
@@ -1336,19 +1587,46 @@ export const PortPoolWorkspace = ({
                         }}
                       >
                         <TableCell
+                          padding="checkbox"
+                          onClick={(e) => e.stopPropagation()}
+                          sx={{ px: 0.5 }}
+                        >
+                          <Checkbox
+                            size="small"
+                            aria-label={biLocal(`勾选 ${line.name}`, `Select ${line.name}`)}
+                            checked={visibleCheckedIds.has(line.id)}
+                            onChange={(e) => {
+                              const { nextCheckedIds, nextScope } =
+                                applyPortPoolRowCheck({
+                                  visibleCheckedIds,
+                                  lineId: line.id,
+                                  checked: e.target.checked,
+                                  currentScope: exportScope,
+                                })
+                              setCheckedLineIds(nextCheckedIds)
+                              setExportScope(nextScope)
+                            }}
+                          />
+                        </TableCell>
+                        <TableCell
                           onClick={(e) => e.stopPropagation()}
                           sx={{ py: 0.9, px: 1 }}
                         >
                           {isMain ? (
-                            <Tooltip title="主专线跟随顶栏总开关；点击右侧编辑可修改主专线">
+                            <Tooltip
+                              title={biLocal(
+                                '主专线跟随顶栏总开关；点击右侧编辑可修改主专线',
+                                'Primary line follows the top master switch; click Edit on the right to modify',
+                              )}
+                            >
                               <Chip
                                 size="small"
                                 label={
                                   config.enabled && isLineConfigured(line)
-                                    ? '总控开'
+                                    ? biLocal('总控开', 'Master On')
                                     : isLineConfigured(line)
-                                      ? '总控关'
-                                      : '未配置'
+                                      ? biLocal('总控关', 'Master Off')
+                                      : biLocal('未配置', 'Unset')
                                 }
                                 color={
                                   config.enabled && isLineConfigured(line)
@@ -1392,14 +1670,14 @@ export const PortPoolWorkspace = ({
                               }
                             >
                               {line.skipVpsHop
-                                ? '免VPS'
+                                ? biLocal('免VPS', 'No-VPS')
                                 : line.useThreeHop
-                                  ? '三跳'
-                                  : '直连VPS'}
+                                  ? biLocal('三跳', '3-Hop')
+                                  : biLocal('直连VPS', 'Direct VPS')}
                             </span>
                             {isMain && (
                               <span className="v2-badge v2-badge-amber">
-                                主专线
+                                {biLocal('主专线', 'Primary')}
                               </span>
                             )}
                           </Stack>
@@ -1422,11 +1700,20 @@ export const PortPoolWorkspace = ({
                                   size="small"
                                   color={line.localPortAllowLan ? 'primary' : 'default'}
                                   variant="outlined"
-                                  label={line.localPortAllowLan ? 'LAN' : '本机'}
+                                  label={
+                                    line.localPortAllowLan
+                                      ? 'LAN'
+                                      : biLocal('本机', 'Local')
+                                  }
                                   sx={{ height: 17, fontSize: 10 }}
                                 />
                                 {hasAuth && (
-                                  <Tooltip title="已启用端口账密认证">
+                                  <Tooltip
+                                    title={biLocal(
+                                      '已启用端口账密认证',
+                                      'Port authentication enabled',
+                                    )}
+                                  >
                                     <LockOutlined
                                       sx={{ fontSize: 13, color: 'text.secondary' }}
                                     />
@@ -1436,7 +1723,7 @@ export const PortPoolWorkspace = ({
                             </Stack>
                           ) : (
                             <Typography variant="caption" color="text.secondary">
-                              仅规则
+                              {biLocal('仅规则', 'Rule only')}
                             </Typography>
                           )}
                         </TableCell>
@@ -1444,11 +1731,16 @@ export const PortPoolWorkspace = ({
                         <TableCell sx={{ py: 0.9, px: 1, minWidth: 140 }}>
                           {auditRow?.state === 'failed' ? (
                             <Stack spacing={0.25}>
-                              <Tooltip title={auditRow.error || '连接检测失败'}>
+                              <Tooltip
+                                title={
+                                  auditRow.error ||
+                                  biLocal('连接检测失败', 'Connection probe failed')
+                                }
+                              >
                                 <Chip
                                   size="small"
                                   color="error"
-                                  label="不可用"
+                                  label={biLocal('不可用', 'Failed')}
                                   sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
                                 />
                               </Tooltip>
@@ -1496,16 +1788,21 @@ export const PortPoolWorkspace = ({
                                   <Chip
                                     size="small"
                                     variant="outlined"
-                                    label="未监听"
+                                    label={biLocal('未监听', 'Not Listening')}
                                     sx={{ height: 18, fontSize: 10 }}
                                   />
                                 ) : auditRow?.state ===
                                   'lock_enforcement_failed' ? (
-                                  <Tooltip title={auditRow.error || '内核暂停失败，请重试'}>
+                                  <Tooltip
+                                    title={
+                                      auditRow.error ||
+                                      biLocal('内核暂停失败，请重试', 'Core pause failed; click to retry')
+                                    }
+                                  >
                                     <Chip
                                       size="small"
                                       color="error"
-                                      label="阻断未生效"
+                                      label={biLocal('阻断未生效', 'Pause Failed')}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         void handleRetryPauseForLine(line)
@@ -1514,11 +1811,16 @@ export const PortPoolWorkspace = ({
                                     />
                                   </Tooltip>
                                 ) : auditRow?.state === 'lock_mismatch' ? (
-                                  <Tooltip title={auditRow.error || '实测出口与锁定条件不符'}>
+                                  <Tooltip
+                                    title={
+                                      auditRow.error ||
+                                      biLocal('实测出口与锁定条件不符', 'Probed exit mismatched lock policy')
+                                    }
+                                  >
                                     <Chip
                                       size="small"
                                       color="error"
-                                      label="出口不符"
+                                      label={biLocal('出口不符', 'Lock Drift')}
                                       onClick={(e) => {
                                         e.stopPropagation()
                                         void handleRetryPauseForLine(line)
@@ -1527,30 +1829,59 @@ export const PortPoolWorkspace = ({
                                     />
                                   </Tooltip>
                                 ) : auditRow?.state === 'lock_unverified' ? (
-                                  <Tooltip title={auditRow.error || '本次探测未返回地区，待核实'}>
+                                  <Tooltip
+                                    title={
+                                      auditRow.error ||
+                                      biLocal(
+                                        '本次探测未返回地区，待核实',
+                                        'Probe did not return region; verification required',
+                                      )
+                                    }
+                                  >
                                     <Chip
                                       size="small"
                                       variant="outlined"
                                       color="warning"
-                                      label="地区待核实"
+                                      label={biLocal('地区待核实', 'Region Pending')}
                                       sx={{ height: 18, fontSize: 10 }}
                                     />
                                   </Tooltip>
                                 ) : auditRow?.state === 'lock_paused' ? (
-                                  <Chip
-                                    size="small"
-                                    color="error"
-                                    label="锁定暂停"
-                                    sx={{ height: 18, fontSize: 10 }}
-                                  />
-                                ) : auditRow?.state === 'duplicate' ? (
                                   <Tooltip
-                                    title={`与 ${auditRow.duplicatePeerNames.join('、')} 共用同一公网出口`}
+                                    title={biLocal(
+                                      '点击重新双源核验并确认更换出口或恢复专线',
+                                      'Click to run a fresh dual-source probe and swap or resume',
+                                    )}
                                   >
                                     <Chip
                                       size="small"
                                       color="error"
-                                      label={`与 ${auditRow.duplicatePeerNames[0]} 重复`}
+                                      label={
+                                        lockPauses.get(line.id)?.recoveryPending
+                                          ? biLocal('保护待恢复', 'Recovery Pending')
+                                          : biLocal('锁定暂停 · 核验', 'Paused · Verify')
+                                      }
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        setSwapResumeLineId(line.id)
+                                      }}
+                                      sx={{ height: 18, fontSize: 10, cursor: 'pointer' }}
+                                    />
+                                  </Tooltip>
+                                ) : auditRow?.state === 'duplicate' ? (
+                                  <Tooltip
+                                    title={biLocal(
+                                      `与 ${auditRow.duplicatePeerNames.join('、')} 共用同一公网出口`,
+                                      `Shares public exit IP with ${auditRow.duplicatePeerNames.join(', ')}`,
+                                    )}
+                                  >
+                                    <Chip
+                                      size="small"
+                                      color="error"
+                                      label={biLocal(
+                                        `与 ${auditRow.duplicatePeerNames[0]} 重复`,
+                                        `Dup: ${auditRow.duplicatePeerNames[0]}`,
+                                      )}
                                       sx={{ height: 18, fontSize: 10 }}
                                     />
                                   </Tooltip>
@@ -1559,7 +1890,7 @@ export const PortPoolWorkspace = ({
                                     size="small"
                                     variant="outlined"
                                     color="success"
-                                    label="独立"
+                                    label={biLocal('独立', 'Unique')}
                                     sx={{ height: 18, fontSize: 10 }}
                                   />
                                 ) : !purity.confirmed ? (
@@ -1567,7 +1898,7 @@ export const PortPoolWorkspace = ({
                                     size="small"
                                     variant="outlined"
                                     color="warning"
-                                    label="单源待验"
+                                    label={biLocal('单源待验', 'Single Source')}
                                     sx={{ height: 18, fontSize: 10 }}
                                   />
                                 ) : null}
@@ -1585,13 +1916,13 @@ export const PortPoolWorkspace = ({
                               <Chip
                                 size="small"
                                 variant="outlined"
-                                label="待实测"
+                                label={biLocal('待实测', 'Unprobed')}
                                 sx={{ height: 18, fontSize: 10, alignSelf: 'flex-start' }}
                               />
                             </Stack>
                           ) : (
                             <Typography variant="caption" color="warning.main">
-                              待配置住宅 IP
+                              {biLocal('待配置住宅 IP', 'Configure Residential IP')}
                             </Typography>
                           )}
                         </TableCell>
@@ -1600,7 +1931,11 @@ export const PortPoolWorkspace = ({
                           className="port-pool-col-hide-narrow"
                           sx={{ py: 0.9, px: 1, whiteSpace: 'nowrap' }}
                         >
-                          <Tooltip title={stability?.label ?? '尚未检测'}>
+                          <Tooltip
+                            title={
+                              stability?.label ?? biLocal('尚未检测', 'Not Probed')
+                            }
+                          >
                             <Chip
                               size="small"
                               variant={
@@ -1609,7 +1944,10 @@ export const PortPoolWorkspace = ({
                                   : 'outlined'
                               }
                               color={stability?.color ?? 'default'}
-                              label={stability?.shortLabel ?? '尚未检测'}
+                              label={
+                                stability?.shortLabel ??
+                                biLocal('尚未检测', 'Unprobed')
+                              }
                               sx={{ height: 20, fontSize: 10.5, fontWeight: 650 }}
                             />
                           </Tooltip>
@@ -1624,8 +1962,14 @@ export const PortPoolWorkspace = ({
                             <Tooltip
                               title={
                                 config.enabled && isLineConfigured(line)
-                                  ? '实测出口 IP 与五项纯净度'
-                                  : '保存并启用后可实测'
+                                  ? biLocal(
+                                      '实测出口 IP 与五项纯净度',
+                                      'Probe exit IP & 5-point purity',
+                                    )
+                                  : biLocal(
+                                      '保存并启用后可实测',
+                                      'Save and enable line before probing',
+                                    )
                               }
                             >
                               <span>
@@ -1649,7 +1993,7 @@ export const PortPoolWorkspace = ({
                               </span>
                             </Tooltip>
                           )}
-                          <Tooltip title="编辑专线详情">
+                          <Tooltip title={biLocal('编辑专线详情', 'Edit line details')}>
                             <IconButton
                               size="small"
                               onClick={() => {
@@ -1664,10 +2008,10 @@ export const PortPoolWorkspace = ({
                               <EditRounded fontSize="inherit" />
                             </IconButton>
                           </Tooltip>
-                          <Tooltip title="更多操作">
+                          <Tooltip title={biLocal('更多操作', 'More actions')}>
                             <IconButton
                               size="small"
-                              aria-label="更多操作"
+                              aria-label={biLocal('更多操作', 'More actions')}
                               onClick={(e) =>
                                 setRowMenuState({
                                   anchorEl: e.currentTarget,
@@ -1702,7 +2046,9 @@ export const PortPoolWorkspace = ({
                     <ListItemIcon>
                       <ContentCopyRounded fontSize="small" />
                     </ListItemIcon>
-                    <ListItemText>复制代理地址</ListItemText>
+                    <ListItemText>
+                      {biLocal('复制代理地址', 'Copy Proxy Endpoint')}
+                    </ListItemText>
                   </MenuItem>,
                   <MenuItem
                     key="browser"
@@ -1730,7 +2076,9 @@ export const PortPoolWorkspace = ({
                     <ListItemIcon>
                       <OpenInNewRounded fontSize="small" />
                     </ListItemIcon>
-                    <ListItemText>浏览器验证真实出口</ListItemText>
+                    <ListItemText>
+                      {biLocal('浏览器验证真实出口', 'Verify Live Browser Exit')}
+                    </ListItemText>
                   </MenuItem>,
                   <MenuItem
                     key="cli"
@@ -1742,7 +2090,9 @@ export const PortPoolWorkspace = ({
                     <ListItemIcon>
                       <TerminalRounded fontSize="small" />
                     </ListItemIcon>
-                    <ListItemText>终端 / Claude 防封套件</ListItemText>
+                    <ListItemText>
+                      {biLocal('终端 / Claude 防封套件', 'Terminal / Claude Guard')}
+                    </ListItemText>
                   </MenuItem>,
                   <MenuItem
                     key="qr"
@@ -1754,7 +2104,9 @@ export const PortPoolWorkspace = ({
                     <ListItemIcon>
                       <QrCode2Rounded fontSize="small" />
                     </ListItemIcon>
-                    <ListItemText>多设备扫码与覆写导出</ListItemText>
+                    <ListItemText>
+                      {biLocal('多设备扫码与覆写导出', 'Multi-Device QR & Export')}
+                    </ListItemText>
                   </MenuItem>,
                   ...(rowMenuLine.id !== 'main'
                     ? [
@@ -1770,7 +2122,9 @@ export const PortPoolWorkspace = ({
                           <ListItemIcon sx={{ color: 'error.main' }}>
                             <DeleteOutlineRounded fontSize="small" />
                           </ListItemIcon>
-                          <ListItemText>删除此附加专线</ListItemText>
+                          <ListItemText>
+                            {biLocal('删除此附加专线', 'Delete Line')}
+                          </ListItemText>
                         </MenuItem>,
                       ]
                     : []),
@@ -1798,7 +2152,7 @@ export const PortPoolWorkspace = ({
                   sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1 }}
                 >
                   <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
-                    快捷接入 · {selectedLine.name}
+                    {biLocal('快捷接入', 'Quick Access')} · {selectedLine.name}
                   </Typography>
                   <Chip
                     size="small"
@@ -1814,7 +2168,7 @@ export const PortPoolWorkspace = ({
                     color={effectiveQrMode === 'lan' ? 'primary' : 'default'}
                     variant={effectiveQrMode === 'lan' ? 'filled' : 'outlined'}
                     disabled={!canLanQr}
-                    label="同 Wi-Fi 局域网端口"
+                    label={biLocal('同 Wi-Fi 局域网端口', 'Same Wi-Fi LAN Port')}
                     onClick={() => setQrMode('lan')}
                     sx={{ flex: 1 }}
                   />
@@ -1824,7 +2178,7 @@ export const PortPoolWorkspace = ({
                     variant={
                       effectiveQrMode === 'residential' ? 'filled' : 'outlined'
                     }
-                    label="直连住宅节点"
+                    label={biLocal('直连住宅节点', 'Direct Residential')}
                     onClick={() => setQrMode('residential')}
                     sx={{ flex: 1 }}
                   />
@@ -1853,8 +2207,14 @@ export const PortPoolWorkspace = ({
                       sx={{ py: 2, textAlign: 'center' }}
                     >
                       {!config.enabled
-                        ? '总控已关闭，本地端口未监听，暂不提供即时局域网扫码接入'
-                        : '当前专线未启用，启用并保存后可扫码接入'}
+                        ? biLocal(
+                            '总控已关闭，本地端口未监听，暂不提供即时局域网扫码接入',
+                            'Master switch is off; local ports are not listening for LAN QR pairing',
+                          )
+                        : biLocal(
+                            '当前专线未启用，启用并保存后可扫码接入',
+                            'This line is disabled; enable and save to reveal its QR code',
+                          )}
                     </Typography>
                   ) : selectedQrUri ? (
                     qrExpanded ? (
@@ -1874,7 +2234,10 @@ export const PortPoolWorkspace = ({
                           color="text.secondary"
                           sx={{ mt: 0.75 }}
                         >
-                          iPhone 小火箭扫码即可接入同出口（二维码含连接凭据）
+                          {biLocal(
+                            'iPhone 小火箭扫码即可接入同出口（二维码含连接凭据）',
+                            'Scan with Shadowrocket on iOS to share this exit (QR contains credentials)',
+                          )}
                         </Typography>
                         <Button
                           size="small"
@@ -1882,7 +2245,7 @@ export const PortPoolWorkspace = ({
                           onClick={() => setQrExpanded(false)}
                           sx={{ mt: 0.25, fontSize: 11.5 }}
                         >
-                          收起二维码
+                          {biLocal('收起二维码', 'Hide QR Code')}
                         </Button>
                       </>
                     ) : (
@@ -1893,16 +2256,22 @@ export const PortPoolWorkspace = ({
                           startIcon={<QrCode2Rounded fontSize="small" />}
                           onClick={() => setQrExpanded(true)}
                         >
-                          展开小火箭扫码二维码
+                          {biLocal('展开小火箭扫码二维码', 'Show Shadowrocket QR')}
                         </Button>
                         <Typography variant="caption" color="text.secondary">
-                          默认收起，避免演示或截图时带出连接凭据
+                          {biLocal(
+                            '默认收起，避免演示或截图时带出连接凭据',
+                            'Hidden by default to protect credentials during screen sharing',
+                          )}
                         </Typography>
                       </Stack>
                     )
                   ) : (
                     <Typography variant="caption" color="text.secondary" sx={{ py: 3 }}>
-                      填写住宅代理地址后自动生成扫码二维码
+                      {biLocal(
+                        '填写住宅代理地址后自动生成扫码二维码',
+                        'Enter a residential proxy endpoint to generate a QR code',
+                      )}
                     </Typography>
                   )}
                 </Box>
@@ -1930,7 +2299,7 @@ export const PortPoolWorkspace = ({
                     }}
                   >
                     {!config.enabled
-                      ? `${selectedEndpointText}（未监听）`
+                      ? `${selectedEndpointText}${biLocal('（未监听）', ' (Stopped)')}`
                       : selectedEndpointText}
                   </Typography>
                   <IconButton
@@ -1949,22 +2318,30 @@ export const PortPoolWorkspace = ({
                   >
                     <Typography variant="caption" sx={{ fontWeight: 700 }}>
                       {!config.enabled && !exportVerifiedOnly
-                        ? '预配置清单（端口未监听）'
-                        : '指纹浏览器批量导出（AdsPower / 比特）'}
+                        ? biLocal('预配置清单（端口未监听）', 'Pre-Configured List (Stopped)')
+                        : biLocal(
+                            '指纹浏览器批量导出（AdsPower / 比特）',
+                            'Browser Batch Export (AdsPower / BitBrowser)',
+                          )}
                     </Typography>
                     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
                       {hasExportPasswords && (
                         <Tooltip
                           title={
                             showExportPasswords
-                              ? '隐藏预览中的密码'
-                              : '临时显示完整密码（15 秒后自动遮挡）'
+                              ? biLocal('隐藏预览中的密码', 'Mask passwords in preview')
+                              : biLocal(
+                                  '临时显示完整密码（15 秒后自动遮挡）',
+                                  'Temporarily reveal passwords (auto-masks in 15s)',
+                                )
                           }
                         >
                           <IconButton
                             size="small"
                             aria-label={
-                              showExportPasswords ? '隐藏预览密码' : '显示预览密码'
+                              showExportPasswords
+                                ? biLocal('隐藏预览密码', 'Mask preview passwords')
+                                : biLocal('显示预览密码', 'Show preview passwords')
                             }
                             onClick={() =>
                               setShowExportPasswords((prev) => !prev)
@@ -1990,11 +2367,76 @@ export const PortPoolWorkspace = ({
                         }
                         label={
                           <Typography variant="caption" color="text.secondary">
-                            仅独立已验
+                            {biLocal('仅独立已验', 'Verified Unique Only')}
                           </Typography>
                         }
                       />
                     </Stack>
+                  </Stack>
+                  <Stack
+                    direction="row"
+                    spacing={0.5}
+                    useFlexGap
+                    sx={{ mb: 0.6, flexWrap: 'wrap', alignItems: 'center' }}
+                  >
+                    {(
+                      [
+                        [
+                          'filtered',
+                          biLocal(
+                            `当前筛选 (${filteredLines.length})`,
+                            `Filtered (${filteredLines.length})`,
+                          ),
+                        ],
+                        [
+                          'selected',
+                          biLocal(
+                            `已勾选 (${visibleCheckedIds.size})`,
+                            `Selected (${visibleCheckedIds.size})`,
+                          ),
+                        ],
+                        [
+                          'all',
+                          biLocal(`全池 (${allLines.length})`, `All (${allLines.length})`),
+                        ],
+                      ] as const
+                    ).map(([scopeKey, label]) => (
+                      <Chip
+                        key={scopeKey}
+                        size="small"
+                        label={label}
+                        color={exportScope === scopeKey ? 'primary' : 'default'}
+                        variant={exportScope === scopeKey ? 'filled' : 'outlined'}
+                        onClick={() => setExportScope(scopeKey)}
+                        sx={{ height: 22, fontSize: 11 }}
+                      />
+                    ))}
+                  </Stack>
+                  <Stack
+                    direction="row"
+                    spacing={0.5}
+                    useFlexGap
+                    sx={{ mb: 0.6, flexWrap: 'wrap', alignItems: 'center' }}
+                  >
+                    <Chip
+                      size="small"
+                      label={biLocal('脱敏清单（不含密码）', 'Sanitized (No Passwords)')}
+                      color={exportCredentialMode === 'sanitized' ? 'success' : 'default'}
+                      variant={exportCredentialMode === 'sanitized' ? 'filled' : 'outlined'}
+                      onClick={() => setExportCredentialMode('sanitized')}
+                      sx={{ height: 22, fontSize: 11 }}
+                    />
+                    <Chip
+                      size="small"
+                      label={biLocal(
+                        '含凭据导入（AdsPower/比特）',
+                        'With Credentials (AdsPower)',
+                      )}
+                      color={exportCredentialMode === 'credentials' ? 'warning' : 'default'}
+                      variant={exportCredentialMode === 'credentials' ? 'filled' : 'outlined'}
+                      onClick={() => setExportCredentialMode('credentials')}
+                      sx={{ height: 22, fontSize: 11 }}
+                    />
                   </Stack>
                   <Box
                     component="pre"
@@ -2015,21 +2457,55 @@ export const PortPoolWorkspace = ({
                     })}
                   >
                     {quickFingerprintPreview ||
-                      (exportVerifiedOnly
-                        ? !config.enabled
-                          ? '总控已关闭，暂无正在监听且已验通过的独立出口。'
-                          : '暂无已实测通过且无重复的独立出口，请先点击「一键体检全部端口」。'
-                        : '暂无已配置独立端口的专线，请先在上方点击「+ 批量粘贴住宅 IP」。')}
+                      (exportScope === 'selected' && visibleCheckedIds.size === 0
+                        ? biLocal(
+                            '当前已勾选 0 条（不会自动扩大导出范围）。请勾选专线，或手动切换至「当前筛选 / 全池」。',
+                            '0 lines selected (export scope will not auto-expand). Select rows or switch to "Filtered / All" manually.',
+                          )
+                        : exportScope === 'filtered' && filteredLines.length === 0
+                          ? biLocal(
+                              '当前筛选结果为 0 条，不会回退导出全池。',
+                              'Current filter matches 0 lines (never falls back to the full pool).',
+                            )
+                          : exportVerifiedOnly
+                            ? !config.enabled
+                              ? biLocal(
+                                  '总控已关闭，暂无正在监听且已验通过的独立出口。',
+                                  'Master switch is off; no active verified unique exits.',
+                                )
+                              : biLocal(
+                                  '当前导出范围内暂无已实测通过且无重复的独立出口，请先点击「一键体检全部端口」。',
+                                  'No verified unique exits in this scope yet; click "Audit All Ports" first.',
+                                )
+                            : biLocal(
+                                '当前导出范围内暂无已配置独立端口的专线。',
+                                'No lines with dedicated ports in the current export scope.',
+                              ))}
                   </Box>
-                  {hasExportPasswords && (
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      sx={{ display: 'block', mt: 0.4, fontSize: 10.5 }}
-                    >
-                      预览默认遮挡密码；点击「复制」或「导出 .CSV」将输出完整账号密码。
-                    </Typography>
-                  )}
+                  <Typography
+                    variant="caption"
+                    color={
+                      exportCredentialMode === 'credentials' && hasExportPasswords
+                        ? 'warning.main'
+                        : 'text.secondary'
+                    }
+                    sx={{ display: 'block', mt: 0.4, fontSize: 10.5 }}
+                  >
+                    {exportCredentialMode === 'sanitized'
+                      ? biLocal(
+                          `脱敏交付模式：将导出 ${exportableLines.length} 条，不包含任何端口或住宅密码。`,
+                          `Sanitized mode: exporting ${exportableLines.length} line(s) with all passwords excluded.`,
+                        )
+                      : hasExportPasswords
+                        ? biLocal(
+                            `含凭据导入模式：将导出 ${exportableLines.length} 条完整账号与明文密码（预览默认遮挡）。`,
+                            `Credential mode: exporting ${exportableLines.length} line(s) with plaintext passwords (masked in preview by default).`,
+                          )
+                        : biLocal(
+                            `含凭据导入模式：将导出 ${exportableLines.length} 条本地代理端点（当前未设置端口密码）。`,
+                            `Credential mode: exporting ${exportableLines.length} local proxy endpoint(s) (no port passwords configured).`,
+                          )}
+                  </Typography>
                 </Box>
 
                 <Stack direction="row" spacing={1}>
@@ -2041,12 +2517,35 @@ export const PortPoolWorkspace = ({
                     onClick={() =>
                       void writeText(quickFingerprintRaw).then(() =>
                         showNotice.success(
-                          `已复制 ${exportableLines.length} 条${!config.enabled ? '预配置' : ''}代理${hasExportPasswords ? '（含明文密码）' : ''}`,
+                          biLocal(
+                            `已复制 ${exportableLines.length} 条${!config.enabled ? '预配置' : ''}清单（${
+                              exportCredentialMode === 'sanitized'
+                                ? '脱敏无密码'
+                                : hasExportPasswords
+                                  ? '含明文密码'
+                                  : '无密码'
+                            }）`,
+                            `Copied ${exportableLines.length} ${!config.enabled ? 'pre-configured ' : ''}line(s) (${
+                              exportCredentialMode === 'sanitized'
+                                ? 'sanitized'
+                                : hasExportPasswords
+                                  ? 'with plaintext passwords'
+                                  : 'no passwords'
+                            })`,
+                          ),
                         ),
                       )
                     }
                   >
-                    复制 {exportableLines.length} 条
+                    {exportCredentialMode === 'sanitized'
+                      ? biLocal(
+                          `复制 ${exportableLines.length} 条（脱敏）`,
+                          `Copy ${exportableLines.length} (Sanitized)`,
+                        )
+                      : biLocal(
+                          `复制 ${exportableLines.length} 条${hasExportPasswords ? '（含密码）' : ''}`,
+                          `Copy ${exportableLines.length}${hasExportPasswords ? ' (With Passwords)' : ''}`,
+                        )}
                   </Button>
                   <Button
                     size="small"
@@ -2054,7 +2553,9 @@ export const PortPoolWorkspace = ({
                     disabled={!exportableLines.length}
                     onClick={() => void handleQuickCsvExport()}
                   >
-                    导出 .CSV
+                    {exportCredentialMode === 'sanitized'
+                      ? biLocal('脱敏 .CSV', 'Sanitized CSV')
+                      : biLocal('含凭据 .CSV', 'Credentials CSV')}
                   </Button>
                 </Stack>
                 <Button
@@ -2064,7 +2565,10 @@ export const PortPoolWorkspace = ({
                   onClick={() => void navigate('/resources?cat=fingerprint')}
                   sx={{ justifyContent: 'space-between', px: 0.75, fontSize: 12 }}
                 >
-                  需要指纹浏览器？查看 AdsPower 推荐
+                  {biLocal(
+                    '需要指纹浏览器？查看 AdsPower 推荐',
+                    'Need an antidetect browser? View AdsPower',
+                  )}
                 </Button>
               </Stack>
             ) : null}
@@ -2088,7 +2592,7 @@ export const PortPoolWorkspace = ({
                 sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
               >
                 <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                  编辑附加专线 · {editingProfile.name}
+                  {biLocal('编辑附加专线', 'Edit Additional Line')} · {editingProfile.name}
                 </Typography>
                 <IconButton size="small" onClick={() => setEditingId(null)}>
                   <CloseRounded fontSize="small" />
@@ -2099,9 +2603,9 @@ export const PortPoolWorkspace = ({
                 onChange={(_, v) => setEditTab(v)}
                 sx={{ minHeight: 36 }}
               >
-                <Tab value="chain" label="1. 链路与代理" />
-                <Tab value="port" label="2. 端口与安全" />
-                <Tab value="binding" label="3. 网站与进程绑定" />
+                <Tab value="chain" label={biLocal('1. 链路与代理', '1. Chain & Proxy')} />
+                <Tab value="port" label={biLocal('2. 端口与安全', '2. Port & Lock')} />
+                <Tab value="binding" label={biLocal('3. 网站与进程绑定', '3. Sites & Apps')} />
               </Tabs>
             </DialogTitle>
             <DialogContent dividers>
@@ -2116,7 +2620,7 @@ export const PortPoolWorkspace = ({
                 >
                   <TextField
                     size="small"
-                    label="专线名称"
+                    label={biLocal('专线名称', 'Line Name')}
                     value={editingProfile.name}
                     onChange={(e) =>
                       handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2129,7 +2633,7 @@ export const PortPoolWorkspace = ({
                   <TextField
                     select
                     size="small"
-                    label="链路模式"
+                    label={biLocal('链路模式', 'Chain Mode')}
                     value={editingMode}
                     onChange={(e) => {
                       const mode = e.target.value
@@ -2141,9 +2645,15 @@ export const PortPoolWorkspace = ({
                     }}
                     sx={{ minWidth: 230 }}
                   >
-                    <MenuItem value="novps">免 VPS 极简两跳（订阅 → 住宅 IP）</MenuItem>
-                    <MenuItem value="three">三跳白名单（订阅 → VPS → 住宅 IP）</MenuItem>
-                    <MenuItem value="direct_vps">直连跳板两跳（本机 → VPS → 住宅 IP）</MenuItem>
+                    <MenuItem value="novps">
+                      {biLocal('免 VPS 极简两跳（订阅 → 住宅 IP）', 'No-VPS 2-Hop (Transit → Residential)')}
+                    </MenuItem>
+                    <MenuItem value="three">
+                      {biLocal('三跳白名单（订阅 → VPS → 住宅 IP）', '3-Hop Whitelist (Transit → VPS → Residential)')}
+                    </MenuItem>
+                    <MenuItem value="direct_vps">
+                      {biLocal('直连跳板两跳（本机 → VPS → 住宅 IP）', 'Direct-to-VPS 2-Hop (Local → VPS → Residential)')}
+                    </MenuItem>
                   </TextField>
                   <RouteLocationEditor route={editingProfile} />
                   <Button
@@ -2154,7 +2664,7 @@ export const PortPoolWorkspace = ({
                       void handlePasteExtraResidential(editingProfile.id)
                     }
                   >
-                    粘贴解析住宅 IP
+                    {biLocal('粘贴解析住宅 IP', 'Paste Proxy URI')}
                   </Button>
                 </Stack>
 
@@ -2176,19 +2686,19 @@ export const PortPoolWorkspace = ({
                   <Stack spacing={1}>
                     <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                       <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                        跳板 VPS
+                        {biLocal('跳板 VPS', 'Jump VPS')}
                       </Typography>
                       <Button
                         size="small"
                         onClick={() => onOpenVps(editingProfile.id, 'deploy')}
                       >
-                        一键部署 VPS
+                        {biLocal('一键部署 VPS', 'Deploy VPS')}
                       </Button>
                       <Button
                         size="small"
                         onClick={() => onOpenVps(editingProfile.id, 'maintain')}
                       >
-                        VPS 运维
+                        {biLocal('VPS 运维', 'Maintain VPS')}
                       </Button>
                     </Stack>
                     <Grid container spacing={1.25}>
@@ -2197,7 +2707,7 @@ export const PortPoolWorkspace = ({
                           select
                           size="small"
                           fullWidth
-                          label="协议"
+                          label={biLocal('协议', 'Protocol')}
                           value={editingProfile.vps.proxyType}
                           onChange={(e) =>
                             handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2217,7 +2727,7 @@ export const PortPoolWorkspace = ({
                         <TextField
                           size="small"
                           fullWidth
-                          label="跳板地址"
+                          label={biLocal('跳板地址', 'VPS Host')}
                           value={editingProfile.vps.server}
                           onChange={(e) =>
                             handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2232,7 +2742,7 @@ export const PortPoolWorkspace = ({
                           size="small"
                           fullWidth
                           type="number"
-                          label="端口"
+                          label={biLocal('端口', 'Port')}
                           value={editingProfile.vps.port || ''}
                           onChange={(e) =>
                             handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2249,7 +2759,7 @@ export const PortPoolWorkspace = ({
                         <TextField
                           size="small"
                           fullWidth
-                          label="用户"
+                          label={biLocal('用户', 'User')}
                           value={editingProfile.vps.username ?? ''}
                           onChange={(e) =>
                             handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2264,7 +2774,7 @@ export const PortPoolWorkspace = ({
                           size="small"
                           fullWidth
                           type="password"
-                          label="密码"
+                          label={biLocal('密码', 'Password')}
                           value={editingProfile.vps.password ?? ''}
                           onChange={(e) =>
                             handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2284,7 +2794,7 @@ export const PortPoolWorkspace = ({
                       select
                       size="small"
                       fullWidth
-                      label="住宅协议"
+                      label={biLocal('住宅协议', 'Protocol')}
                       value={editingProfile.residential.proxyType}
                       onChange={(e) =>
                         handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2304,7 +2814,7 @@ export const PortPoolWorkspace = ({
                     <TextField
                       size="small"
                       fullWidth
-                      label="静态住宅 IP"
+                      label={biLocal('静态住宅 IP', 'Residential Host')}
                       value={editingProfile.residential.server}
                       onChange={(e) =>
                         handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2322,7 +2832,7 @@ export const PortPoolWorkspace = ({
                       size="small"
                       fullWidth
                       type="number"
-                      label="住宅端口"
+                      label={biLocal('住宅端口', 'Port')}
                       value={editingProfile.residential.port || ''}
                       onChange={(e) =>
                         handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2339,7 +2849,7 @@ export const PortPoolWorkspace = ({
                     <TextField
                       size="small"
                       fullWidth
-                      label="住宅用户"
+                      label={biLocal('住宅用户', 'User')}
                       value={editingProfile.residential.username ?? ''}
                       onChange={(e) =>
                         handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2357,7 +2867,7 @@ export const PortPoolWorkspace = ({
                       size="small"
                       fullWidth
                       type="password"
-                      label="住宅密码"
+                      label={biLocal('住宅密码', 'Password')}
                       value={editingProfile.residential.password ?? ''}
                       onChange={(e) =>
                         handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2431,15 +2941,15 @@ export const PortPoolWorkspace = ({
                   renderInput={(params) => (
                     <TextField
                       {...params}
-                      label="使用此出口的网站服务"
-                      placeholder="搜索并勾选网站…"
+                      label={biLocal('使用此出口的网站服务', 'Website Presets')}
+                      placeholder={biLocal('搜索并勾选网站…', 'Search and select sites…')}
                     />
                   )}
                 />
 
                 <ListField
-                  label="附加自定义域名（逗号或换行分隔）"
-                  placeholder="例如：shop.uk.tiktok.com, amazon.co.uk"
+                  label={biLocal('附加自定义域名（逗号或换行分隔）', 'Custom Domains (comma or newline separated)')}
+                  placeholder={biLocal('例如：shop.uk.tiktok.com, amazon.co.uk', 'e.g. shop.uk.tiktok.com, amazon.co.uk')}
                   values={editingProfile.customDomains}
                   update={(customDomains) =>
                     handleUpdateExtra(editingProfile.id, (prev) => ({
@@ -2453,7 +2963,7 @@ export const PortPoolWorkspace = ({
                   select
                   size="small"
                   value=""
-                  label="快捷绑定进程"
+                  label={biLocal('快捷绑定进程', 'Quick-Add Process')}
                   onChange={(event) =>
                     updateProcesses(editingProfile.id, [
                       ...editingProfile.processNames,
@@ -2475,11 +2985,11 @@ export const PortPoolWorkspace = ({
                 </TextField>
 
                 <ListField
-                  label="绑定进程 / 指纹浏览器（逗号分隔）"
+                  label={biLocal('绑定进程 / 指纹浏览器（逗号分隔）', 'Bound Processes / Browsers (comma-separated)')}
                   placeholder={
                     getSystem() === 'windows'
-                      ? '例如：BitBrowser.exe, AdsPower Global.exe'
-                      : '例如：BitBrowser, AdsPower Global, Google Chrome'
+                      ? biLocal('例如：BitBrowser.exe, AdsPower Global.exe', 'e.g. BitBrowser.exe, AdsPower Global.exe')
+                      : biLocal('例如：BitBrowser, AdsPower Global, Google Chrome', 'e.g. BitBrowser, AdsPower Global, Google Chrome')
                   }
                   values={editingProfile.processNames}
                   update={(names) =>
@@ -2498,7 +3008,7 @@ export const PortPoolWorkspace = ({
             </DialogContent>
             <DialogActions sx={{ px: 3, py: 1.5 }}>
               <Button color="inherit" onClick={() => setEditingId(null)}>
-                仅暂存
+                {biLocal('仅暂存', 'Keep Draft')}
               </Button>
               {onSaveAndApply ? (
                 <Button
@@ -2509,17 +3019,32 @@ export const PortPoolWorkspace = ({
                     onSaveAndApply()
                   }}
                 >
-                  完成并应用
+                  {biLocal('完成并应用', 'Done & Apply')}
                 </Button>
               ) : (
                 <Button variant="contained" onClick={() => setEditingId(null)}>
-                  完成
+                  {biLocal('完成', 'Done')}
                 </Button>
               )}
             </DialogActions>
           </>
         )}
       </Dialog>
+
+      <ExitSwapResumeDialog
+        open={Boolean(swapResumeLineId)}
+        line={allLines.find((l) => l.id === swapResumeLineId)}
+        lockPause={
+          swapResumeLineId
+            ? (lockPauses.get(swapResumeLineId) ?? null)
+            : null
+        }
+        onClose={() => setSwapResumeLineId(null)}
+        onResumed={() => {
+          setSwapResumeLineId(null)
+          void mutateLockPauses()
+        }}
+      />
     </Stack>
   )
 }

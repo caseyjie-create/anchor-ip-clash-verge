@@ -1,6 +1,6 @@
 {
   "name": "anchor-ip-mcp",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "description": "Local read-only MCP Server for AnchorIP — lets Claude Code, Cursor, and Codex inspect fixed residential IP lines, verify exit IPs, and diagnose routing",
   "license": "GPL-3.0-only",
   "type": "module",

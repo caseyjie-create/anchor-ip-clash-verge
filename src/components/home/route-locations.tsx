@@ -12,6 +12,7 @@ import {
 import { useState } from 'react'
 import useSWR, { useSWRConfig } from 'swr'
 
+import { useBi } from '@/services/anchor-i18n'
 import { showNotice } from '@/services/notice-service'
 
 import {
@@ -42,6 +43,7 @@ function CityPicker({
   city?: string
   choose: (key?: string) => void
 }) {
+  const bi = useBi()
   return (
     <Autocomplete
       options={places}
@@ -62,7 +64,10 @@ function CityPicker({
         <TextField
           {...params}
           label={label}
-          placeholder="自动识别，或搜索城市、地区"
+          placeholder={bi(
+            '自动识别，或搜索城市、地区',
+            'Auto-detect, or search city/region',
+          )}
           size="small"
         />
       )}
@@ -70,6 +75,7 @@ function CityPicker({
   )
 }
 export function RouteLocationEditor({ route }: { route: MapRoute }) {
+  const bi = useBi()
   const key = locationKey(route)
   const { data, mutate } = useSWR(key, read)
   const { mutate: globalMutate } = useSWRConfig()
@@ -77,32 +83,41 @@ export function RouteLocationEditor({ route }: { route: MapRoute }) {
   return (
     <>
       <Button size="small" onClick={() => setDraft(data ?? read(key))}>
-        标注线路地区
+        {bi('标注线路地区', 'Pin Map Locations')}
       </Button>
       {draft && (
         <Dialog fullWidth maxWidth="xs" open onClose={() => setDraft(null)}>
-          <DialogTitle>标注线路地区</DialogTitle>
+          <DialogTitle>{bi('标注线路地区', 'Pin Map Locations')}</DialogTitle>
           <DialogContent>
             <Stack spacing={2.5} sx={{ pt: 1 }}>
               <CityPicker
-                label={route.useThreeHop ? '订阅节点地区' : '跳板地区'}
+                label={
+                  route.useThreeHop
+                    ? bi('订阅节点地区', 'Transit Node Location')
+                    : bi('跳板地区', 'Jump VPS Location')
+                }
                 city={draft.from}
                 choose={(from) => setDraft({ ...draft, from })}
               />
               <CityPicker
-                label="住宅出口地区"
+                label={bi('住宅出口地区', 'Residential Exit Location')}
                 city={draft.to}
                 choose={(to) => setDraft({ ...draft, to })}
               />
               <Typography variant="body2" color="text.secondary">
-                标注保存在本机，仅影响首页示意图。留空时按节点和线路名称识别。实际出口请在专线状态中检测。
+                {bi(
+                  '标注保存在本机，仅影响首页示意图。留空时按节点和线路名称识别。实际出口请在专线状态中检测。',
+                  'Saved locally for the cockpit map only. Leave blank to auto-detect from nodes and line names.',
+                )}
               </Typography>
             </Stack>
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setDraft({})}>清空标注</Button>
+            <Button onClick={() => setDraft({})}>
+              {bi('清空标注', 'Clear')}
+            </Button>
             <Button color="inherit" onClick={() => setDraft(null)}>
-              取消
+              {bi('取消', 'Cancel')}
             </Button>
             <Button
               variant="contained"
@@ -117,11 +132,13 @@ export function RouteLocationEditor({ route }: { route: MapRoute }) {
                   )
                   setDraft(null)
                 } catch {
-                  showNotice.error('无法保存本机地区标注')
+                  showNotice.error(
+                    bi('无法保存本机地区标注', 'Failed to save local map pins'),
+                  )
                 }
               }}
             >
-              保存标注
+              {bi('保存标注', 'Save Pins')}
             </Button>
           </DialogActions>
         </Dialog>

@@ -1,43 +1,77 @@
-export const destinations = [
+import type { TranslationKey } from '@/types/generated/i18n-keys'
+
+export interface WorkspaceDestination {
+  readonly root: string
+  readonly nameKey: TranslationKey
+  readonly pages: ReadonlyArray<readonly [string, TranslationKey]>
+}
+
+export const destinations: readonly WorkspaceDestination[] = [
   {
     root: '/fixed-ip',
-    name: '固定专线',
+    nameKey: 'layout.components.navigation.anchor.fixedIp',
     pages: [
-      ['/fixed-ip', '主专线配置'],
-      ['/fixed-ip?tab=preview', '配置预览'],
+      ['/fixed-ip', 'layout.components.navigation.anchor.subTabs.mainLine'],
+      [
+        '/fixed-ip?tab=preview',
+        'layout.components.navigation.anchor.subTabs.yamlPreview',
+      ],
     ],
   },
   {
     root: '/fixed-ip?tab=multi',
-    name: '端口池 · 指纹浏览器',
-    pages: [['/fixed-ip?tab=multi', '端口池 · 指纹浏览器']],
+    nameKey: 'layout.components.navigation.anchor.portPool',
+    pages: [
+      [
+        '/fixed-ip?tab=multi',
+        'layout.components.navigation.anchor.subTabs.portPool',
+      ],
+    ],
   },
   {
     root: '/fixed-ip?tab=rules',
-    name: '分流与防封',
+    nameKey: 'layout.components.navigation.anchor.routing',
     pages: [
-      ['/fixed-ip?tab=rules', '网站规则库'],
-      ['/fixed-ip?tab=apps', '应用与场景'],
-      ['/rules', '内核规则'],
-      ['/?view=apps', '应用调度'],
+      [
+        '/fixed-ip?tab=rules',
+        'layout.components.navigation.anchor.subTabs.ruleCatalog',
+      ],
+      [
+        '/fixed-ip?tab=apps',
+        'layout.components.navigation.anchor.subTabs.appsScenes',
+      ],
+      ['/rules', 'layout.components.navigation.anchor.subTabs.coreRules'],
+      [
+        '/?view=apps',
+        'layout.components.navigation.anchor.subTabs.appDispatch',
+      ],
     ],
   },
   {
     root: '/proxies',
-    name: '日常代理与订阅',
+    nameKey: 'layout.components.navigation.anchor.dailyProxies',
     pages: [
-      ['/proxies', '机场节点'],
-      ['/profile', '订阅管理'],
+      ['/proxies', 'layout.components.navigation.anchor.subTabs.nodes'],
+      [
+        '/profile',
+        'layout.components.navigation.anchor.subTabs.subscriptions',
+      ],
     ],
   },
   {
     root: '/traffic',
-    name: '流量与监测',
+    nameKey: 'layout.components.navigation.anchor.trafficMonitor',
     pages: [
-      ['/traffic', '流量账本'],
-      ['/connections', '实时连接'],
-      ['/unlock', '网络测试'],
-      ['/logs', '运行日志'],
+      [
+        '/traffic',
+        'layout.components.navigation.anchor.subTabs.trafficLedger',
+      ],
+      [
+        '/connections',
+        'layout.components.navigation.anchor.subTabs.liveConnections',
+      ],
+      ['/unlock', 'layout.components.navigation.anchor.subTabs.networkTest'],
+      ['/logs', 'layout.components.navigation.anchor.subTabs.runtimeLogs'],
     ],
   },
 ] as const

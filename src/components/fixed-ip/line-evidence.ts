@@ -1,3 +1,4 @@
+import { bi } from '@/services/anchor-i18n'
 import type { FixedIpRouteProfile } from '@/services/cmds'
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
@@ -18,10 +19,10 @@ export function protectionLabel(
   line: Pick<FixedIpRouteProfile, 'failClosed' | 'backupProfileId'>,
 ) {
   return line.backupProfileId
-    ? '备用专线'
+    ? bi('备用专线', 'Backup Line')
     : line.failClosed
-      ? '严格保护'
-      : '允许普通代理'
+      ? bi('严格保护', 'Strict Guard')
+      : bi('允许普通代理', 'Fallback Allowed')
 }
 
 export function linePolicy(
@@ -118,8 +119,15 @@ export function evidenceLabel({
   backup,
   waiting,
 }: ReturnType<typeof lineEvidence>) {
-  if (misses) return misses + ' 条未命中本线'
-  if (backup) return hits + ' 条主用，' + backup + ' 条备用'
-  if (!hits) return '等待应用连接'
-  return hits + ' 条命中' + (waiting ? '，' + waiting + ' 个应用待连接' : '')
+  if (misses) return bi(`${misses} 条未命中本线`, `${misses} missed line`)
+  if (backup)
+    return bi(
+      `${hits} 条主用，${backup} 条备用`,
+      `${hits} primary, ${backup} backup`,
+    )
+  if (!hits) return bi('等待应用连接', 'Waiting for app traffic')
+  return bi(
+    `${hits} 条命中${waiting ? `，${waiting} 个应用待连接` : ''}`,
+    `${hits} hit(s)${waiting ? `, ${waiting} waiting` : ''}`,
+  )
 }

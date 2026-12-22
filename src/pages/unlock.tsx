@@ -8,6 +8,7 @@ import { Link } from 'react-router'
 import { BaseEmpty, BasePage } from '@/components/base'
 import { WorkspaceTabs } from '@/components/layout/workspace-tabs'
 import { AiSocialProbeCard } from '@/components/unlock/ai-social-probe-card'
+import { useBi } from '@/services/anchor-i18n'
 import {
   checkMediaUnlock,
   checkMediaUnlockItem,
@@ -76,6 +77,7 @@ const dedupeUnlockItems = (items: UnlockItem[]) => {
 
 const UnlockPage = () => {
   const { t } = useTranslation()
+  const bi = useBi()
   const [group, setGroup] = useState<'all' | 'social' | 'media'>('all')
 
   const [unlockItems, setUnlockItems] = useState<UnlockItem[]>([])
@@ -201,7 +203,7 @@ const UnlockPage = () => {
       header={
         <div className="network-test-tools">
           <Button component={Link} to="/fixed-ip?step=airport" size="small">
-            节点评估
+            {bi('节点评估', 'Node Quality')}
           </Button>
           <Button
             component={Link}
@@ -209,14 +211,14 @@ const UnlockPage = () => {
             variant="outlined"
             size="small"
           >
-            运行主专线诊断
+            {bi('运行主专线诊断', 'Run Line Diagnostics')}
           </Button>
         </div>
       }
     >
       <div className="network-tests">
         <div className="network-tests-top">
-          <div className="v2-segmented" role="group" aria-label="测试类别">
+          <div className="v2-segmented" role="group" aria-label={bi('测试类别', 'Test category')}>
             {(['all', 'social', 'media'] as const).map((key) => (
               <button
                 key={key}
@@ -224,14 +226,20 @@ const UnlockPage = () => {
                 aria-pressed={group === key}
                 onClick={() => setGroup(key)}
               >
-                {{ all: '全部', social: 'AI 与社媒', media: '流媒体与解锁' }[key]}
+                {
+                  {
+                    all: bi('全部', 'All'),
+                    social: bi('AI 与社媒', 'AI & Social'),
+                    media: bi('流媒体与解锁', 'Streaming & Unlock'),
+                  }[key]
+                }
               </button>
             ))}
           </div>
           {unlockItems.length > 0 && (
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <span className="v2-badge v2-badge-emerald">
-                流媒体解锁{' '}
+                {bi('流媒体解锁 ', 'Unlocked ')}
                 {unlockItems.filter((i) => i.status === 'Yes').length} /{' '}
                 {unlockItems.length}
               </span>
@@ -239,7 +247,7 @@ const UnlockPage = () => {
                 (i) => i.status === 'No' || i.status === 'Blocked',
               ) && (
                 <span className="v2-badge v2-badge-rose">
-                  受限{' '}
+                  {bi('受限 ', 'Blocked ')}
                   {
                     unlockItems.filter(
                       (i) => i.status === 'No' || i.status === 'Blocked',
@@ -256,10 +264,12 @@ const UnlockPage = () => {
         <section className="v2-surface-card media-panel" hidden={group === 'social'}>
           <div className="test-heading">
             <div>
-              <h2>流媒体与服务解锁</h2>
+              <h2>{bi('流媒体与服务解锁', 'Streaming & Service Unlock')}</h2>
               <p>
-                逐项检查流媒体、AI
-                等服务的地区限制。上次结果保存在本机，切换出口后请重新测试。
+                {bi(
+                  '逐项检查流媒体、AI 等服务的地区限制。上次结果保存在本机，切换出口后请重新测试。',
+                  'Checks regional availability across streaming and AI services. Results are cached locally; re-test after changing exits.',
+                )}
               </p>
             </div>
             <Button
@@ -271,21 +281,21 @@ const UnlockPage = () => {
             >
               {isCheckingAll
                 ? t('tests.unlock.page.actions.testing')
-                : '测试全部解锁项'}
+                : bi('测试全部解锁项', 'Test All Services')}
             </Button>
           </div>
           {unlockItems.length === 0 ? (
             <BaseEmpty textKey="tests.unlock.page.empty" />
           ) : (
             <div className="test-results">
-              <table aria-label="流媒体与服务解锁结果">
+              <table aria-label={bi('流媒体与服务解锁结果', 'Streaming unlock results')}>
                 <thead>
                   <tr>
-                    <th>服务</th>
-                    <th>状态</th>
-                    <th>地区</th>
-                    <th>上次测试</th>
-                    <th>操作</th>
+                    <th>{bi('服务', 'Service')}</th>
+                    <th>{bi('状态', 'Status')}</th>
+                    <th>{bi('地区', 'Region')}</th>
+                    <th>{bi('上次测试', 'Last Checked')}</th>
+                    <th>{bi('操作', 'Action')}</th>
                   </tr>
                 </thead>
                 <tbody>

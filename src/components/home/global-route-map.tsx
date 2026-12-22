@@ -1,6 +1,7 @@
 import { memo, useId } from 'react'
 
 import land from '@/assets/geo/land.json'
+import { useBi, useIsEnglish } from '@/services/anchor-i18n'
 
 import type { Place } from './route-geo'
 
@@ -43,12 +44,17 @@ const projectPoint = (place: Place): { x: number; y: number } => {
   }
 }
 
-const shortCity = (place: Place) =>
-  place.name === '美因河畔法兰克福'
+const shortCity = (place: Place, isEn: boolean) => {
+  if (isEn) {
+    const en = place.english || place.name
+    return en.length > 13 ? en.slice(0, 12) + '…' : en
+  }
+  return place.name === '美因河畔法兰克福'
     ? '法兰克福'
     : place.name.length > 7
       ? place.name.slice(0, 6) + '…'
       : place.name
+}
 
 const buildArc = (
   a: { x: number; y: number },
@@ -83,6 +89,8 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
   compact = false,
   emptyHint,
 }: GlobalRouteMapProps) {
+  const bi = useBi()
+  const isEn = useIsEnglish()
   const rawId = useId()
   const mapId = rawId.replaceAll(':', '')
 
@@ -96,7 +104,7 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
       viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
       className={compact ? 'global-route-map compact' : 'global-route-map'}
       role="img"
-      aria-label="全球固定 IP 航线地图"
+      aria-label={bi('全球固定 IP 航线地图', 'Global Fixed IP Route Map')}
     >
       <defs>
         <pattern
@@ -232,7 +240,8 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
                       fontWeight="600"
                       fill="var(--ink)"
                     >
-                      {shortCity(item.from)}中转
+                      {shortCity(item.from, isEn)}
+                      {bi('中转', ' Transit')}
                     </text>
                   </g>
                 )}
@@ -283,13 +292,13 @@ export const GlobalRouteMap = memo(function GlobalRouteMap({
                     fontWeight={active ? '700' : '600'}
                     fill="var(--ink)"
                   >
-                    {shortCity(item.to)}
+                    {shortCity(item.to, isEn)}
                     {item.kind === 'subscription'
-                      ? ' · 当前节点'
+                      ? bi(' · 当前节点', ' · Active')
                       : !masked && item.port
                         ? ` :${item.port}`
                         : active
-                          ? ' · 住宅出口'
+                          ? bi(' · 住宅出口', ' · Exit')
                           : ''}
                   </text>
                 </g>

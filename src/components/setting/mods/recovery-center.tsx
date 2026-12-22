@@ -18,6 +18,7 @@ import { use, useState } from 'react'
 import useSWR from 'swr'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
+import { bi as biStatic, useBi } from '@/services/anchor-i18n'
 import {
   importFixedIpBundle,
   recoveryStatus,
@@ -30,7 +31,7 @@ import {
 import { mutate } from '@/services/mutate'
 import { errorDetail } from '@/services/notice-service'
 import { readTransferFile, saveTransferFile } from '@/services/recovery-files'
-import { regionLabel } from '@/utils/proxy-region'
+import { displayRegionLabel } from '@/utils/proxy-region'
 
 import { SettingsSearchContext } from '../settings-search-context'
 
@@ -40,7 +41,9 @@ type RecoveryPoint = Awaited<
 >['points'][number]
 type Entry = RecoveryPoint['entries'][number]['current']
 const savedTime = (time?: number | null) =>
-  time ? new Date(time * 1000).toLocaleString() : '时间未知'
+  time
+    ? new Date(time * 1000).toLocaleString()
+    : biStatic('时间未知', 'Unknown time')
 type Action = {
   label: string
   warning: string
@@ -50,25 +53,28 @@ type Action = {
 }
 
 function EntryChoice({ entry }: { entry: Entry }) {
+  const bi = useBi()
   switch (entry.mode) {
     case 'absent':
-      return '无此专线'
+      return bi('无此专线', 'Line absent')
     case 'twoHop':
-      return '两跳 · 不经订阅节点'
+      return bi('两跳 · 不经订阅节点', 'Two-hop · No subscription transit')
     case 'named':
-      return entry.value || '未指定入口'
+      return entry.value || bi('未指定入口', 'Unspecified entry')
     case 'regions': {
       const summary = entry.value.map(
         ({ region, nodes }) =>
-          regionLabel(region) +
-          (nodes.length ? `指定 ${nodes.length} 个` : '全部'),
+          displayRegionLabel(region) +
+          (nodes.length
+            ? bi(`指定 ${nodes.length} 个`, ` (${nodes.length} pinned)`)
+            : bi('全部', ' (All)')),
       )
       const count = entry.value.reduce((n, item) => n + item.nodes.length, 0)
       const names = entry.value
         .filter((region) => region.nodes.length)
         .map(({ region, nodes }) => (
           <div key={region}>
-            {regionLabel(region)} · {nodes.join('、')}
+            {displayRegionLabel(region)} · {nodes.join(bi('、', ', '))}
           </div>
         ))
       return (
@@ -77,7 +83,7 @@ function EntryChoice({ entry }: { entry: Entry }) {
           {count > 4 ? (
             <details>
               <summary style={{ cursor: 'pointer' }}>
-                查看 {count} 个指定节点
+                {bi(`查看 ${count} 个指定节点`, `View ${count} pinned nodes`)}
               </summary>
               {names}
             </details>
@@ -91,10 +97,18 @@ function EntryChoice({ entry }: { entry: Entry }) {
 }
 
 function EntryChanges({ point }: { point: RecoveryPoint }) {
+  const bi = useBi()
   const { masked } = useRoutePrivacy()
   if (!point.entries?.length) return null
   if (masked) {
-    return <Typography variant="caption">截图隐私已隐藏入口差异</Typography>
+    return (
+      <Typography variant="caption">
+        {bi(
+          '截图隐私已隐藏入口差异',
+          'Entry diff hidden while privacy mode is enabled',
+        )}
+      </Typography>
+    )
   }
   return point.entries.map(({ line, current, restored }) => (
     <Box
@@ -109,15 +123,17 @@ function EntryChanges({ point }: { point: RecoveryPoint }) {
         pt: 0.5,
       }}
     >
-      <strong style={{ gridColumn: '1 / -1' }}>{line} · 中转入口</strong>
+      <strong style={{ gridColumn: '1 / -1' }}>
+        {line} · {bi('中转入口', 'Transit Entry')}
+      </strong>
       <Typography variant="inherit" color="text.secondary">
-        当前
+        {bi('当前', 'Current')}
       </Typography>
       <div>
         <EntryChoice entry={current} />
       </div>
       <Typography variant="inherit" color="primary">
-        恢复后
+        {bi('恢复后', 'Restored')}
       </Typography>
       <div>
         <EntryChoice entry={restored} />
@@ -127,11 +143,12 @@ function EntryChanges({ point }: { point: RecoveryPoint }) {
 }
 
 export function RecoveryCenter({ initialOpen }: { initialOpen: boolean }) {
+  const bi = useBi()
   const [open, setOpen] = useState(initialOpen)
   return (
     <>
       <Button startIcon={<RestoreRounded />} onClick={() => setOpen(true)}>
-        恢复中心
+        {bi('恢复中心', 'Recovery Center')}
       </Button>
       {open && <RecoveryDialog close={() => setOpen(false)} />}
     </>
@@ -139,6 +156,7 @@ export function RecoveryCenter({ initialOpen }: { initialOpen: boolean }) {
 }
 
 function RecoveryDialog({ close }: { close: () => void }) {
+  const bi = useBi()
   const settings = use(SettingsSearchContext)
   const {
     data,
@@ -198,10 +216,14 @@ function RecoveryDialog({ close }: { close: () => void }) {
         ],
         errorNotice: false,
       })
-      if (!outcome.ok) throw new Error('内核忙，请稍后重试')
+      if (!outcome.ok)
+        throw new Error(bi('内核忙，请稍后重试', 'Core is busy, try again'))
       setResult({
         severity: 'success',
-        text: request.label + '完成。请用新连接核对专线与出口。',
+        text: bi(
+          `${request.label}完成。请用新连接核对专线与出口。`,
+          `${request.label} completed. Verify lines and exits with new connections.`,
+        ),
       })
       setPassword('')
       await refresh()
@@ -221,7 +243,10 @@ function RecoveryDialog({ close }: { close: () => void }) {
       )
       setResult({
         severity: report.failed ? 'warning' : 'success',
-        text: `已添加 ${report.imported} 个订阅，跳过重复 ${report.duplicates} 个，失败 ${report.failed} 个。${report.issues[0]?.reason ?? '请确认入口节点可用后恢复专线。'}`,
+        text: bi(
+          `已添加 ${report.imported} 个订阅，跳过重复 ${report.duplicates} 个，失败 ${report.failed} 个。${report.issues[0]?.reason ?? '请确认入口节点可用后恢复专线。'}`,
+          `Added ${report.imported} subscription(s), skipped ${report.duplicates} duplicate(s), failed ${report.failed}. ${report.issues[0]?.reason ?? 'Confirm transit entries are available before restoring lines.'}`,
+        ),
       })
     })
 
@@ -242,11 +267,25 @@ function RecoveryDialog({ close }: { close: () => void }) {
         if (!busy) close()
       }}
     >
-      <DialogTitle sx={{ pb: 0 }}>恢复中心</DialogTitle>
+      <DialogTitle sx={{ pb: 0 }}>
+        {bi('恢复中心', 'Recovery Center')}
+      </DialogTitle>
       <Tabs value={tab} onChange={(_, next) => changeTab(next)} sx={{ px: 2 }}>
-        <Tab disabled={busy} value="local" label="本机恢复" />
-        <Tab disabled={busy} value="export" label="导出到新电脑" />
-        <Tab disabled={busy} value="import" label="从备份迁入" />
+        <Tab
+          disabled={busy}
+          value="local"
+          label={bi('本机恢复', 'Local Snapshots')}
+        />
+        <Tab
+          disabled={busy}
+          value="export"
+          label={bi('导出到新电脑', 'Export Bundle')}
+        />
+        <Tab
+          disabled={busy}
+          value="import"
+          label={bi('从备份迁入', 'Import Bundle')}
+        />
       </Tabs>
       <DialogContent dividers>
         <Stack spacing={2}>
@@ -255,31 +294,57 @@ function RecoveryDialog({ close }: { close: () => void }) {
               {error ? (
                 <Alert severity="error">{errorDetail(error)}</Alert>
               ) : !data ? (
-                <Typography>正在校验恢复点…</Typography>
+                <Typography>
+                  {bi('正在校验恢复点…', 'Checking recovery snapshots…')}
+                </Typography>
               ) : (
                 <>
                   {data.readFailed ? (
                     <Alert severity="error">
-                      专线文件读取失败，已锁定写入。
+                      {bi(
+                        '专线文件读取失败，已锁定写入。',
+                        'Failed to read Fixed IP file; writes are locked. ',
+                      )}
                       {data.usingSnapshot
-                        ? '正在使用最近一次有效的专线配置。'
-                        : '当前没有可用的已启用专线，内核已设置为拒绝连接。'}
-                      恢复前会单独保留原文件。
+                        ? bi(
+                            '正在使用最近一次有效的专线配置。',
+                            'Currently using the last valid snapshot. ',
+                          )
+                        : bi(
+                            '当前没有可用的已启用专线，内核已设置为拒绝连接。',
+                            'No valid enabled line is available; protected traffic is fail-closed. ',
+                          )}
+                      {bi(
+                        '恢复前会单独保留原文件。',
+                        'The original file is preserved before recovery.',
+                      )}
                     </Alert>
                   ) : !data.sourceValid ? (
                     <Alert severity="warning">
-                      专线文件无法读取或已在外部更改。请重新启动后检查恢复选项。
+                      {bi(
+                        '专线文件无法读取或已在外部更改。请重新启动后检查恢复选项。',
+                        'Fixed IP file could not be read or changed externally. Restart and check recovery options.',
+                      )}
                     </Alert>
                   ) : (
                     <Typography color="text.secondary" variant="body2">
                       {latest
-                        ? '专线配置校验通过。保存更改前自动保留上一版。'
-                        : '尚未创建专线恢复点。首次保存后自动生成。'}
+                        ? bi(
+                            '专线配置校验通过。保存更改前自动保留上一版。',
+                            'Fixed IP config verified. Previous snapshot is saved automatically before updates.',
+                          )
+                        : bi(
+                            '尚未创建专线恢复点。首次保存后自动生成。',
+                            'No Fixed IP recovery point yet. Created automatically on first save.',
+                          )}
                     </Typography>
                   )}
                   {!!data.invalidPoints && (
                     <Alert severity="warning">
-                      有 {data.invalidPoints} 个恢复点无法通过校验，已停用。
+                      {bi(
+                        `有 ${data.invalidPoints} 个恢复点无法通过校验，已停用。`,
+                        `${data.invalidPoints} snapshot(s) failed validation and were disabled.`,
+                      )}
                     </Alert>
                   )}
                   <Stack
@@ -287,7 +352,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                     sx={{ alignItems: 'center', gap: 1, flexWrap: 'wrap' }}
                   >
                     <Typography sx={{ mr: 'auto', fontWeight: 600 }}>
-                      固定专线
+                      {bi('固定专线', 'Fixed IP Lines')}
                     </Typography>
                     {latest && data.readFailed && (
                       <Button
@@ -295,15 +360,20 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         disabled={busy}
                         onClick={() =>
                           setAction({
-                            label: '恢复最近有效配置',
+                            label: bi(
+                              '恢复最近有效配置',
+                              'Restore Last Valid Config',
+                            ),
                             point: latestPoint,
-                            warning:
+                            warning: bi(
                               '恢复所有专线、规则和应用绑定，将重新加载内核。',
+                              'Restores all lines, rules, and app bindings, and reloads the core.',
+                            ),
                             apply: () => restoreFixedSnapshot(false, latest),
                           })
                         }
                       >
-                        恢复最近有效配置
+                        {bi('恢复最近有效配置', 'Restore Last Valid')}
                       </Button>
                     )}
                     {previous && previous !== latest && (
@@ -312,15 +382,17 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         disabled={busy}
                         onClick={() =>
                           setAction({
-                            label: '回到上一版专线',
+                            label: bi('回到上一版专线', 'Roll Back Previous'),
                             point: previousPoint,
-                            warning:
+                            warning: bi(
                               '当前专线、规则和应用绑定将换回上次保存前的配置。',
+                              'Reverts lines, rules, and app bindings to the state before the last save.',
+                            ),
                             apply: () => restoreFixedSnapshot(true, previous),
                           })
                         }
                       >
-                        回到上一版
+                        {bi('回到上一版', 'Roll Back Previous')}
                       </Button>
                     )}
                     {data.readFailed && (
@@ -329,26 +401,30 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         disabled={busy}
                         onClick={() =>
                           setAction({
-                            label: '重建空配置',
-                            warning:
+                            label: bi('重建空配置', 'Reset Empty Config'),
+                            warning: bi(
                               '所有固定 IP 保护将关闭，应用可能直连。原文件将另存。已有加密备份时请优先选择「从备份迁入」。',
+                              'Disables all Fixed IP protections (apps may connect directly). Original file is backed up. Prefer "Import Bundle" if you have an encrypted backup.',
+                            ),
                             apply: resetUnreadableFixedIp,
                           })
                         }
                       >
-                        重建空配置
+                        {bi('重建空配置', 'Reset Empty')}
                       </Button>
                     )}
                     {!data.readFailed && (!previous || previous === latest) && (
                       <Typography color="text.secondary" variant="body2">
-                        暂无上一版
+                        {bi('暂无上一版', 'No previous snapshot')}
                       </Typography>
                     )}
                   </Stack>
                   {sharedTime && (
                     <Typography color="text.secondary" variant="body2">
-                      两份备份均写于 {savedTime(latestPoint.saved)}
-                      。上一版保留了这次保存前的配置。
+                      {bi(
+                        `两份备份均写于 ${savedTime(latestPoint.saved)}。上一版保留了这次保存前的配置。`,
+                        `Both snapshots were written at ${savedTime(latestPoint.saved)}. The previous copy keeps the prior config.`,
+                      )}
                     </Typography>
                   )}
                   {data.points
@@ -366,16 +442,27 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         }}
                       >
                         <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          {point.previous ? '上一版' : '最近有效配置'}
-                          {!sharedTime && ' · 备份于 ' + savedTime(point.saved)}
+                          {point.previous
+                            ? bi('上一版', 'Previous')
+                            : bi('最近有效配置', 'Latest Valid')}
+                          {!sharedTime &&
+                            bi(
+                              ` · 备份于 ${savedTime(point.saved)}`,
+                              ` · Saved ${savedTime(point.saved)}`,
+                            )}
                         </Typography>
                         <Typography variant="body2" color="text.secondary">
-                          {point.lines} 条专线 · {point.services} 项预设 ·{' '}
-                          {point.bindings} 个应用绑定
+                          {bi(
+                            `${point.lines} 条专线 · ${point.services} 项预设 · ${point.bindings} 个应用绑定`,
+                            `${point.lines} line(s) · ${point.services} preset(s) · ${point.bindings} app binding(s)`,
+                          )}
                         </Typography>
                         {point.changes.length > 0 && (
                           <Typography variant="caption" color="warning.main">
-                            与当前配置不同的项目 · {point.changes.join('、')}
+                            {bi(
+                              `与当前配置不同的项目 · ${point.changes.join('、')}`,
+                              `Differs from current · ${point.changes.join(', ')}`,
+                            )}
                           </Typography>
                         )}
                         <EntryChanges point={point} />
@@ -383,11 +470,19 @@ function RecoveryDialog({ close }: { close: () => void }) {
                     ))}
                   <Divider />
                   <Stack spacing={1}>
-                    <Typography sx={{ fontWeight: 600 }}>订阅回滚</Typography>
+                    <Typography sx={{ fontWeight: 600 }}>
+                      {bi('订阅回滚', 'Subscription Rollback')}
+                    </Typography>
                     <Typography variant="body2" color="text.secondary">
                       {data.subscriptions.length
-                        ? '恢复节点内容，保留当前更新方式和周期。下次自动更新仍会生效。'
-                        : '订阅内容更新后，这里会保留更新前的版本。'}
+                        ? bi(
+                            '恢复节点内容，保留当前更新方式和周期。下次自动更新仍会生效。',
+                            'Restores previous node content while keeping your update settings and schedule.',
+                          )
+                        : bi(
+                            '订阅内容更新后，这里会保留更新前的版本。',
+                            'Previous versions appear here after a subscription updates.',
+                          )}
                     </Typography>
                     {data.subscriptions.map((point) => (
                       <Stack
@@ -403,15 +498,21 @@ function RecoveryDialog({ close }: { close: () => void }) {
                             variant="caption"
                             color="text.secondary"
                           >
-                            备份于 {savedTime(point.saved)}
+                            {bi(
+                              `备份于 ${savedTime(point.saved)}`,
+                              `Saved ${savedTime(point.saved)}`,
+                            )}
                           </Typography>
                         </Typography>
                         <Button
                           disabled={busy || data.readFailed}
                           onClick={() =>
                             setAction({
-                              label: '回滚订阅',
-                              warning: `将「${point.name}」恢复到上一次更新前。内核会先检查节点和规则。`,
+                              label: bi('回滚订阅', 'Roll Back Subscription'),
+                              warning: bi(
+                                `将「${point.name}」恢复到上一次更新前。内核会先检查节点和规则。`,
+                                `Restores "${point.name}" to the version before its last update. The core validates nodes and rules first.`,
+                              ),
                               subscription: true,
                               apply: () =>
                                 restoreSubscriptionSnapshot(
@@ -421,7 +522,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                             })
                           }
                         >
-                          回滚订阅
+                          {bi('回滚订阅', 'Roll Back')}
                         </Button>
                       </Stack>
                     ))}
@@ -430,9 +531,10 @@ function RecoveryDialog({ close }: { close: () => void }) {
               )}
               <Divider />
               <Typography variant="body2" color="text.secondary">
-                Windows
-                软件内升级前会备份本机设置、订阅与专线。换电脑请使用加密迁移包，普通
-                ZIP 不含固定专线。
+                {bi(
+                  'Windows 软件内升级前会备份本机设置、订阅与专线。换电脑请使用加密迁移包，普通 ZIP 不含固定专线。',
+                  'In-app upgrades back up local settings, subscriptions, and lines. Use an encrypted transfer bundle when switching devices (standard ZIP excludes Fixed IP).',
+                )}
               </Typography>
               {otherBackups && (
                 <Button
@@ -443,7 +545,10 @@ function RecoveryDialog({ close }: { close: () => void }) {
                     otherBackups.open()
                   }}
                 >
-                  管理本机 ZIP 与 WebDAV 备份
+                  {bi(
+                    '管理本机 ZIP 与 WebDAV 备份',
+                    'Manage Local ZIP & WebDAV Backups',
+                  )}
                 </Button>
               )}
             </>
@@ -451,8 +556,14 @@ function RecoveryDialog({ close }: { close: () => void }) {
             <>
               <Typography variant="body2" color="text.secondary">
                 {tab === 'export'
-                  ? '加密保存固定专线、应用绑定、远程订阅链接和更新偏好。新电脑需联网重新下载订阅。本地脚本和系统代理设置不会迁移。'
-                  : '仅导入本人信任的文件。选择 .anchorpack 迁移包或旧版 .anchorip 专线备份。'}
+                  ? bi(
+                      '加密保存固定专线、应用绑定、远程订阅链接和更新偏好。新电脑需联网重新下载订阅。本地脚本和系统代理设置不会迁移。',
+                      'Encrypts Fixed IP lines, app bindings, remote subscription URLs, and update preferences. New devices re-download remote subscriptions. Local scripts and system proxy toggles are not transferred.',
+                    )
+                  : bi(
+                      '仅导入本人信任的文件。选择 .anchorpack 迁移包或旧版 .anchorip 专线备份。',
+                      'Only import bundles you trust. Choose an .anchorpack transfer bundle or legacy .anchorip line backup.',
+                    )}
               </Typography>
               {tab === 'import' && (
                 <Button
@@ -468,7 +579,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                     })
                   }
                 >
-                  {file?.name ?? '选择加密备份'}
+                  {file?.name ?? bi('选择加密备份', 'Select Encrypted Backup')}
                 </Button>
               )}
               <TextField
@@ -477,7 +588,12 @@ function RecoveryDialog({ close }: { close: () => void }) {
                 disabled={busy}
                 size="small"
                 label={
-                  tab === 'export' ? '设置迁移口令，至少 8 个字符' : '解密口令'
+                  tab === 'export'
+                    ? bi(
+                        '设置迁移口令，至少 8 个字符',
+                        'Set passphrase (at least 8 characters)',
+                      )
+                    : bi('解密口令', 'Decryption passphrase')
                 }
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -489,14 +605,17 @@ function RecoveryDialog({ close }: { close: () => void }) {
                     type="password"
                     disabled={busy}
                     size="small"
-                    label="再次输入口令"
+                    label={bi('再次输入口令', 'Confirm passphrase')}
                     value={repeat}
                     onChange={(e) => setRepeat(e.target.value)}
                     error={!!repeat && repeat !== password}
                     helperText={
                       repeat && repeat !== password
-                        ? '两次输入不一致'
-                        : '请单独保存口令，遗失后无法找回。'
+                        ? bi('两次输入不一致', 'Passphrases do not match')
+                        : bi(
+                            '请单独保存口令，遗失后无法找回。',
+                            'Store this passphrase separately; it cannot be recovered if lost.',
+                          )
                     }
                   />
                   <Button
@@ -515,7 +634,10 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         if (saved) {
                           setResult({
                             severity: 'success',
-                            text: '已保存迁移包。请在新电脑的恢复中心选择「从备份迁入」。',
+                            text: bi(
+                              '已保存迁移包。请在新电脑的恢复中心选择「从备份迁入」。',
+                              'Transfer bundle saved. Open Recovery Center → Import Bundle on the new device.',
+                            ),
                           })
                           setPassword('')
                           setRepeat('')
@@ -523,7 +645,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                       })
                     }
                   >
-                    保存加密迁移包
+                    {bi('保存加密迁移包', 'Save Encrypted Bundle')}
                   </Button>
                 </>
               ) : (
@@ -531,7 +653,10 @@ function RecoveryDialog({ close }: { close: () => void }) {
                   {!file?.legacy && (
                     <>
                       <Typography variant="body2">
-                        先联网下载订阅，跳过已有的相同链接。也可以只恢复专线。
+                        {bi(
+                          '先联网下载订阅，跳过已有的相同链接。也可以只恢复专线。',
+                          'Download remote subscriptions first (duplicates skipped), or restore Fixed IP lines only.',
+                        )}
                       </Typography>
                       <Button
                         disabled={
@@ -541,7 +666,7 @@ function RecoveryDialog({ close }: { close: () => void }) {
                         variant="outlined"
                         onClick={loadSubscriptions}
                       >
-                        解密并下载订阅
+                        {bi('解密并下载订阅', 'Decrypt & Download Subs')}
                       </Button>
                     </>
                   )}
@@ -551,9 +676,11 @@ function RecoveryDialog({ close }: { close: () => void }) {
                     onClick={() =>
                       file &&
                       setAction({
-                        label: '恢复专线',
-                        warning:
+                        label: bi('恢复专线', 'Restore Fixed IP Lines'),
+                        warning: bi(
                           '将用文件中的固定 IP、凭据和应用绑定替换本机专线。恢复后请确认订阅入口和实际出口。',
+                          'Replaces local Fixed IP lines, credentials, and app bindings with the backup. Re-verify transit and exit IPs afterward.',
+                        ),
                         apply: () =>
                           file.legacy
                             ? importFixedIpBundle(file.bundle, password)
@@ -561,13 +688,17 @@ function RecoveryDialog({ close }: { close: () => void }) {
                       })
                     }
                   >
-                    解密并恢复专线
+                    {bi('解密并恢复专线', 'Decrypt & Restore Lines')}
                   </Button>
                 </>
               )}
             </>
           )}
-          {busy && <Typography variant="body2">正在处理，请稍候…</Typography>}
+          {busy && (
+            <Typography variant="body2">
+              {bi('正在处理，请稍候…', 'Processing, please wait…')}
+            </Typography>
+          )}
           {result && <Alert severity={result.severity}>{result.text}</Alert>}
         </Stack>
       </DialogContent>
@@ -580,11 +711,13 @@ function RecoveryDialog({ close }: { close: () => void }) {
               void refresh()
             }}
           >
-            {isValidating ? '校验中…' : '重新校验'}
+            {isValidating
+              ? bi('校验中…', 'Checking…')
+              : bi('重新校验', 'Re-check')}
           </Button>
         )}
         <Button disabled={busy} onClick={close}>
-          关闭
+          {bi('关闭', 'Close')}
         </Button>
       </DialogActions>
       {action && (
@@ -595,9 +728,11 @@ function RecoveryDialog({ close }: { close: () => void }) {
             {action.point && <EntryChanges point={action.point} />}
           </DialogContent>
           <DialogActions>
-            <Button onClick={() => setAction(undefined)}>取消</Button>
+            <Button onClick={() => setAction(undefined)}>
+              {bi('取消', 'Cancel')}
+            </Button>
             <Button variant="contained" onClick={() => confirm(action)}>
-              确认{action.label}
+              {bi(`确认${action.label}`, `Confirm ${action.label}`)}
             </Button>
           </DialogActions>
         </Dialog>

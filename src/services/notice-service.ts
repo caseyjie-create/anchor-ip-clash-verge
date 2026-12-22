@@ -93,6 +93,47 @@ const CODED_ERROR_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>> = {
     'settings.feedback.errors.sysproxy.privilegeRequired',
   SYSPROXY_SYSTEM_CALL_FAILED:
     'settings.feedback.errors.sysproxy.systemCallFailed',
+  FIXED_IP_READ_FAILED: 'shared.feedback.errors.anchor.fixedIpReadFailed',
+  FIXED_IP_INVALID_CONFIG:
+    'shared.feedback.errors.anchor.fixedIpInvalidConfig',
+  FIXED_IP_PORT_CONFLICT: 'shared.feedback.errors.anchor.fixedIpPortConflict',
+  FIXED_IP_SAVE_FAILED: 'shared.feedback.errors.anchor.fixedIpSaveFailed',
+  FIXED_IP_APPLY_FAILED: 'shared.feedback.errors.anchor.fixedIpApplyFailed',
+  FIXED_IP_INACTIVE: 'shared.feedback.errors.anchor.fixedIpInactive',
+  FIXED_IP_NOT_READY: 'shared.feedback.errors.anchor.fixedIpNotReady',
+  FIXED_IP_LINE_NOT_FOUND:
+    'shared.feedback.errors.anchor.fixedIpLineNotFound',
+  FIXED_IP_FIX_LEAK_FAILED:
+    'shared.feedback.errors.anchor.fixedIpFixLeakFailed',
+  FIXED_IP_EXIT_CHECK_FAILED:
+    'shared.feedback.errors.anchor.fixedIpExitCheckFailed',
+  FIXED_IP_EXPORT_FAILED: 'shared.feedback.errors.anchor.fixedIpExportFailed',
+  FIXED_IP_IMPORT_FAILED: 'shared.feedback.errors.anchor.fixedIpImportFailed',
+  FIXED_IP_INVALID_DOMAIN:
+    'shared.feedback.errors.anchor.fixedIpInvalidDomain',
+  FIXED_IP_LOCK_STALE_RESUME:
+    'shared.feedback.errors.anchor.fixedIpLockStaleResume',
+  FIXED_IP_LOCK_PAUSE_FAILED:
+    'shared.feedback.errors.anchor.fixedIpLockPauseFailed',
+  FIXED_IP_LOCK_PERSIST_FAILED:
+    'shared.feedback.errors.anchor.fixedIpLockPersistFailed',
+  FIXED_IP_LOCK_ROLLBACK_INCOMPLETE:
+    'shared.feedback.errors.anchor.fixedIpLockRollbackIncomplete',
+  EXIT_ENTRY_BLOCKED: 'shared.feedback.errors.anchor.exitEntryBlocked',
+  EXIT_ROUTE_CHANGED: 'shared.feedback.errors.anchor.exitRouteChanged',
+  EXIT_CHECK_MODE: 'shared.feedback.errors.anchor.exitCheckMode',
+  PRESET_SYNC_FAILED: 'shared.feedback.errors.anchor.presetSyncFailed',
+  VPS_DEPLOY_FAILED: 'shared.feedback.errors.anchor.vpsDeployFailed',
+  VPS_MAINTAIN_FAILED: 'shared.feedback.errors.anchor.vpsMaintainFailed',
+  TRAFFIC_READ_FAILED: 'shared.feedback.errors.anchor.trafficReadFailed',
+  TRAFFIC_SAVE_FAILED: 'shared.feedback.errors.anchor.trafficSaveFailed',
+  AI_SOCIAL_PROBE_FAILED: 'shared.feedback.errors.anchor.aiSocialProbeFailed',
+  TERMINAL_LAUNCH_FAILED: 'shared.feedback.errors.anchor.terminalLaunchFailed',
+  LOCAL_API_UNAVAILABLE: 'shared.feedback.errors.anchor.localApiUnavailable',
+  PROCESS_TREE_FAILED: 'shared.feedback.errors.anchor.processTreeFailed',
+  INVALID_PORT: 'shared.feedback.errors.anchor.invalidPort',
+  INVALID_AUTH: 'shared.feedback.errors.anchor.invalidAuth',
+  INVALID_DOMAIN: 'shared.feedback.errors.anchor.invalidDomain',
 }
 
 let nextId = 0
@@ -308,6 +349,18 @@ function isCommandFailure(input: unknown): input is CommandFailure {
 }
 
 export function errorDetail(input: unknown): string {
+  if (isCommandFailure(input) && input.code) {
+    const key = CODED_ERROR_TRANSLATION_KEYS[input.code]
+    const lang = (i18n.resolvedLanguage || i18n.language || '').toLowerCase()
+    const translateKey = (k: TranslationKey) =>
+      (i18n.t as (translationKey: string) => string)(k)
+    if (key && i18n.isInitialized && lang && !lang.startsWith('zh')) {
+      return translateKey(key)
+    }
+    if (!input.detail.trim() && key && i18n.isInitialized) {
+      return translateKey(key)
+    }
+  }
   return extractDisplayText(input) ?? ''
 }
 

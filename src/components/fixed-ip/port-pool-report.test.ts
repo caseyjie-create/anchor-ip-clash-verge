@@ -8,7 +8,16 @@ import {
   getExitDriftSummary,
   recordExitIpObservation,
 } from './exit-drift-history'
-import { analyzePortPool } from './port-pool-report'
+import {
+  analyzePortPool,
+  applyPortPoolRowCheck,
+  applyPortPoolSelectAll,
+  formatBatchModalExport,
+  formatCopiedEndpointNotice,
+  formatPortPoolExport,
+  selectBatchModalExportLines,
+  selectPortPoolExportLines,
+} from './port-pool-report'
 import {
   lineEndpointFingerprint,
   PURITY_POOL_MAX_AGE_MS,
@@ -257,5 +266,192 @@ describe('port-pool stability and duplicate exit detection', () => {
     expect(masterOff.uniqueExitCount).toBe(0)
     expect(masterOff.disabledCount).toBe(2)
     expect(masterOff.byLineId.l4.state).toBe('disabled')
+  })
+
+  it('scopes port-pool exports strictly to filtered/selected rows without full-pool fallback and separates sanitized vs credential formats', () => {
+    const allLines = Array.from({ length: 10 }, (_, idx) => ({
+      ...makeLine(`l${idx + 1}`, `专线 ${idx + 1}`, 18101 + idx),
+      localPortUsername: `user${idx + 1}`,
+      localPortPassword: `secretPass${idx + 1}`,
+    }))
+    const filtered = allLines.slice(0, 3)
+    const selected = new Set<string>(['l1', 'l2', 'l9']) // l9 is hidden outside filtered
+    const summary = analyzePortPool(allLines, {}, {}, new Set<string>())
+
+    // Selected scope intersects with visible filtered rows (only l1 & l2, never hidden l9).
+    const selectedOut = selectPortPoolExportLines({
+      allLines,
+      filteredLines: filtered,
+      selectedIds: selected,
+      scope: 'selected',
+      exportVerifiedOnly: false,
+      masterEnabled: true,
+      auditSummary: summary,
+      isConfigured: () => true,
+    })
+    expect(selectedOut.map((l) => l.id)).toEqual(['l1', 'l2'])
+
+    // Zero filtered results MUST return [] and NEVER fall back to allLines.
+    const zeroFiltered = selectPortPoolExportLines({
+      allLines,
+      filteredLines: [],
+      selectedIds: selected,
+      scope: 'filtered',
+      exportVerifiedOnly: false,
+      masterEnabled: true,
+      auditSummary: summary,
+      isConfigured: () => true,
+    })
+    expect(zeroFiltered).toHaveLength(0)
+
+    // Sanitized export omits passwords completely; credentials export emits them only when chosen.
+    const sanitized = formatPortPoolExport({
+      lines: selectedOut,
+      credentialMode: 'sanitized',
+      masterEnabled: true,
+      auditSummary: summary,
+    })
+    expect(sanitized.includesPasswords).toBe(false)
+    expect(sanitized.raw).not.toContain('secretPass')
+    expect(sanitized.csv).not.toContain('secretPass')
+
+    const creds = formatPortPoolExport({
+      lines: selectedOut,
+      credentialMode: 'credentials',
+      showPasswords: false,
+      masterEnabled: true,
+      auditSummary: summary,
+    })
+    expect(creds.includesPasswords).toBe(true)
+    expect(creds.preview).not.toContain('secretPass')
+    expect(creds.preview).toContain('••••••')
+    expect(creds.raw).toContain('127.0.0.1:18101:user1:secretPass1')
+    expect(creds.csv).toContain('secretPass2')
+  })
+
+  it('keeps batch export modal strictly scoped on empty filter and sanitized by default', () => {
+    const allLines = [
+      {
+        ...makeLine('l1', '客户 A', 18101),
+        localPortUsername: 'alice',
+        localPortPassword: 'secret-alpha',
+      },
+      {
+        ...makeLine('l2', '客户 B', 18102),
+        localPortUsername: 'bob',
+        localPortPassword: 'secret-beta',
+      },
+    ]
+
+    // Empty allowedLineIds (e.g. search matched 0 rows) must return [] instead of falling back to all lines.
+    expect(
+      selectBatchModalExportLines({
+        allLines,
+        allowedLineIds: [],
+        isConfigured: () => true,
+      }),
+    ).toEqual([])
+
+    const scoped = selectBatchModalExportLines({
+      allLines,
+      allowedLineIds: ['l1'],
+      isConfigured: () => true,
+    })
+    expect(scoped.map((l) => l.id)).toEqual(['l1'])
+
+    for (const format of ['adspower', 'bitbrowser', 'csv'] as const) {
+      const sanitized = formatBatchModalExport({
+        lines: scoped,
+        format,
+        host: '127.0.0.1',
+        includeCredentials: false,
+      })
+      expect(sanitized.includesPasswords).toBe(false)
+      expect(sanitized.output).not.toContain('secret-alpha')
+      expect(sanitized.preview).not.toContain('secret-alpha')
+      expect(sanitized.output).not.toContain('secret-beta')
+    }
+
+    const withCreds = formatBatchModalExport({
+      lines: scoped,
+      format: 'adspower',
+      host: '127.0.0.1',
+      includeCredentials: true,
+      showPasswords: false,
+    })
+    expect(withCreds.includesPasswords).toBe(true)
+    expect(withCreds.preview).not.toContain('secret-alpha')
+    expect(withCreds.preview).toContain('••••••')
+    expect(withCreds.output).toContain('alice:secret-alpha@127.0.0.1:18101')
+  })
+
+  it('redacts credentials in single-line copy toast and never auto-widens selected scope on uncheck', () => {
+    // BUG 18: copied endpoint toast must never echo credentials or passwords.
+    const namedToast = formatCopiedEndpointNotice({
+      scheme: 'socks5',
+      host: '127.0.0.1',
+      port: 18101,
+      hasAuth: true,
+      lineName: '美国专线 01',
+    })
+    expect(namedToast).toContain('美国专线 01')
+    expect(namedToast).not.toContain('demo2026')
+    expect(namedToast).not.toContain('claude:')
+
+    const portToast = formatCopiedEndpointNotice({
+      scheme: 'http',
+      host: '127.0.0.1',
+      port: 18101,
+      hasAuth: true,
+    })
+    expect(portToast).toContain('http://127.0.0.1:18101')
+    expect(portToast).not.toContain('@')
+
+    // BUG 19: checking 1 row narrows to 'selected'; unchecking the last row keeps 'selected' (0 rows).
+    const allLines = [
+      makeLine('l1', '美国 01', 18101),
+      makeLine('l2', '美国 02', 18102),
+      makeLine('l3', '日本 01', 18103),
+      makeLine('l4', '英国 01', 18104),
+    ]
+    const summary = analyzePortPool(allLines, {}, {}, new Set<string>())
+    const checkedOne = applyPortPoolRowCheck({
+      visibleCheckedIds: new Set(),
+      lineId: 'l1',
+      checked: true,
+      currentScope: 'filtered',
+    })
+    expect(checkedOne.nextScope).toBe('selected')
+    expect([...checkedOne.nextCheckedIds]).toEqual(['l1'])
+
+    const uncheckedLast = applyPortPoolRowCheck({
+      visibleCheckedIds: checkedOne.nextCheckedIds,
+      lineId: 'l1',
+      checked: false,
+      currentScope: checkedOne.nextScope,
+    })
+    expect(uncheckedLast.nextScope).toBe('selected')
+    expect(uncheckedLast.nextCheckedIds.size).toBe(0)
+    expect(
+      selectPortPoolExportLines({
+        allLines,
+        filteredLines: allLines,
+        selectedIds: uncheckedLast.nextCheckedIds,
+        scope: uncheckedLast.nextScope,
+        exportVerifiedOnly: false,
+        masterEnabled: true,
+        auditSummary: summary,
+        isConfigured: () => true,
+      }),
+    ).toEqual([])
+
+    // Deselecting all via header checkbox also preserves 'selected' (0 rows).
+    const deselectedAll = applyPortPoolSelectAll({
+      filteredLineIds: allLines.map((l) => l.id),
+      checked: false,
+      currentScope: 'selected',
+    })
+    expect(deselectedAll.nextScope).toBe('selected')
+    expect(deselectedAll.nextCheckedIds.size).toBe(0)
   })
 })

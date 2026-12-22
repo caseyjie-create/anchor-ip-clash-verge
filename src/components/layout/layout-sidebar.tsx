@@ -146,15 +146,22 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
   }, [isAutoCollapsed, patchVerge, verge?.collapse_navbar])
 
   const labelFor = (item: (typeof navItems)[number]) => {
-    if (item.path === '/') return '总览驾驶舱'
-    if (item.path === '/fixed-ip') return '固定专线'
-    if (item.path === '/fixed-ip?tab=multi') return '端口池 · 指纹浏览器'
-    if (item.path === '/fixed-ip?tab=rules') return '分流与防封'
-    if (item.path === '/proxies') return '日常代理与订阅'
-    if (item.path === '/traffic') return '流量与监测'
-    if (item.path === '/resources') return '服务商推荐'
-    if (item.path === '/settings') return '系统设置'
-    if (item.path === '/unlock') return '网络测试'
+    if (item.path === '/') return t('layout.components.navigation.anchor.overview')
+    if (item.path === '/fixed-ip') return t('layout.components.navigation.anchor.fixedIp')
+    if (item.path === '/fixed-ip?tab=multi')
+      return t('layout.components.navigation.anchor.portPool')
+    if (item.path === '/fixed-ip?tab=rules')
+      return t('layout.components.navigation.anchor.routing')
+    if (item.path === '/proxies')
+      return t('layout.components.navigation.anchor.dailyProxies')
+    if (item.path === '/traffic')
+      return t('layout.components.navigation.anchor.trafficMonitor')
+    if (item.path === '/resources')
+      return t('layout.components.navigation.anchor.providers')
+    if (item.path === '/settings')
+      return t('layout.components.navigation.anchor.settings')
+    if (item.path === '/unlock')
+      return t('layout.components.navigation.anchor.networkTest')
     const label = t(item.label)
     if (verge?.language !== 'zh') return label
     return label.replaceAll(' ', '')
@@ -163,21 +170,31 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
   const coreReady = runningMode === 'Sidecar' || runningMode === 'Service'
   const statusLabel =
     runningMode === 'Sidecar'
-      ? `安全共存 · 独立内核 :${mixedPort}`
+      ? t('layout.components.navigation.anchor.sidebar.coexistSidecar', {
+          port: mixedPort,
+        })
       : runningMode === 'Service'
-        ? `服务内核运行中 :${mixedPort}`
-        : '内核未启动'
+        ? t('layout.components.navigation.anchor.sidebar.serviceRunning', {
+            port: mixedPort,
+          })
+        : t('layout.components.navigation.anchor.sidebar.coreStopped')
   const resourceBadge = hasUnreadCampaign
-    ? { label: '新', color: 'error' as const }
+    ? {
+        label: t('layout.components.navigation.anchor.sidebar.badgeNew'),
+        color: 'error' as const,
+      }
     : hasActiveCampaign
-      ? { label: '活动', color: 'warning' as const }
+      ? {
+          label: t('layout.components.navigation.anchor.sidebar.badgePromo'),
+          color: 'warning' as const,
+        }
       : undefined
 
   const navMenuItems = menuOrder.map((path, index) => {
     const item = navItemMap.get(path)
     if (!item) return null
-    const label =
-      destinations.find((g) => g.root === item.path)?.name ?? labelFor(item)
+    const dest = destinations.find((g) => g.root === item.path)
+    const label = dest ? t(dest.nameKey) : labelFor(item)
     const badge = item.path === '/resources' ? resourceBadge : undefined
 
     // A registered sortable, even a disabled one, gets the drag-and-drop ARIA
@@ -292,7 +309,10 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
       </List>
 
       {/* Bottom isolated coexistence status pill */}
-      <Tooltip title={`${statusLabel}（点击进入系统设置）`} placement="right">
+      <Tooltip
+        title={`${statusLabel} — ${t('layout.components.navigation.anchor.sidebar.coexistTooltip')}`}
+        placement="right"
+      >
         <Box
           component="button"
           type="button"
@@ -385,7 +405,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
           disabled={isAutoCollapsed}
         >
           {isAutoCollapsed
-            ? '窄屏已自动折叠导航栏'
+            ? t('layout.components.navigation.menu.collapseNavBar')
             : isCollapsed
               ? t('layout.components.navigation.menu.expandNavBar')
               : t('layout.components.navigation.menu.collapseNavBar')}

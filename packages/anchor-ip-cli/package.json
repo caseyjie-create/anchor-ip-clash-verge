@@ -1,6 +1,6 @@
 {
   "name": "anchor-ip-cli",
-  "version": "2.3.2",
+  "version": "2.4.0",
   "description": "Project-level fixed residential IP CLI for AnchorIP (direnv-style .anchor-ip.yaml + route explanation + exit verification)",
   "license": "GPL-3.0-only",
   "type": "module",

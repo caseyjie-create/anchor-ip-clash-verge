@@ -21,6 +21,7 @@ export interface CachedPuritySnapshot {
   latencyMs: number
   confirmed: boolean
   checkedAt: number
+  sampledEntry?: string
   endpointKey?: string
   intel?: ExitIpIntelligence
 }
@@ -153,6 +154,7 @@ export const saveCachedPurity = (
     latencyMs: intel.latencyMs,
     confirmed: intel.confirmed,
     checkedAt: Date.now(),
+    sampledEntry: intel.sampledEntry ?? undefined,
     endpointKey,
     intel,
   }

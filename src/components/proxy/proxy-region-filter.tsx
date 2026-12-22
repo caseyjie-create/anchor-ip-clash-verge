@@ -1,5 +1,8 @@
 import { CloseRounded, SearchRounded } from '@mui/icons-material'
 
+import { useBi } from '@/services/anchor-i18n'
+import { displayRegionLabel } from '@/utils/proxy-region'
+
 import './proxy-region-filter.scss'
 
 interface Props {
@@ -23,6 +26,7 @@ export function ProxyRegionFilter({
   onRegion,
   search,
 }: Props) {
+  const bi = useBi()
   if (!regions.length && !search) return null
   const more = regions.slice(5)
   return (
@@ -32,8 +36,11 @@ export function ProxyRegionFilter({
           <div className="node-query">
             <SearchRounded fontSize="small" />
             <input
-              aria-label="跨策略组搜索节点"
-              placeholder="搜索所有组的节点，如日本 02"
+              aria-label={bi('跨策略组搜索节点', 'Search nodes across groups')}
+              placeholder={bi(
+                '搜索所有组的节点，如日本 02',
+                'Search nodes across all groups, e.g. Japan 02',
+              )}
               value={search.query}
               onChange={(event) => search.onQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -44,7 +51,7 @@ export function ProxyRegionFilter({
             {search.query && (
               <button
                 type="button"
-                aria-label="清空节点搜索"
+                aria-label={bi('清空节点搜索', 'Clear node search')}
                 onClick={() => search.onQuery('')}
               >
                 <CloseRounded fontSize="small" />
@@ -55,9 +62,12 @@ export function ProxyRegionFilter({
             type="button"
             aria-pressed={search.currentOnly}
             onClick={search.onCurrent}
-            title="只显示每个策略组正在使用的节点"
+            title={bi(
+              '只显示每个策略组正在使用的节点',
+              'Show only the currently selected node in each group',
+            )}
           >
-            只看当前
+            {bi('只看当前', 'Active Only')}
           </button>
         </div>
       )}
@@ -65,9 +75,12 @@ export function ProxyRegionFilter({
         <div
           className="node-regions"
           role="group"
-          aria-label="按国家或地区筛选列表，不切换节点"
+          aria-label={bi(
+            '按国家或地区筛选列表，不切换节点',
+            'Filter list by region without switching active node',
+          )}
         >
-          <span>筛选</span>
+          <span>{bi('筛选', 'Filter')}</span>
           {['', ...regions.slice(0, 5)].map((name) => (
             <button
               type="button"
@@ -75,21 +88,21 @@ export function ProxyRegionFilter({
               aria-pressed={region === name}
               onClick={() => onRegion(name)}
             >
-              {name || '全部地区'}
+              {name ? displayRegionLabel(name) : bi('全部地区', 'All Regions')}
               {name && <span>{counts.get(name)}</span>}
             </button>
           ))}
           {!!more.length && (
             <select
-              aria-label="更多地区"
+              aria-label={bi('更多地区', 'More regions')}
               data-active={more.includes(region)}
               value={more.includes(region) ? region : ''}
               onChange={(event) => onRegion(event.target.value)}
             >
-              <option value="">更多地区</option>
+              <option value="">{bi('更多地区', 'More regions')}</option>
               {more.map((name) => (
                 <option key={name} value={name}>
-                  {name} ({counts.get(name)})
+                  {displayRegionLabel(name)} ({counts.get(name)})
                 </option>
               ))}
             </select>

@@ -15,24 +15,13 @@ import {
 import { Fragment, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr'
 
+import { useBi } from '@/services/anchor-i18n'
 import {
   getFixedIpConfig,
   type RouteSimulationResult,
   simulateFixedIpRoute,
 } from '@/services/cmds'
 import { configuredLines } from '@/utils/connection-route'
-
-const OUTCOME_META: Record<string, { label: string; badge: string }> = {
-  fixed_ip: { label: '命中固定专线', badge: 'v2-badge v2-badge-emerald' },
-  paused_lock: {
-    label: '专线锁定暂停 (REJECT)',
-    badge: 'v2-badge v2-badge-rose',
-  },
-  proxy: { label: '普通代理出口', badge: 'v2-badge v2-badge-cobalt' },
-  direct: { label: '本机直连 (DIRECT)', badge: 'v2-badge v2-badge-amber' },
-  reject: { label: '规则拦截 (REJECT)', badge: 'v2-badge v2-badge-rose' },
-  unknown: { label: '未识别出口', badge: 'v2-badge v2-badge-cobalt' },
-}
 
 const SAMPLE_HOSTS = [
   'api.anthropic.com',
@@ -42,6 +31,34 @@ const SAMPLE_HOSTS = [
 ] as const
 
 export function RouteSimulatorBar() {
+  const bi = useBi()
+  const outcomeMeta: Record<string, { label: string; badge: string }> = {
+    fixed_ip: {
+      label: bi('规则预测：命中固定专线', 'Predicted: Fixed IP Line'),
+      badge: 'v2-badge v2-badge-emerald',
+    },
+    paused_lock: {
+      label: bi('规则预测：锁定暂停 (REJECT)', 'Predicted: Lock Paused (REJECT)'),
+      badge: 'v2-badge v2-badge-rose',
+    },
+    proxy: {
+      label: bi('规则预测：普通代理出口', 'Predicted: General Proxy'),
+      badge: 'v2-badge v2-badge-cobalt',
+    },
+    direct: {
+      label: bi('规则预测：本机直连 (DIRECT)', 'Predicted: Direct (DIRECT)'),
+      badge: 'v2-badge v2-badge-amber',
+    },
+    reject: {
+      label: bi('规则预测：规则拦截 (REJECT)', 'Predicted: Blocked (REJECT)'),
+      badge: 'v2-badge v2-badge-rose',
+    },
+    unknown: {
+      label: bi('规则预测：未识别出口', 'Predicted: Unknown Outbound'),
+      badge: 'v2-badge v2-badge-cobalt',
+    },
+  }
+
   const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig, {
     revalidateOnFocus: false,
   })
@@ -81,7 +98,10 @@ export function RouteSimulatorBar() {
     if (!trimmedHost && !trimmedProc) {
       invalidateStaleResult()
       setError(
-        '请输入要测试的域名/网址或应用进程名（如 chatgpt.com / chrome.exe）',
+        bi(
+          '请输入要测试的域名/网址或应用进程名（如 chatgpt.com / chrome.exe）',
+          'Enter a domain/URL or app process name to simulate (e.g. chatgpt.com / chrome.exe)',
+        ),
       )
       return
     }
@@ -110,7 +130,7 @@ export function RouteSimulatorBar() {
   }
 
   const meta = result
-    ? (OUTCOME_META[result.outcome] ?? OUTCOME_META.unknown)
+    ? (outcomeMeta[result.outcome] ?? outcomeMeta.unknown)
     : null
 
   return (
@@ -130,12 +150,15 @@ export function RouteSimulatorBar() {
         >
           <AltRouteRounded fontSize="small" color="primary" />
           <Typography variant="subtitle2" noWrap sx={{ fontWeight: 700 }}>
-            查询怎么走
+            {bi('查询怎么走', 'Route Simulator')}
           </Typography>
         </Stack>
         <TextField
           size="small"
-          placeholder="输入域名或网址（如 chatgpt.com / api.anthropic.com）"
+          placeholder={bi(
+            '输入域名或网址（如 chatgpt.com / api.anthropic.com）',
+            'Domain or URL (e.g. chatgpt.com / api.anthropic.com)',
+          )}
           value={host}
           onChange={(e) => {
             setHost(e.target.value)
@@ -165,8 +188,8 @@ export function RouteSimulatorBar() {
               {...params}
               placeholder={
                 boundProcesses.length
-                  ? '选择或输入进程（如 chrome.exe）'
-                  : '应用进程名（可选）'
+                  ? bi('选择或输入进程（如 chrome.exe）', 'Select or enter process (e.g. chrome.exe)')
+                  : bi('应用进程名（可选）', 'App process (optional)')
               }
               onKeyDown={(e) => {
                 if (
@@ -189,13 +212,13 @@ export function RouteSimulatorBar() {
           onClick={() => void runSimulation()}
           sx={{ whiteSpace: 'nowrap', px: 2 }}
         >
-          {loading ? '推演中…' : '模拟分流'}
+          {loading ? bi('推演中…', 'Simulating…') : bi('模拟分流', 'Simulate')}
         </Button>
       </Stack>
 
       <div className="v2-sim-quick">
         <Typography variant="caption" color="text.secondary" sx={{ mr: 0.25 }}>
-          快捷测试：
+          {bi('快捷测试：', 'Quick test:')}
         </Typography>
         {SAMPLE_HOSTS.map((sample) => (
           <button
@@ -225,13 +248,13 @@ export function RouteSimulatorBar() {
             color="text.secondary"
             sx={{ display: 'block', mb: 0.25 }}
           >
-            本次推演对象：
+            {bi('规则推演预览（非实时连接）：', 'Rule prediction preview (not live traffic): ')}
             <strong style={{ fontFamily: 'Consolas, monospace' }}>
               {queriedTarget.host}
             </strong>
             {queriedTarget.processName
-              ? ` · 进程 ${queriedTarget.processName}`
-              : '（未指定进程）'}
+              ? bi(` · 进程 ${queriedTarget.processName}`, ` · Process ${queriedTarget.processName}`)
+              : bi('（未指定进程）', ' (any process)')}
           </Typography>
           <Stack
             direction="row"
@@ -252,7 +275,7 @@ export function RouteSimulatorBar() {
               <span className={meta.badge}>{meta.label}</span>
               <Typography variant="body2" sx={{ fontWeight: 750 }}>
                 {result.lineName
-                  ? `${result.lineName}（${result.targetGroup}）`
+                  ? `${result.lineName} (${result.targetGroup})`
                   : result.targetGroup}
               </Typography>
               <span className="v2-badge v2-badge-cyan">
@@ -272,7 +295,7 @@ export function RouteSimulatorBar() {
 
           {(result.hopSummary ?? []).length > 0 && (
             <div className="v2-sim-hops">
-              <span>推演链路</span>
+              <span>{bi('推演链路', 'Predicted hops')}</span>
               {(result.hopSummary ?? []).map((hop, idx) => (
                 <Fragment key={hop}>
                   {idx > 0 && <ArrowForwardRounded sx={{ fontSize: 13 }} />}
@@ -295,8 +318,10 @@ export function RouteSimulatorBar() {
                 color="text.secondary"
                 sx={{ fontWeight: 650 }}
               >
-                较低优先级同时匹配的规则（存在覆盖，共{' '}
-                {(result.conflicts ?? []).length} 条）：
+                {bi(
+                  `较低优先级同时匹配的规则（存在覆盖，共 ${(result.conflicts ?? []).length} 条）：`,
+                  `Lower-priority matching rules shadowed by this rule (${(result.conflicts ?? []).length}):`,
+                )}
               </Typography>
               <Stack spacing={0.25} sx={{ mt: 0.35 }}>
                 {(result.conflicts ?? []).slice(0, 4).map((c) => (
@@ -307,7 +332,7 @@ export function RouteSimulatorBar() {
                     sx={{ fontFamily: 'Consolas, monospace' }}
                   >
                     #{c.ruleIndex} {c.rule}
-                    {c.lineName ? `（${c.lineName}）` : ''}
+                    {c.lineName ? ` (${c.lineName})` : ''}
                   </Typography>
                 ))}
               </Stack>

@@ -31,6 +31,7 @@ import {
   type RecordedDomainCategory,
   summarizeRecordedHosts,
 } from '@/components/fixed-ip/rule-recorder'
+import { bi, useBi } from '@/services/anchor-i18n'
 import {
   getFixedIpPresetCatalog,
   type FixedIpConfig,
@@ -52,13 +53,26 @@ interface RuleRecorderDialogProps {
   onSaved?: () => void
 }
 
-const CATEGORY_META: Record<
-  RecordedDomainCategory,
-  { label: string; badge: string }
-> = {
-  core: { label: '核心服务', badge: 'v2-badge v2-badge-emerald' },
-  static: { label: '静态资源 / CDN', badge: 'v2-badge v2-badge-cyan' },
-  thirdParty: { label: '第三方统计 / 遥测', badge: 'v2-badge v2-badge-amber' },
+const categoryMeta = (
+  cat: RecordedDomainCategory,
+): { label: string; badge: string } => {
+  switch (cat) {
+    case 'core':
+      return {
+        label: bi('核心服务', 'Core Service'),
+        badge: 'v2-badge v2-badge-emerald',
+      }
+    case 'static':
+      return {
+        label: bi('静态资源 / CDN', 'Static / CDN'),
+        badge: 'v2-badge v2-badge-cyan',
+      }
+    case 'thirdParty':
+      return {
+        label: bi('第三方统计 / 遥测', 'Telemetry / 3rd-Party'),
+        badge: 'v2-badge v2-badge-amber',
+      }
+  }
 }
 
 const canonicalRuleDomain = (raw: string): string => {
@@ -88,6 +102,7 @@ export function RuleRecorderDialog({
   onClose,
   onSaved,
 }: RuleRecorderDialogProps) {
+  const biLocal = useBi()
   const { data: presetCatalog } = useSWR(
     ['getFixedIpPresetCatalog'],
     () => getFixedIpPresetCatalog(false),
@@ -254,7 +269,7 @@ export function RuleRecorderDialog({
       }
     }
     if (effectiveTargetLineId !== 'main' && config.enabled && isLineConfigured(config)) {
-      inspectLine('main', '主专线', config.customDomains, config.presetIds)
+      inspectLine('main', bi('主专线', 'Primary Line'), config.customDomains, config.presetIds)
     }
     for (const extra of config.extraProfiles) {
       if (extra.id === effectiveTargetLineId) continue
@@ -341,7 +356,12 @@ export function RuleRecorderDialog({
           (p) => p.id === effectiveTargetLineId,
         )
         if (!target || !target.enabled || !isLineConfigured(target)) {
-          throw new Error('所选固定专线未启用或尚未配置完整')
+          throw new Error(
+            biLocal(
+              '所选固定专线未启用或尚未配置完整',
+              'Selected fixed line is disabled or incomplete',
+            ),
+          )
         }
         const existing = new Set(
           target.customDomains.map(canonicalRuleDomain).filter(Boolean),
@@ -377,15 +397,24 @@ export function RuleRecorderDialog({
 
       if (mismatched.length > 0) {
         showNotice.warning(
-          `已保存 ${chosenDomains.length} 条域名，但复核发现被更高优先级规则覆盖：${mismatched.slice(0, 2).join('；')}。请检查进程绑定或前置专线预设。`,
+          biLocal(
+            `已保存 ${chosenDomains.length} 条域名，但复核发现被更高优先级规则覆盖：${mismatched.slice(0, 2).join('；')}。请检查进程绑定或前置专线预设。`,
+            `Saved ${chosenDomains.length} domain(s), but higher-priority rules override: ${mismatched.slice(0, 2).join('; ')}. Check process bindings or earlier presets.`,
+          ),
         )
       } else if (verifyErrors > 0) {
         showNotice.info(
-          `已保存 ${chosenDomains.length} 条域名至目标专线（${verifyErrors} 条自动复核暂未响应，请在规则页手动核验）`,
+          biLocal(
+            `已保存 ${chosenDomains.length} 条域名至目标专线（${verifyErrors} 条自动复核暂未响应，请在规则页手动核验）`,
+            `Saved ${chosenDomains.length} domain(s) (${verifyErrors} verification check(s) did not respond; verify on Rules page)`,
+          ),
         )
       } else {
         showNotice.success(
-          `已将 ${chosenDomains.length} 条域名规则加入目标专线并复核生效`,
+          biLocal(
+            `已将 ${chosenDomains.length} 条域名规则加入目标专线并复核生效`,
+            `Added ${chosenDomains.length} domain rule(s) to target line and verified`,
+          ),
         )
       }
       onSaved?.()
@@ -405,11 +434,18 @@ export function RuleRecorderDialog({
       try {
         await navigator.clipboard.writeText(payload)
       } catch {
-        showNotice.error('复制脱敏规则建议失败，请重试')
+        showNotice.error(
+          biLocal('复制脱敏规则建议失败，请重试', 'Failed to copy sanitized rules'),
+        )
         return
       }
     }
-    showNotice.success('已复制脱敏域名建议 JSON（不含个人 IP 或凭据）')
+    showNotice.success(
+      biLocal(
+        '已复制脱敏域名建议 JSON（不含个人 IP 或凭据）',
+        'Copied sanitized domain JSON (no personal IPs or credentials)',
+      ),
+    )
   }
 
   return (
@@ -427,22 +463,27 @@ export function RuleRecorderDialog({
           gap: 1,
         }}
       >
-        <span>智能录制分流规则 · {appName}</span>
+        <span>
+          {biLocal('智能录制分流规则', 'Smart Rule Recorder')} · {appName}
+        </span>
         <Chip
           size="small"
           color={recording ? 'error' : 'default'}
           icon={recording ? <FiberManualRecordRounded /> : undefined}
           label={
             recording
-              ? `学习中 ${formatTimer(elapsedSec)}`
-              : `已停止 ${formatTimer(elapsedSec)}`
+              ? biLocal(`学习中 ${formatTimer(elapsedSec)}`, `Recording ${formatTimer(elapsedSec)}`)
+              : biLocal(`已停止 ${formatTimer(elapsedSec)}`, `Stopped ${formatTimer(elapsedSec)}`)
           }
         />
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.5}>
           <Alert severity="info" sx={{ py: 0.25 }}>
-            完全在本机根据 Mihomo 连接记录观察域名，不解密 HTTPS，不记录账号或聊天内容。录制期间正常操作「{appName}」即可。
+            {biLocal(
+              `完全在本机根据 Mihomo 连接记录观察域名，不解密 HTTPS，不记录账号或聊天内容。录制期间正常操作「${appName}」即可。`,
+              `Observes domains locally from Mihomo connection logs without decrypting HTTPS or capturing credentials. Simply use "${appName}" normally while recording.`,
+            )}
           </Alert>
 
           <Stack
@@ -469,12 +510,14 @@ export function RuleRecorderDialog({
                 }
                 onClick={() => setRecording((r) => !r)}
               >
-                {recording ? '暂停录制' : '继续录制'}
+                {recording
+                  ? biLocal('暂停录制', 'Pause')
+                  : biLocal('继续录制', 'Resume')}
               </Button>
               <FormControl size="small" sx={{ minWidth: 170 }}>
-                <InputLabel>加入目标专线</InputLabel>
+                <InputLabel>{biLocal('加入目标专线', 'Target Line')}</InputLabel>
                 <Select
-                  label="加入目标专线"
+                  label={biLocal('加入目标专线', 'Target Line')}
                   value={effectiveTargetLineId}
                   onChange={(e) => setTargetLineId(e.target.value)}
                 >
@@ -483,7 +526,7 @@ export function RuleRecorderDialog({
                     return (
                       <MenuItem key={line.id} value={line.id} disabled={!ready}>
                         {line.name}
-                        {!ready ? '（未启用）' : ''}
+                        {!ready ? biLocal('（未启用）', ' (Disabled)') : ''}
                       </MenuItem>
                     )
                   })}
@@ -491,13 +534,19 @@ export function RuleRecorderDialog({
               </FormControl>
             </Stack>
             <Typography variant="caption" color="text.secondary">
-              发现 {entries.length} · 已选 {chosenDomains.length}
+              {biLocal(
+                `发现 ${entries.length} · 已选 ${chosenDomains.length}`,
+                `Found ${entries.length} · Selected ${chosenDomains.length}`,
+              )}
             </Typography>
           </Stack>
 
           {processOwnerConflict && (
             <Alert severity="warning" sx={{ py: 0.25 }}>
-              应用「{appName}」已整进程绑定到「{processOwnerConflict.name}」（进程规则优先级高于域名规则）。写入其他专线的域名在该应用内可能不会优先生效。
+              {biLocal(
+                `应用「${appName}」已整进程绑定到「${processOwnerConflict.name}」（进程规则优先级高于域名规则）。写入其他专线的域名在该应用内可能不会优先生效。`,
+                `"${appName}" is bound by process to "${processOwnerConflict.name}" (process rules override domain rules). Domains added to another line may not take precedence inside this app.`,
+              )}
             </Alert>
           )}
 
@@ -505,9 +554,10 @@ export function RuleRecorderDialog({
             <Alert severity="warning" sx={{ py: 0.35 }}>
               <Stack spacing={0.5}>
                 <span>
-                  检测到 {domainConflicts.length} 条域名已被其他已启用专线覆盖（如{' '}
-                  {domainConflicts[0].domain} → {domainConflicts[0].lineName}
-                  {domainConflicts[0].fromPreset ? ' 的规则库预设' : ''}）。
+                  {biLocal(
+                    `检测到 ${domainConflicts.length} 条域名已被其他已启用专线覆盖（如 ${domainConflicts[0].domain} → ${domainConflicts[0].lineName}${domainConflicts[0].fromPreset ? ' 的规则库预设' : ''}）。`,
+                    `${domainConflicts.length} domain(s) are already matched by another enabled line (e.g. ${domainConflicts[0].domain} → ${domainConflicts[0].lineName}${domainConflicts[0].fromPreset ? ' preset' : ''}).`,
+                  )}
                 </span>
                 {customDomainConflicts.length > 0 && (
                   <FormControlLabel
@@ -521,14 +571,20 @@ export function RuleRecorderDialog({
                     }
                     label={
                       <Typography variant="caption">
-                        保存时自动从其他专线自定义域名中迁出冲突项，确保目标专线生效
+                        {biLocal(
+                          '保存时自动从其他专线自定义域名中迁出冲突项，确保目标专线生效',
+                          'Automatically remove conflicting custom domains from other lines on save',
+                        )}
                       </Typography>
                     }
                   />
                 )}
                 {presetDomainConflicts.length > 0 && (
                   <Typography variant="caption" color="text.secondary">
-                    其中 {presetDomainConflicts.length} 条命中了其他专线的内置预设（无法自动迁出，请按需在对应专线取消勾选该预设）。
+                    {biLocal(
+                      `其中 ${presetDomainConflicts.length} 条命中了其他专线的内置预设（无法自动迁出，请按需在对应专线取消勾选该预设）。`,
+                      `${presetDomainConflicts.length} hit built-in presets on other lines and must be unchecked there if needed.`,
+                    )}
                   </Typography>
                 )}
               </Stack>
@@ -543,7 +599,7 @@ export function RuleRecorderDialog({
               sx={{ flexWrap: 'wrap', alignItems: 'center' }}
             >
               <Typography variant="caption" color="text.secondary">
-                按分类全选/反选：
+                {biLocal('按分类全选/反选：', 'Toggle by category:')}
               </Typography>
               {(['core', 'static', 'thirdParty'] as const).map((cat) => (
                 <button
@@ -552,7 +608,7 @@ export function RuleRecorderDialog({
                   className="v2-sim-pill"
                   onClick={() => toggleCategory(cat)}
                 >
-                  {CATEGORY_META[cat].label} ({countsByCat[cat]})
+                  {categoryMeta(cat).label} ({countsByCat[cat]})
                 </button>
               ))}
             </Stack>
@@ -568,12 +624,15 @@ export function RuleRecorderDialog({
                 color: 'text.secondary',
               }}
             >
-              等待「{appName}」产生新的域名连接…
+              {biLocal(
+                `等待「${appName}」产生新的域名连接…`,
+                `Waiting for "${appName}" to initiate new domain connections…`,
+              )}
             </Box>
           ) : (
             <Stack spacing={0.6} sx={{ maxHeight: 300, overflowY: 'auto' }}>
               {entries.map((entry) => {
-                const cat = CATEGORY_META[entry.category]
+                const cat = categoryMeta(entry.category)
                 const checked = selected[entry.domain] ?? entry.recommended
                 const isWidened = Boolean(
                   widened[entry.domain] && entry.suggestedParentDomain,
@@ -629,8 +688,10 @@ export function RuleRecorderDialog({
                             color="text.secondary"
                             noWrap
                           >
-                            精确主机 {entry.domain}（{entry.hits} 次）
-                            {isWidened ? ' · 已手动扩大至父域' : ''}
+                            {biLocal(
+                              `精确主机 ${entry.domain}（${entry.hits} 次）${isWidened ? ' · 已手动扩大至父域' : ''}`,
+                              `Exact host ${entry.domain} (${entry.hits} hits)${isWidened ? ' · Widened to parent domain' : ''}`,
+                            )}
                           </Typography>
                         </Box>
                       }
@@ -643,8 +704,11 @@ export function RuleRecorderDialog({
                           color={isWidened ? 'primary' : 'default'}
                           label={
                             isWidened
-                              ? '恢复精确主机'
-                              : `扩大至 ${entry.suggestedParentDomain}`
+                              ? biLocal('恢复精确主机', 'Use Exact Host')
+                              : biLocal(
+                                  `扩大至 ${entry.suggestedParentDomain}`,
+                                  `Widen to ${entry.suggestedParentDomain}`,
+                                )
                           }
                           onClick={() =>
                             setWidened((prev) => ({
@@ -671,11 +735,11 @@ export function RuleRecorderDialog({
           disabled={!chosenDomains.length}
           onClick={() => void handleCopySanitized()}
         >
-          复制脱敏规则建议
+          {biLocal('复制脱敏规则建议', 'Copy Sanitized JSON')}
         </Button>
         <Stack direction="row" spacing={1}>
           <Button onClick={onClose} disabled={saving}>
-            关闭
+            {biLocal('关闭', 'Close')}
           </Button>
           <Button
             variant="contained"
@@ -687,7 +751,12 @@ export function RuleRecorderDialog({
             }
             onClick={() => void handleApply()}
           >
-            {saving ? '写入并复核中…' : `加入专线（${chosenDomains.length}）`}
+            {saving
+              ? biLocal('写入并复核中…', 'Saving & Verifying…')
+              : biLocal(
+                  `加入专线（${chosenDomains.length}）`,
+                  `Add to Line (${chosenDomains.length})`,
+                )}
           </Button>
         </Stack>
       </DialogActions>

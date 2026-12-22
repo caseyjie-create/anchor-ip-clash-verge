@@ -1,9 +1,10 @@
 import { useState } from 'react'
 
+import { useBi } from '@/services/anchor-i18n'
 import { nodeHealth, type EntryTrace } from '@/store/entry-history'
 import type { ProxyNodeView } from '@/types/proxy-view'
 import { classifyDelay } from '@/utils/delay'
-import { proxyRegion, regionLabel } from '@/utils/proxy-region'
+import { displayRegionLabel, proxyRegion, regionLabel } from '@/utils/proxy-region'
 
 import {
   entryHealthLabel,
@@ -22,23 +23,29 @@ export function EntryHistory({
   failures: number
   pending: number
 }) {
+  const biLocal = useBi()
   const { changes } = history
   return (
     <details className="entry-history">
       <summary>
-        入口切换记录
+        {biLocal('入口切换记录', 'Transit Switch History')}
         <span>
-          {changes.length ? `最近 ${changes.length} 次` : '本次运行暂无切换'}
+          {changes.length
+            ? biLocal(`最近 ${changes.length} 次`, `Last ${changes.length}`)
+            : biLocal('本次运行暂无切换', 'No switches this session')}
         </span>
         <span className="entry-counts">
-          可达 {passed} · 失败 {failures} · 待确认 {pending}
+          {biLocal(
+            `可达 ${passed} · 失败 ${failures} · 待确认 ${pending}`,
+            `OK ${passed} · Fail ${failures} · Pending ${pending}`,
+          )}
         </span>
       </summary>
       <p>
-        内核每分钟探测入口，延迟相差 10 ms
-        以内可能保留原节点。超过三分钟未更新时显示待复测。公网出口请看专线实测。
-        本次运行仅保留当前优选范围最近 20
-        条记录，时间为发现切换的时刻，后台可能漏记。
+        {biLocal(
+          '内核每分钟探测入口，延迟相差 10 ms 以内可能保留原节点。超过三分钟未更新时显示待复测。公网出口请看专线实测。本次运行仅保留当前优选范围最近 20 条记录，时间为发现切换的时刻，后台可能漏记。',
+          'The core probes transit nodes every minute and keeps the current node within a 10 ms tolerance. Keeps up to 20 recent switches in this session; check line exit probes for public IP verification.',
+        )}
       </p>
       {changes.length > 0 && (
         <ol>
@@ -76,6 +83,7 @@ export function FirstHopPool({
   now,
   onChange,
 }: Props) {
+  const biLocal = useBi()
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(() =>
     current
@@ -89,9 +97,11 @@ export function FirstHopPool({
   const result = normalized && proxyRegion(normalized)
   const visible = allRegions.filter((code) => {
     const label = regionLabel(code)
+    const display = displayRegionLabel(label)
     return (
       !normalized ||
       label.includes(normalized) ||
+      display.toLowerCase().includes(normalized) ||
       code.toLowerCase() === normalized ||
       result === label
     )
@@ -137,20 +147,23 @@ export function FirstHopPool({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            aria-label="搜索地区"
-            placeholder="搜索地区或代码"
+            aria-label={biLocal('搜索地区', 'Search region')}
+            placeholder={biLocal('搜索地区或代码', 'Search region or code')}
           />
-          <div role="group" aria-label="可选地区">
+          <div role="group" aria-label={biLocal('可选地区', 'Available regions')}>
             {visible.map((region) => {
               const selected = choices.find((c) => c.region === region)
               const total = regions.get(region)?.size ?? 0
-              const label = regionLabel(region)
+              const label = displayRegionLabel(regionLabel(region))
               return (
                 <div key={region} data-current={region === code}>
                   <input
                     type="checkbox"
                     checked={!!selected}
-                    aria-label={(selected ? '移除' : '选择') + label}
+                    aria-label={
+                      (selected ? biLocal('移除', 'Remove ') : biLocal('选择', 'Select ')) +
+                      label
+                    }
                     onChange={() => {
                       setActive(region)
                       replace(region, selected ? undefined : [])
@@ -172,7 +185,7 @@ export function FirstHopPool({
                 </div>
               )
             })}
-            {!visible.length && <p>未找到地区</p>}
+            {!visible.length && <p>{biLocal('未找到地区', 'No matching regions')}</p>}
           </div>
         </div>
         {code ? (
@@ -185,10 +198,20 @@ export function FirstHopPool({
                   replace(code, e.target.checked ? [] : undefined)
                 }
               />
-              <b>{regionLabel(code)}全部节点</b>
-              <small>含后续新增</small>
+              <b>
+                {biLocal(
+                  `${regionLabel(code)}全部节点`,
+                  `All ${displayRegionLabel(regionLabel(code))} Nodes`,
+                )}
+              </b>
+              <small>{biLocal('含后续新增', 'Includes future nodes')}</small>
             </label>
-            <div role="group" aria-label={regionLabel(code) + '节点'}>
+            <div
+              role="group"
+              aria-label={
+                displayRegionLabel(regionLabel(code)) + biLocal('节点', ' nodes')
+              }
+            >
               {names.map((name) => {
                 const copies = duplicates.get(name)
                 const record = available?.get(name)
@@ -211,14 +234,16 @@ export function FirstHopPool({
                         onChange={(e) => toggleNode(name, e.target.checked)}
                       />
                       <span>{name}</span>
-                      {selected && <b className="entry-current">当前</b>}
+                      {selected && (
+                        <b className="entry-current">{biLocal('当前', 'Active')}</b>
+                      )}
                       <small
                         title={
                           now !== undefined &&
                           !copies &&
                           sample &&
                           Number.isFinite(Date.parse(sample.time))
-                            ? '内核最近探测 ' +
+                            ? biLocal('内核最近探测 ', 'Last core probe ') +
                               new Date(sample.time).toLocaleString()
                             : undefined
                         }
@@ -231,11 +256,13 @@ export function FirstHopPool({
                         }
                       >
                         {!record
-                          ? '未找到'
+                          ? biLocal('未找到', 'Missing')
                           : copies
-                            ? copies + ' 个同名节点'
+                            ? biLocal(`${copies} 个同名节点`, `${copies} duplicate names`)
                             : status === 'measured'
-                              ? (now === undefined ? '示例 · ' : '可达 · ') +
+                              ? (now === undefined
+                                  ? biLocal('示例 · ', 'Demo · ')
+                                  : biLocal('可达 · ', 'OK · ')) +
                                 sample?.delay +
                                 ' ms'
                               : entryHealthLabel[status]}
@@ -244,20 +271,38 @@ export function FirstHopPool({
                     {!!record && (
                       <button
                         type="button"
-                        aria-label={regionLabel(code) + '仅选' + name}
+                        aria-label={
+                          displayRegionLabel(regionLabel(code)) +
+                          biLocal('仅选', ' only ') +
+                          name
+                        }
                         onClick={() => replace(code, [name])}
                       >
-                        {copies ? '仅选此名称' : '仅选此项'}
+                        {copies
+                          ? biLocal('仅选此名称', 'Only Name')
+                          : biLocal('仅选此项', 'Only')}
                       </button>
                     )}
                   </div>
                 )
               })}
-              {!names.length && <p>订阅中暂时没有该地区的节点。</p>}
+              {!names.length && (
+                <p>
+                  {biLocal(
+                    '订阅中暂时没有该地区的节点。',
+                    'No nodes for this region in your current subscription.',
+                  )}
+                </p>
+              )}
             </div>
           </div>
         ) : (
-          <p>请换个名称或清除筛选。</p>
+          <p>
+            {biLocal(
+              '请换个名称或清除筛选。',
+              'Try another search term or clear the filter.',
+            )}
+          </p>
         )}
       </div>
       {choices.length > 0 && (
@@ -271,23 +316,31 @@ export function FirstHopPool({
                 setActive(region)
               }}
             >
-              {regionLabel(region)} ·{' '}
-              {nodes.length ? '指定 ' + nodes.length + ' 个' : '全部'}
+              {displayRegionLabel(regionLabel(region))} ·{' '}
+              {nodes.length
+                ? biLocal(`指定 ${nodes.length} 个`, `${nodes.length} pinned`)
+                : biLocal('全部', 'All')}
             </button>
           ))}
           <button type="button" onClick={() => onChange([])}>
-            清空选择
+            {biLocal('清空选择', 'Clear')}
           </button>
         </div>
       )}
       {missing.length > 0 && (
         <p className="entry-missing">
-          订阅中暂缺 {missing.join('、')}。已保留选择，恢复后自动加入。
+          {biLocal(
+            `订阅中暂缺 ${missing.join('、')}。已保留选择，恢复后自动加入。`,
+            `Currently missing from subscription: ${missing.join(', ')}. Selection preserved and restored automatically when available.`,
+          )}
         </p>
       )}
       {duplicates.size > 0 && (
         <p className="entry-missing">
-          同名节点会一起参与优选。要单独指定，请先在订阅中区分名称。
+          {biLocal(
+            '同名节点会一起参与优选。要单独指定，请先在订阅中区分名称。',
+            'Duplicate node names join auto-selection together. Rename them in your subscription to pin individually.',
+          )}
         </p>
       )}
     </>

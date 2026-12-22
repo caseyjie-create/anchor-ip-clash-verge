@@ -1,3 +1,4 @@
+import { bi } from '@/services/anchor-i18n'
 import type { FixedIpConfig, FixedIpRouteProfile } from '@/services/cmds'
 
 import { processKey, resolveProcessBindings } from './process-bindings'
@@ -6,7 +7,7 @@ export function configuredLines(config?: FixedIpConfig): FixedIpRouteProfile[] {
   if (!config) return []
   const resolved = resolveProcessBindings(config)
   return [
-    { ...resolved, id: 'main', name: '主专线' },
+    { ...resolved, id: 'main', name: bi('主专线', 'Primary Line') },
     ...resolved.extraProfiles,
   ]
 }
@@ -58,7 +59,7 @@ export function isExitCheck(metadata: IConnectionsItem['metadata']) {
 
 export function endpointAddress({ server, port }: FixedIpRouteProfile['vps']) {
   const host = server.trim()
-  if (!host) return '待配置'
+  if (!host) return bi('待配置', 'Not configured')
   if (!port) return host
   return (
     (host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host) +
@@ -130,7 +131,7 @@ export function routeForConnection(
 ) {
   const leaf = chains[0] ?? ''
   if (chains.some((c) => /^REJECT(-DROP)?$/i.test(c)))
-    return { note: '连接已拦截，没有出口。' }
+    return { note: bi('连接已拦截，没有出口。', 'Connection blocked; no exit.') }
   // Mihomo tracks dialer-proxy sockets separately, without a parent connection ID.
   if (metadata.type === 'Inner') {
     const hosts = [
@@ -167,15 +168,32 @@ export function routeForConnection(
       configured: candidates.length === 1 ? candidates[0][1] : undefined,
       note:
         candidates.length > 1
-          ? '多条专线共用此跳板，无法由中转记录确定应用出口。'
-          : '内核中转记录。请查看应用访问网站的连接，确认是否命中住宅代理。',
+          ? bi(
+              '多条专线共用此跳板，无法由中转记录确定应用出口。',
+              'Multiple lines share this jump host; cannot determine app exit from transit socket.',
+            )
+          : bi(
+              '内核中转记录。请查看应用访问网站的连接，确认是否命中住宅代理。',
+              'Core transit socket. Inspect the app’s actual destination connections to confirm residential routing.',
+            ),
     }
   }
   const matched = residentialLine({ chains, metadata }, lines)
   if (matched) return closed ? { historical: matched } : { matched }
-  if (closed) return { note: '已关闭连接仅显示当时的内核记录。' }
+  if (closed)
+    return {
+      note: bi(
+        '已关闭连接仅显示当时的内核记录。',
+        'Closed connections only show the core record captured while active.',
+      ),
+    }
   if (isResidentialProxy(connectionOutbound(chains))) {
-    return { note: '内核记录了住宅代理，无法唯一对应当前专线。' }
+    return {
+      note: bi(
+        '内核记录了住宅代理，无法唯一对应当前专线。',
+        'Core recorded a residential outbound, but it could not be uniquely mapped to a current line.',
+      ),
+    }
   }
   const process = processKey(metadata.process || metadata.processPath || '')
   const bound = process
@@ -203,10 +221,19 @@ export function routeForConnection(
           ? bound[0]
           : undefined,
       note: !leaf
-        ? '内核没有返回出站，无法确认固定出口。'
+        ? bi(
+            '内核没有返回出站，无法确认固定出口。',
+            'Core returned no outbound; cannot confirm fixed exit.',
+          )
         : leaf.toUpperCase() === 'DIRECT'
-          ? '这条连接走了直连，未使用固定出口。'
-          : '未命中住宅代理。请检查规则模式、排除域名和策略组选择，再重新连接。',
+          ? bi(
+              '这条连接走了直连，未使用固定出口。',
+              'This connection went DIRECT and bypassed the fixed exit.',
+            )
+          : bi(
+              '未命中住宅代理。请检查规则模式、排除域名和策略组选择，再重新连接。',
+              'Missed residential outbound. Check Rule mode, excluded domains, and proxy group selection, then reconnect.',
+            ),
     }
   }
   return {}

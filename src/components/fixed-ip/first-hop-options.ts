@@ -1,3 +1,4 @@
+import { bi } from '@/services/anchor-i18n'
 import type { FixedIpConfig } from '@/services/cmds'
 import type {
   ProxyGroupView,
@@ -24,11 +25,21 @@ export const autoHopNode = (node: ProxyNodeView) =>
   eligible(node.name) && eligible(node.type) && !isSubscriptionNotice(node.name)
 
 export const entryHealthLabel = {
-  testing: '测速中',
-  error: '探测失败',
-  timeout: '探测超时',
-  untested: '未测',
-  stale: '待复测',
+  get testing() {
+    return bi('测速中', 'Testing')
+  },
+  get error() {
+    return bi('探测失败', 'Probe Failed')
+  },
+  get timeout() {
+    return bi('探测超时', 'Timeout')
+  },
+  get untested() {
+    return bi('未测', 'Untested')
+  },
+  get stale() {
+    return bi('待复测', 'Stale')
+  },
 }
 
 export function memberName(view: ProxyViewV1 | undefined, name: string) {
@@ -93,16 +104,25 @@ export function firstHopGroupIssue(
 ) {
   const name = group.name
   if (!group.members.length)
-    return '「' + name + '」没有可用成员，请选择其他入口。'
-  if (group.now === 'DIRECT')
-    return (
-      '「' +
-      name +
-      '」当前选择 DIRECT，已禁止用它直连 VPS。请改选地区或具体节点。'
+    return bi(
+      `「${name}」没有可用成员，请选择其他入口。`,
+      `"${name}" has no available members; choose another transit entry.`,
     )
-  if (!safeGroups) return '暂时无法验证策略组，请选择地区或具体节点。'
+  if (group.now === 'DIRECT')
+    return bi(
+      `「${name}」当前选择 DIRECT，已禁止用它直连 VPS。请改选地区或具体节点。`,
+      `"${name}" currently resolves to DIRECT and is blocked. Choose a region or specific node.`,
+    )
+  if (!safeGroups)
+    return bi(
+      '暂时无法验证策略组，请选择地区或具体节点。',
+      'Unable to verify policy group safety right now; choose a region or specific node.',
+    )
   if (!safeGroups.includes(name))
-    return '「' + name + '」包含直连或无法确认的成员，请改选地区或具体节点。'
+    return bi(
+      `「${name}」包含直连或无法确认的成员，请改选地区或具体节点。`,
+      `"${name}" includes DIRECT or unverified members; choose a region or specific node.`,
+    )
 }
 
 export function firstHopIssue(
@@ -111,7 +131,11 @@ export function firstHopIssue(
   safeGroups: readonly string[] | undefined,
 ) {
   if (!line.useThreeHop) return
-  if (!view) return '正在读取订阅节点，暂时无法确认入口。'
+  if (!view)
+    return bi(
+      '正在读取订阅节点，暂时无法确认入口。',
+      'Loading subscription nodes; transit cannot be verified yet.',
+    )
   const { firstHopTarget: name } = line
   const regions = entryRegions(line)
   if (regions.length) {
@@ -120,10 +144,17 @@ export function firstHopIssue(
         (node) => autoHopNode(node) && poolMatches(regions, node.name),
       )
     )
-      return '订阅中未找到任何已选节点，请更新订阅或重新选择。'
+      return bi(
+        '订阅中未找到任何已选节点，请更新订阅或重新选择。',
+        'No selected nodes found in subscription; refresh subscription or reselect.',
+      )
     return
   }
-  if (name === 'DIRECT') return 'DIRECT 会绕过订阅节点，无法用于三跳中转。'
+  if (name === 'DIRECT')
+    return bi(
+      'DIRECT 会绕过订阅节点，无法用于三跳中转。',
+      'DIRECT bypasses subscription transit and cannot be used here.',
+    )
   if (
     Object.values(view.records).some((n) => n.name === name && firstHopNode(n))
   )
@@ -131,7 +162,13 @@ export function firstHopIssue(
   const group = view.groups.find((g) => g.name === name && firstHopGroup(g))
   if (!group)
     return !name || name === 'PROXY'
-      ? '请选择地区或节点，也可以改用安全策略组。'
-      : '订阅中找不到「' + name + '」，请重新选择入口。'
+      ? bi(
+          '请选择地区或节点，也可以改用安全策略组。',
+          'Select a region, specific node, or safe policy group.',
+        )
+      : bi(
+          `订阅中找不到「${name}」，请重新选择入口。`,
+          `"${name}" not found in subscription; choose another transit entry.`,
+        )
   return firstHopGroupIssue(group, safeGroups)
 }

@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next'
 
 import { BaseLoading } from '@/components/base'
 import { useProxyDelayState } from '@/hooks/use-proxy-delay-state'
+import { useBi } from '@/services/anchor-i18n'
 import delayManager from '@/services/delay'
 import {
   memberDetails,
@@ -49,6 +50,7 @@ const TypeBox = styled('span')(() => ({
 
 export const ProxyItem = (props: Props) => {
   const { t } = useTranslation()
+  const bi = useBi()
   const { group, member, selected, showType = true, sx, onClick } = props
   const details = memberDetails(member)
   const unresolved = member.kind === 'unresolved'
@@ -105,7 +107,7 @@ export const ProxyItem = (props: Props) => {
                 {showType && now && ` - ${now}`}
               </Box>
               {selected && !unresolved && (
-                <span className="route-tag current-node">当前</span>
+                <span className="route-tag current-node">{bi('当前', 'Current')}</span>
               )}
               {showType && <TypeBox>{type}</TypeBox>}
               {!unresolved && showType && details?.udp && (
