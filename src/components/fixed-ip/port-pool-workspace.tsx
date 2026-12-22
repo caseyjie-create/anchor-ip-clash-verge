@@ -17,8 +17,11 @@ import {
   QrCode2Rounded,
   SearchRounded,
   TerminalRounded,
+  VisibilityOffRounded,
+  VisibilityRounded,
 } from '@mui/icons-material'
 import {
+  Alert,
   Autocomplete,
   Box,
   Button,
@@ -57,7 +60,7 @@ import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { writeTextFile } from '@tauri-apps/plugin-fs'
 import { QRCodeSVG } from 'qrcode.react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR from 'swr'
 
@@ -90,7 +93,11 @@ import {
 } from './exit-lock'
 import { ListField } from './extra-profiles-panel'
 import { recordLineHealthSample } from './line-health-history'
-import { useExitRoutes } from './line-status'
+import {
+  nextProbeId,
+  reportExitLatencyMs,
+  useExitRoutes,
+} from './line-status'
 import {
   analyzePortPool,
   exportPortPoolAcceptancePng,
@@ -104,8 +111,10 @@ import {
   useAllCachedPurities,
 } from './purity-cache'
 import {
+  reportLockEnforcementFailure,
   updateFixedIpLockPause,
   useFixedIpLockPauses,
+  useLockEnforcementFailures,
 } from './use-lock-pauses'
 
 interface PortPoolWorkspaceProps {
@@ -231,9 +240,9 @@ export const PortPoolWorkspace = ({
 }: PortPoolWorkspaceProps) => {
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'all' | PoolLineAuditState>(
-    'all',
-  )
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'lock_issue' | PoolLineAuditState
+  >('all')
   const [exportVerifiedOnly, setExportVerifiedOnly] = useState(false)
   const [selectedId, setSelectedId] = useState<string>('main')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -245,10 +254,21 @@ export const PortPoolWorkspace = ({
   } | null>(null)
   const [failedErrors, setFailedErrors] = useState<Record<string, string>>({})
   const [exportingReport, setExportingReport] = useState(false)
+  const [showExportPasswords, setShowExportPasswords] = useState(false)
+  const [qrExpanded, setQrExpanded] = useState(false)
+  const [retryingLockLineId, setRetryingLockLineId] = useState<string | null>(
+    null,
+  )
   const [rowMenuState, setRowMenuState] = useState<{
     anchorEl: HTMLElement
     lineId: string
   } | null>(null)
+
+  useEffect(() => {
+    if (!showExportPasswords) return
+    const timer = window.setTimeout(() => setShowExportPasswords(false), 15_000)
+    return () => window.clearTimeout(timer)
+  }, [showExportPasswords])
 
   const { data: lanIps } = useSWR('getLocalLanIps', getLocalLanIps, {
     revalidateOnFocus: false,
@@ -256,6 +276,7 @@ export const PortPoolWorkspace = ({
   const { data: purities } = useAllCachedPurities()
   const { data: routes } = useExitRoutes()
   const { byLineId: lockPauses } = useFixedIpLockPauses()
+  const enforcementFailures = useLockEnforcementFailures()
 
   const allLines = useMemo(() => configuredLines(config), [config])
   const pausedIds = useMemo(
@@ -263,12 +284,30 @@ export const PortPoolWorkspace = ({
     [lockPauses],
   )
   const auditSummary = useMemo(
-    () => analyzePortPool(allLines, purities, failedErrors, pausedIds),
-    [allLines, failedErrors, pausedIds, purities],
+    () =>
+      analyzePortPool(allLines, purities, failedErrors, pausedIds, undefined, {
+        masterEnabled: config.enabled,
+        enforcementFailures,
+      }),
+    [allLines, config.enabled, enforcementFailures, failedErrors, pausedIds, purities],
+  )
+
+  const lockIssueLines = useMemo(
+    () =>
+      allLines.filter((line) => {
+        const st = auditSummary.byLineId[line.id]?.state
+        return (
+          st === 'lock_enforcement_failed' ||
+          st === 'lock_mismatch' ||
+          st === 'lock_unverified'
+        )
+      }),
+    [allLines, auditSummary.byLineId],
   )
 
   const effectiveStatusFilter =
-    statusFilter === 'lock_paused' && auditSummary.lockPausedCount === 0
+    (statusFilter === 'lock_paused' && auditSummary.lockPausedCount === 0) ||
+    (statusFilter === 'lock_issue' && auditSummary.lockIssueCount === 0)
       ? 'all'
       : statusFilter
 
@@ -276,8 +315,20 @@ export const PortPoolWorkspace = ({
     const q = search.trim().toLowerCase()
     return allLines.filter((line) => {
       const row = auditSummary.byLineId[line.id]
-      if (effectiveStatusFilter !== 'all' && row?.state !== effectiveStatusFilter)
+      if (effectiveStatusFilter === 'lock_issue') {
+        if (
+          row?.state !== 'lock_enforcement_failed' &&
+          row?.state !== 'lock_mismatch' &&
+          row?.state !== 'lock_unverified'
+        ) {
+          return false
+        }
+      } else if (
+        effectiveStatusFilter !== 'all' &&
+        row?.state !== effectiveStatusFilter
+      ) {
         return false
+      }
       if (!q) return true
       const purity = purities?.[line.id]
       return [
@@ -332,13 +383,86 @@ export const PortPoolWorkspace = ({
   const exportableLines = useMemo(
     () =>
       allLines.filter((line) => {
-        if (!line.enabled || !line.localPort || !isLineConfigured(line))
-          return false
-        if (!exportVerifiedOnly) return true
-        return auditSummary.byLineId[line.id]?.state === 'independent'
+        if (!line.localPort || !isLineConfigured(line)) return false
+        if (exportVerifiedOnly) {
+          return (
+            config.enabled &&
+            line.enabled &&
+            auditSummary.byLineId[line.id]?.state === 'independent'
+          )
+        }
+        return config.enabled ? line.enabled : true
       }),
-    [allLines, auditSummary.byLineId, exportVerifiedOnly],
+    [allLines, auditSummary.byLineId, config.enabled, exportVerifiedOnly],
   )
+
+  const handleRetryPauseForLine = async (line: FixedIpRouteProfile) => {
+    const snap = purities?.[line.id]
+    const lockEval = snap
+      ? evaluateExitLock(line, {
+          exitIp: snap.exitIp,
+          confirmed: Boolean(snap.confirmed),
+          location: snap.location,
+          checkedAt: snap.checkedAt,
+        })
+      : null
+    const existingFail = enforcementFailures[line.id]
+    const reason =
+      lockEval?.reason ||
+      existingFail?.reason ||
+      '实测出口偏离锁定基准，手动重试暂停该专线'
+    const expectedIp = lockEval?.expectedIp ?? existingFail?.expectedIp
+    const observedIp =
+      lockEval?.observedIp ?? existingFail?.observedIp ?? snap?.exitIp
+    const expectedRegion =
+      lockEval?.expectedRegion ?? existingFail?.expectedRegion
+    const observedRegion =
+      lockEval?.observedRegion ?? existingFail?.observedRegion
+    const probeId = nextProbeId('pool-retry')
+    setRetryingLockLineId(line.id)
+    try {
+      await updateFixedIpLockPause({
+        profileId: line.id,
+        paused: true,
+        reason,
+        expectedIp,
+        observedIp,
+        expectedRegion,
+        observedRegion,
+      })
+      recordLineHealthSample(line.id, {
+        probeId,
+        ok: false,
+        kind: 'lock_pause',
+        exitIp: observedIp,
+        note: reason,
+      })
+      showNotice.error(`「${line.name}」已强制暂停该专线联网`)
+    } catch (err) {
+      const msg = errorDetail(err)
+      reportLockEnforcementFailure({
+        profileId: line.id,
+        reason: msg,
+        evalKey: `pause:${line.id}:${observedIp ?? ''}:${observedRegion ?? ''}`,
+        retryCount: (existingFail?.retryCount ?? 0) + 1,
+        failedAt: Date.now(),
+        expectedIp,
+        observedIp,
+        expectedRegion,
+        observedRegion,
+      })
+      recordLineHealthSample(line.id, {
+        probeId,
+        ok: false,
+        kind: 'lock_pause_failed',
+        exitIp: observedIp,
+        note: `阻断未生效：${msg}`,
+      })
+      showNotice.error(`「${line.name}」阻断仍未生效：${msg}`)
+    } finally {
+      setRetryingLockLineId(null)
+    }
+  }
 
   const handleBatchAuditPool = async () => {
     if (dirty) {
@@ -359,9 +483,14 @@ export const PortPoolWorkspace = ({
     const queue = [...targets]
     let completed = 0
     let failedCount = 0
+    let lockPausedCount = 0
+    let enforcementFailedCount = 0
+    let lockUnverifiedCount = 0
     const nextErrors: Record<string, string> = {}
     const pendingLockChecks: Array<{
       line: FixedIpRouteProfile
+      probeId: string
+      latencyMs?: number
       liveSample: {
         exitIp: string
         confirmed: true
@@ -375,11 +504,10 @@ export const PortPoolWorkspace = ({
     const worker = async () => {
       for (let line = queue.shift(); line; line = queue.shift()) {
         const startedAt = Date.now()
+        const probeId = nextProbeId('pool')
         try {
           const report = await diagnoseFixedIpChain(line.id, routes?.revision)
-          const stageLatency = report.stages.find(
-            (s) => typeof s.latencyMs === 'number',
-          )?.latencyMs
+          const exitLatencyMs = reportExitLatencyMs(report)
           if (report.exitIntel) {
             const checkedNow = Date.now()
             saveCachedPurity(
@@ -401,19 +529,35 @@ export const PortPoolWorkspace = ({
                 checkedAt: checkedNow,
               }
               const lockEval = evaluateExitLock(line, liveSample)
+              if (lockEval.status === 'unknown') {
+                lockUnverifiedCount++
+              }
               recordLineHealthSample(line.id, {
+                probeId,
+                ts: checkedNow,
                 ok: !lockEval.violated,
-                kind: lockEval.violated ? 'lock_pause' : 'ok',
-                latencyMs: stageLatency ?? undefined,
+                // Record `drift` first; upgrade to `lock_pause` or `lock_pause_failed` only after kernel responds.
+                kind: lockEval.violated ? 'drift' : 'ok',
+                latencyMs: exitLatencyMs,
                 exitIp: report.exitIntel.exitIp,
-                note: lockEval.violated ? lockEval.reason : undefined,
+                note: lockEval.violated
+                  ? `${lockEval.reason}（正在等待内核确认暂停）`
+                  : undefined,
               })
-              pendingLockChecks.push({ line, liveSample, lockEval })
+              pendingLockChecks.push({
+                line,
+                probeId,
+                latencyMs: exitLatencyMs,
+                liveSample,
+                lockEval,
+              })
             } else {
               recordLineHealthSample(line.id, {
+                probeId,
+                ts: checkedNow,
                 ok: report.overallOk,
                 kind: report.overallOk ? 'ok' : 'fail',
-                latencyMs: stageLatency ?? undefined,
+                latencyMs: exitLatencyMs,
                 note: report.overallOk ? undefined : report.summary,
               })
             }
@@ -422,9 +566,10 @@ export const PortPoolWorkspace = ({
             const reason = report.summary || '未能获取出口 IP'
             nextErrors[line.id] = reason
             recordLineHealthSample(line.id, {
+              probeId,
               ok: false,
               kind: 'fail',
-              latencyMs: stageLatency ?? undefined,
+              latencyMs: exitLatencyMs,
               note: reason,
             })
           }
@@ -433,6 +578,7 @@ export const PortPoolWorkspace = ({
           const detail = errorDetail(err)
           nextErrors[line.id] = detail
           recordLineHealthSample(line.id, {
+            probeId,
             ok: false,
             kind: 'fail',
             note: detail,
@@ -451,7 +597,13 @@ export const PortPoolWorkspace = ({
       const freshPauseByLine = new Map(
         freshPauseList.map((item) => [item.profileId, item]),
       )
-      for (const { line, liveSample, lockEval } of pendingLockChecks) {
+      for (const {
+        line,
+        probeId,
+        latencyMs,
+        liveSample,
+        lockEval,
+      } of pendingLockChecks) {
         const existingPause = freshPauseByLine.get(line.id)
         try {
           if (lockEval.violated) {
@@ -464,6 +616,16 @@ export const PortPoolWorkspace = ({
               expectedRegion: lockEval.expectedRegion,
               observedRegion: lockEval.observedRegion,
             })
+            lockPausedCount++
+            recordLineHealthSample(line.id, {
+              probeId,
+              ts: liveSample.checkedAt,
+              ok: false,
+              kind: 'lock_pause',
+              latencyMs,
+              exitIp: liveSample.exitIp,
+              note: lockEval.reason,
+            })
           } else if (
             existingPause &&
             canAutoResumeLock(lockEval, liveSample, existingPause)
@@ -473,17 +635,51 @@ export const PortPoolWorkspace = ({
               paused: false,
             })
           }
-        } catch {
-          // Individual lock enforcement failures are surfaced via ExitMonitor.
+        } catch (err) {
+          if (lockEval.violated) {
+            enforcementFailedCount++
+            const msg = errorDetail(err)
+            reportLockEnforcementFailure({
+              profileId: line.id,
+              reason: msg,
+              evalKey: `pause:${line.id}:${lockEval.observedIp ?? ''}:${lockEval.observedRegion ?? ''}`,
+              retryCount: 0,
+              failedAt: Date.now(),
+              expectedIp: lockEval.expectedIp,
+              observedIp: lockEval.observedIp,
+              expectedRegion: lockEval.expectedRegion,
+              observedRegion: lockEval.observedRegion,
+            })
+            recordLineHealthSample(line.id, {
+              probeId,
+              ts: liveSample.checkedAt,
+              ok: false,
+              kind: 'lock_pause_failed',
+              latencyMs,
+              exitIp: liveSample.exitIp,
+              note: `阻断未生效：${msg}`,
+            })
+          }
         }
       }
     }
 
     setFailedErrors(nextErrors)
     setBatchProgress(null)
-    if (failedCount > 0) {
+    if (enforcementFailedCount > 0) {
+      showNotice.error(
+        `批量体检发现 ${enforcementFailedCount} 条专线出口偏离但阻断未生效，已移出已验清单，请立即点击重试阻断`,
+      )
+    } else if (failedCount > 0 || lockPausedCount > 0 || lockUnverifiedCount > 0) {
+      const issues = [
+        lockPausedCount > 0 ? `${lockPausedCount} 条锁定暂停` : '',
+        lockUnverifiedCount > 0 ? `${lockUnverifiedCount} 条地区待核实` : '',
+        failedCount > 0 ? `${failedCount} 条不可用` : '',
+      ]
+        .filter(Boolean)
+        .join('、')
       showNotice.warning(
-        `批量体检完成：${targets.length - failedCount} 条可用，${failedCount} 条异常，请查看重复与故障标记`,
+        `批量体检完成：${issues}，异常线路已移出已验清单`,
       )
     } else {
       showNotice.success(`已完成全部 ${targets.length} 条端口的出口纯净度与重复检测`)
@@ -508,7 +704,7 @@ export const PortPoolWorkspace = ({
     }
   }
 
-  const quickFingerprintPreview = useMemo(() => {
+  const quickFingerprintRaw = useMemo(() => {
     return exportableLines
       .map((line) => {
         const user = line.localPortUsername?.trim() ?? ''
@@ -519,6 +715,29 @@ export const PortPoolWorkspace = ({
       })
       .join('\n')
   }, [exportableLines])
+
+  const quickFingerprintPreview = useMemo(() => {
+    if (showExportPasswords) return quickFingerprintRaw
+    return exportableLines
+      .map((line) => {
+        const user = line.localPortUsername?.trim() ?? ''
+        const pass = line.localPortPassword ?? ''
+        return user && pass
+          ? `127.0.0.1:${line.localPort}:${user}:••••••`
+          : `127.0.0.1:${line.localPort}`
+      })
+      .join('\n')
+  }, [exportableLines, quickFingerprintRaw, showExportPasswords])
+
+  const hasExportPasswords = useMemo(
+    () =>
+      exportableLines.some(
+        (line) =>
+          Boolean(line.localPortUsername?.trim()) &&
+          Boolean(line.localPortPassword),
+      ),
+    [exportableLines],
+  )
 
   const handleToggleLine = (line: FixedIpRouteProfile, checked: boolean) => {
     if (line.id === 'main') {
@@ -650,7 +869,9 @@ export const PortPoolWorkspace = ({
   }
 
   const canLanQr = !!(
-    selectedLine?.localPort &&
+    config.enabled &&
+    selectedLine?.enabled &&
+    selectedLine.localPort &&
     selectedLine.localPortAllowLan &&
     primaryLanIp
   )
@@ -697,10 +918,33 @@ export const PortPoolWorkspace = ({
       : '尚未配置代理地址'
   }, [primaryLanIp, selectedLine])
 
+  const totalIssueCount =
+    auditSummary.failedCount +
+    auditSummary.lockPausedCount +
+    auditSummary.lockIssueCount +
+    auditSummary.duplicateLineCount
+
   return (
-    <Stack spacing={1.75}>
-      {/* Top 3-Card V2 KPI Strip */}
-      <div className="v2-kpi-grid">
+    <Stack spacing={1.5}>
+      {/* Compact single-line KPI summary on <=640px narrow viewports so port rows appear above the fold */}
+      <div className="port-pool-narrow-summary">
+        {!config.enabled ? (
+          <span className="v2-badge v2-badge-amber">总控已关 · 0 监听</span>
+        ) : totalIssueCount > 0 ? (
+          <span className="v2-badge v2-badge-rose">
+            {totalIssueCount} 项异常/暂停
+          </span>
+        ) : (
+          <span className="v2-badge v2-badge-emerald">
+            {auditSummary.uniqueExitCount} 独立出口
+          </span>
+        )}
+        <span>{activePortsCount} 端口运行</span>
+        {primaryLanIp && <span>LAN {primaryLanIp}</span>}
+      </div>
+
+      {/* Top 3-Card V2 KPI Strip (desktop / regular viewports) */}
+      <div className="v2-kpi-grid port-pool-kpi-grid">
         <div className="v2-kpi-card">
           <div className="v2-kpi-label">
             <span>运行中独立端口</span>
@@ -711,7 +955,7 @@ export const PortPoolWorkspace = ({
                   : 'v2-badge v2-badge-amber'
               }
             >
-              {config.enabled ? '总控已启' : '待启用总控'}
+              {config.enabled ? '总控已启' : '总控已关 · 未监听'}
             </span>
           </div>
           <div className="v2-kpi-value">{activePortsCount}</div>
@@ -745,32 +989,39 @@ export const PortPoolWorkspace = ({
             <span>独立出口与稳定度</span>
             <span
               className={
-                auditSummary.duplicateGroupCount > 0 ||
-                auditSummary.failedCount > 0 ||
-                auditSummary.lockPausedCount > 0 ||
-                auditSummary.driftedCount > 0
+                !config.enabled
                   ? 'v2-badge v2-badge-amber'
-                  : auditSummary.tested === 0
-                    ? 'v2-badge v2-badge-cobalt'
-                    : auditSummary.stableCount > 0 &&
-                        auditSummary.stableCount === auditSummary.tested
-                      ? 'v2-badge v2-badge-emerald'
-                      : 'v2-badge v2-badge-cyan'
+                  : auditSummary.lockIssueCount > 0 ||
+                      auditSummary.duplicateGroupCount > 0 ||
+                      auditSummary.failedCount > 0 ||
+                      auditSummary.lockPausedCount > 0 ||
+                      auditSummary.driftedCount > 0
+                    ? 'v2-badge v2-badge-amber'
+                    : auditSummary.tested === 0
+                      ? 'v2-badge v2-badge-cobalt'
+                      : auditSummary.stableCount > 0 &&
+                          auditSummary.stableCount === auditSummary.tested
+                        ? 'v2-badge v2-badge-emerald'
+                        : 'v2-badge v2-badge-cyan'
               }
             >
-              {auditSummary.duplicateGroupCount > 0
-                ? `${auditSummary.duplicateGroupCount} 组重复出口`
-                : auditSummary.lockPausedCount > 0
-                  ? `${auditSummary.lockPausedCount} 条锁定暂停`
-                  : auditSummary.failedCount > 0
-                    ? `${auditSummary.failedCount} 条不可用`
-                    : auditSummary.driftedCount > 0
-                      ? `${auditSummary.driftedCount} 条有变化`
-                      : auditSummary.tested === 0
-                        ? '尚未检测'
-                        : auditSummary.stableCount === auditSummary.tested
-                          ? '观察期内稳定'
-                          : `${auditSummary.observingCount} 条观察中`}
+              {!config.enabled
+                ? '总控关闭 · 未监听'
+                : auditSummary.lockIssueCount > 0
+                  ? `${auditSummary.lockIssueCount} 条锁定异常`
+                  : auditSummary.duplicateGroupCount > 0
+                    ? `${auditSummary.duplicateGroupCount} 组重复出口`
+                    : auditSummary.lockPausedCount > 0
+                      ? `${auditSummary.lockPausedCount} 条锁定暂停`
+                      : auditSummary.failedCount > 0
+                        ? `${auditSummary.failedCount} 条不可用`
+                        : auditSummary.driftedCount > 0
+                          ? `${auditSummary.driftedCount} 条有变化`
+                          : auditSummary.tested === 0
+                            ? '尚未检测'
+                            : auditSummary.stableCount === auditSummary.tested
+                              ? '观察期内稳定'
+                              : `${auditSummary.observingCount} 条观察中`}
             </span>
           </div>
           <div className="v2-kpi-value" style={{ fontSize: 18 }}>
@@ -778,6 +1029,60 @@ export const PortPoolWorkspace = ({
           </div>
         </div>
       </div>
+
+      {!config.enabled && (
+        <Alert severity="warning" sx={{ py: 0.4, borderRadius: 2 }}>
+          全部专线总控当前已关闭，本地独立端口均处于「未监听」状态（仅展示已保存配置与历史检测）。开启右上角「全部专线」并保存后即可恢复监听与扫码接入。
+        </Alert>
+      )}
+
+      {config.enabled && lockIssueLines.length > 0 && (
+        <Alert
+          severity="error"
+          sx={{ py: 0.5, borderRadius: 2 }}
+          action={
+            lockIssueLines.some(
+              (l) =>
+                auditSummary.byLineId[l.id]?.state ===
+                  'lock_enforcement_failed' ||
+                auditSummary.byLineId[l.id]?.state === 'lock_mismatch',
+            ) ? (
+              <Button
+                size="small"
+                color="inherit"
+                variant="outlined"
+                disabled={retryingLockLineId !== null}
+                onClick={() => {
+                  const target = lockIssueLines.find(
+                    (l) =>
+                      auditSummary.byLineId[l.id]?.state ===
+                        'lock_enforcement_failed' ||
+                      auditSummary.byLineId[l.id]?.state === 'lock_mismatch',
+                  )
+                  if (target) void handleRetryPauseForLine(target)
+                }}
+              >
+                {retryingLockLineId ? '正在重试…' : '立即重试阻断'}
+              </Button>
+            ) : undefined
+          }
+        >
+          检测到 {lockIssueLines.length} 条专线存在锁定异常（
+          {lockIssueLines
+            .map((l) => {
+              const st = auditSummary.byLineId[l.id]?.state
+              const tag =
+                st === 'lock_enforcement_failed'
+                  ? '阻断未生效'
+                  : st === 'lock_mismatch'
+                    ? '出口不符'
+                    : '地区待核实'
+              return `${l.name}：${tag}`
+            })
+            .join('；')}
+          ），已自动移出「仅独立已验」导出清单。
+        </Alert>
+      )}
 
       {/* Primary Actions Bar */}
       <Stack
@@ -882,13 +1187,18 @@ export const PortPoolWorkspace = ({
                 sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
               >
                 <Typography variant="caption" sx={{ fontWeight: 700 }} color="text.secondary">
-                  {auditSummary.total} 条专线 · {auditSummary.available} 条可用 ·{' '}
-                  {auditSummary.uniqueExitCount} 个独立出口
-                  {auditSummary.duplicateGroupCount > 0
+                  {!config.enabled
+                    ? `总控已关闭 · 0 条监听中（共 ${auditSummary.total} 条配置）`
+                    : `${auditSummary.total} 条专线 · ${auditSummary.available} 条可用 · ${auditSummary.uniqueExitCount} 个独立出口`}
+                  {config.enabled && auditSummary.duplicateGroupCount > 0
                     ? ` · ${auditSummary.duplicateGroupCount} 组重复`
                     : ''}
-                  {auditSummary.failedCount + auditSummary.lockPausedCount > 0
-                    ? ` · ${auditSummary.failedCount + auditSummary.lockPausedCount} 条异常`
+                  {config.enabled &&
+                  auditSummary.failedCount +
+                    auditSummary.lockPausedCount +
+                    auditSummary.lockIssueCount >
+                    0
+                    ? ` · ${auditSummary.failedCount + auditSummary.lockPausedCount + auditSummary.lockIssueCount} 条异常`
                     : ''}
                 </Typography>
                 <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -900,6 +1210,14 @@ export const PortPoolWorkspace = ({
                         `独立可用 (${auditSummary.available - auditSummary.duplicateLineCount})`,
                       ],
                       ['duplicate', `重复出口 (${auditSummary.duplicateLineCount})`],
+                      ...(auditSummary.lockIssueCount > 0
+                        ? ([
+                            [
+                              'lock_issue',
+                              `锁定异常 (${auditSummary.lockIssueCount})`,
+                            ],
+                          ] as const)
+                        : []),
                       ...(auditSummary.lockPausedCount > 0
                         ? ([
                             [
@@ -920,7 +1238,8 @@ export const PortPoolWorkspace = ({
                         effectiveStatusFilter === key
                           ? key === 'duplicate' ||
                             key === 'failed' ||
-                            key === 'lock_paused'
+                            key === 'lock_paused' ||
+                            key === 'lock_issue'
                             ? 'error'
                             : key === 'independent'
                               ? 'success'
@@ -1173,7 +1492,51 @@ export const PortPoolWorkspace = ({
                                   label={`${purity.purityLetter} ${purity.purityScore}`}
                                   sx={{ height: 18, fontSize: 10 }}
                                 />
-                                {auditRow?.state === 'lock_paused' ? (
+                                {auditRow?.state === 'disabled' ? (
+                                  <Chip
+                                    size="small"
+                                    variant="outlined"
+                                    label="未监听"
+                                    sx={{ height: 18, fontSize: 10 }}
+                                  />
+                                ) : auditRow?.state ===
+                                  'lock_enforcement_failed' ? (
+                                  <Tooltip title={auditRow.error || '内核暂停失败，请重试'}>
+                                    <Chip
+                                      size="small"
+                                      color="error"
+                                      label="阻断未生效"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void handleRetryPauseForLine(line)
+                                      }}
+                                      sx={{ height: 18, fontSize: 10, cursor: 'pointer' }}
+                                    />
+                                  </Tooltip>
+                                ) : auditRow?.state === 'lock_mismatch' ? (
+                                  <Tooltip title={auditRow.error || '实测出口与锁定条件不符'}>
+                                    <Chip
+                                      size="small"
+                                      color="error"
+                                      label="出口不符"
+                                      onClick={(e) => {
+                                        e.stopPropagation()
+                                        void handleRetryPauseForLine(line)
+                                      }}
+                                      sx={{ height: 18, fontSize: 10, cursor: 'pointer' }}
+                                    />
+                                  </Tooltip>
+                                ) : auditRow?.state === 'lock_unverified' ? (
+                                  <Tooltip title={auditRow.error || '本次探测未返回地区，待核实'}>
+                                    <Chip
+                                      size="small"
+                                      variant="outlined"
+                                      color="warning"
+                                      label="地区待核实"
+                                      sx={{ height: 18, fontSize: 10 }}
+                                    />
+                                  </Tooltip>
+                                ) : auditRow?.state === 'lock_paused' ? (
                                   <Chip
                                     size="small"
                                     color="error"
@@ -1472,7 +1835,7 @@ export const PortPoolWorkspace = ({
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
-                    py: 1.5,
+                    py: 1.25,
                     px: 1,
                     borderRadius: 2,
                     bgcolor: (theme) =>
@@ -1483,28 +1846,62 @@ export const PortPoolWorkspace = ({
                     borderColor: 'divider',
                   }}
                 >
-                  {selectedQrUri ? (
-                    <>
-                      <Box
-                        sx={{
-                          p: 1.25,
-                          borderRadius: 1.5,
-                          bgcolor: '#ffffff',
-                          border: '1px solid rgba(0,0,0,0.08)',
-                        }}
-                      >
-                        <QRCodeSVG value={selectedQrUri} size={142} level="M" />
-                      </Box>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ mt: 1 }}
-                      >
-                        iPhone 小火箭扫码即可接入同出口
-                      </Typography>
-                    </>
+                  {!config.enabled || !selectedLine.enabled ? (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ py: 2, textAlign: 'center' }}
+                    >
+                      {!config.enabled
+                        ? '总控已关闭，本地端口未监听，暂不提供即时局域网扫码接入'
+                        : '当前专线未启用，启用并保存后可扫码接入'}
+                    </Typography>
+                  ) : selectedQrUri ? (
+                    qrExpanded ? (
+                      <>
+                        <Box
+                          sx={{
+                            p: 1.25,
+                            borderRadius: 1.5,
+                            bgcolor: '#ffffff',
+                            border: '1px solid rgba(0,0,0,0.08)',
+                          }}
+                        >
+                          <QRCodeSVG value={selectedQrUri} size={136} level="M" />
+                        </Box>
+                        <Typography
+                          variant="caption"
+                          color="text.secondary"
+                          sx={{ mt: 0.75 }}
+                        >
+                          iPhone 小火箭扫码即可接入同出口（二维码含连接凭据）
+                        </Typography>
+                        <Button
+                          size="small"
+                          variant="text"
+                          onClick={() => setQrExpanded(false)}
+                          sx={{ mt: 0.25, fontSize: 11.5 }}
+                        >
+                          收起二维码
+                        </Button>
+                      </>
+                    ) : (
+                      <Stack spacing={0.5} sx={{ alignItems: 'center', py: 1 }}>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<QrCode2Rounded fontSize="small" />}
+                          onClick={() => setQrExpanded(true)}
+                        >
+                          展开小火箭扫码二维码
+                        </Button>
+                        <Typography variant="caption" color="text.secondary">
+                          默认收起，避免演示或截图时带出连接凭据
+                        </Typography>
+                      </Stack>
+                    )
                   ) : (
-                    <Typography variant="caption" color="text.secondary" sx={{ py: 4 }}>
+                    <Typography variant="caption" color="text.secondary" sx={{ py: 3 }}>
                       填写住宅代理地址后自动生成扫码二维码
                     </Typography>
                   )}
@@ -1532,10 +1929,13 @@ export const PortPoolWorkspace = ({
                       fontWeight: 600,
                     }}
                   >
-                    {selectedEndpointText}
+                    {!config.enabled
+                      ? `${selectedEndpointText}（未监听）`
+                      : selectedEndpointText}
                   </Typography>
                   <IconButton
                     size="small"
+                    disabled={!config.enabled}
                     onClick={() => copyLineEndpoint(selectedLine)}
                   >
                     <ContentCopyRounded fontSize="inherit" />
@@ -1545,26 +1945,56 @@ export const PortPoolWorkspace = ({
                 <Box>
                   <Stack
                     direction="row"
-                    sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.5 }}
+                    sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.5, gap: 0.5, flexWrap: 'wrap' }}
                   >
                     <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                      指纹浏览器批量导出（AdsPower / 比特）
+                      {!config.enabled && !exportVerifiedOnly
+                        ? '预配置清单（端口未监听）'
+                        : '指纹浏览器批量导出（AdsPower / 比特）'}
                     </Typography>
-                    <FormControlLabel
-                      sx={{ m: 0 }}
-                      control={
-                        <Switch
-                          size="small"
-                          checked={exportVerifiedOnly}
-                          onChange={(e) => setExportVerifiedOnly(e.target.checked)}
-                        />
-                      }
-                      label={
-                        <Typography variant="caption" color="text.secondary">
-                          仅独立已验
-                        </Typography>
-                      }
-                    />
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                      {hasExportPasswords && (
+                        <Tooltip
+                          title={
+                            showExportPasswords
+                              ? '隐藏预览中的密码'
+                              : '临时显示完整密码（15 秒后自动遮挡）'
+                          }
+                        >
+                          <IconButton
+                            size="small"
+                            aria-label={
+                              showExportPasswords ? '隐藏预览密码' : '显示预览密码'
+                            }
+                            onClick={() =>
+                              setShowExportPasswords((prev) => !prev)
+                            }
+                            sx={{ p: 0.35 }}
+                          >
+                            {showExportPasswords ? (
+                              <VisibilityOffRounded sx={{ fontSize: 15 }} />
+                            ) : (
+                              <VisibilityRounded sx={{ fontSize: 15 }} />
+                            )}
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                      <FormControlLabel
+                        sx={{ m: 0 }}
+                        control={
+                          <Switch
+                            size="small"
+                            checked={exportVerifiedOnly}
+                            onChange={(e) => setExportVerifiedOnly(e.target.checked)}
+                          />
+                        }
+                        label={
+                          <Typography variant="caption" color="text.secondary">
+                            仅独立已验
+                          </Typography>
+                        }
+                      />
+                    </Stack>
                   </Stack>
                   <Box
                     component="pre"
@@ -1586,9 +2016,20 @@ export const PortPoolWorkspace = ({
                   >
                     {quickFingerprintPreview ||
                       (exportVerifiedOnly
-                        ? '暂无已实测通过且无重复的独立出口，请先点击「一键体检全部端口」。'
+                        ? !config.enabled
+                          ? '总控已关闭，暂无正在监听且已验通过的独立出口。'
+                          : '暂无已实测通过且无重复的独立出口，请先点击「一键体检全部端口」。'
                         : '暂无已配置独立端口的专线，请先在上方点击「+ 批量粘贴住宅 IP」。')}
                   </Box>
+                  {hasExportPasswords && (
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: 'block', mt: 0.4, fontSize: 10.5 }}
+                    >
+                      预览默认遮挡密码；点击「复制」或「导出 .CSV」将输出完整账号密码。
+                    </Typography>
+                  )}
                 </Box>
 
                 <Stack direction="row" spacing={1}>
@@ -1598,9 +2039,9 @@ export const PortPoolWorkspace = ({
                     fullWidth
                     disabled={!exportableLines.length}
                     onClick={() =>
-                      void writeText(quickFingerprintPreview).then(() =>
+                      void writeText(quickFingerprintRaw).then(() =>
                         showNotice.success(
-                          `已一键复制 ${exportableLines.length} 条指纹浏览器代理`,
+                          `已复制 ${exportableLines.length} 条${!config.enabled ? '预配置' : ''}代理${hasExportPasswords ? '（含明文密码）' : ''}`,
                         ),
                       )
                     }

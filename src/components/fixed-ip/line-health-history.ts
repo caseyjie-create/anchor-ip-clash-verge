@@ -16,12 +16,14 @@ export type HealthSampleKind =
   | 'fail'
   | 'drift'
   | 'lock_pause'
+  | 'lock_pause_failed'
   | 'entry_switch'
 
 export interface LineHealthSample {
   ts: number
   ok: boolean
   kind: HealthSampleKind
+  probeId?: string
   latencyMs?: number
   exitIp?: string
   note?: string
@@ -199,7 +201,9 @@ const foldEvictedIntoHourly = (
         )
       }
       carry.inOutage = false
+      carry.outageStart = 0
       carry.consecutiveFails = 0
+      carry.prevOk = undefined
     } else if (carry.prevTs !== undefined && s.ts >= carry.prevTs) {
       bucket.observedMs = (bucket.observedMs ?? 0) + (s.ts - carry.prevTs)
     }
@@ -228,11 +232,14 @@ const foldEvictedIntoHourly = (
       if (
         !carry.inOutage &&
         (s.kind === 'lock_pause' ||
+          s.kind === 'lock_pause_failed' ||
           carry.consecutiveFails >= INCIDENT_FAILURE_THRESHOLD)
       ) {
         carry.inOutage = true
         carry.outageStart =
-          carry.prevTs !== undefined && carry.prevOk === false
+          carry.prevTs !== undefined &&
+          carry.prevOk === false &&
+          s.ts - carry.prevTs <= UNOBSERVED_GAP_MS
             ? carry.prevTs
             : s.ts
         bucket.incidentCount += 1
@@ -343,11 +350,22 @@ export function computeWindowMetrics(
     incidentCount += b.incidentCount
     driftCount += b.driftCount
     longestOutageMs = Math.max(longestOutageMs, b.maxOutageMs)
+    const rawSpan = Math.max(0, b.lastTs - b.firstTs)
     const clippedSpan = Math.max(0, b.lastTs - Math.max(cutoff, b.firstTs))
-    observedSpanMs +=
-      typeof b.observedMs === 'number'
-        ? Math.min(b.observedMs, Math.max(clippedSpan, HOUR_MS))
-        : clippedSpan
+    if (typeof b.observedMs === 'number') {
+      if (b.firstTs >= cutoff) {
+        observedSpanMs += Math.min(b.observedMs, HOUR_MS)
+      } else if (rawSpan > 0) {
+        observedSpanMs += Math.min(
+          clippedSpan,
+          Math.round((b.observedMs * clippedSpan) / rawSpan),
+        )
+      } else {
+        observedSpanMs += Math.min(b.observedMs, clippedSpan)
+      }
+    } else {
+      observedSpanMs += clippedSpan
+    }
     if (b.lastOkTs) lastOkAt = Math.max(lastOkAt ?? 0, b.lastOkTs)
     if (b.lastExitIp) prevIp = b.lastExitIp
     lastBucketTs = Math.max(lastBucketTs ?? 0, b.lastTs)
@@ -379,7 +397,9 @@ export function computeWindowMetrics(
         longestOutageMs = Math.max(longestOutageMs, Math.max(0, prevTs - outageStart))
       }
       inOutage = false
+      outageStart = 0
       consecutiveFails = 0
+      prevOk = undefined
     } else if (prevTs !== undefined && s.ts >= prevTs) {
       observedSpanMs += s.ts - prevTs
     }
@@ -401,10 +421,16 @@ export function computeWindowMetrics(
       if (
         !inOutage &&
         (s.kind === 'lock_pause' ||
+          s.kind === 'lock_pause_failed' ||
           consecutiveFails >= INCIDENT_FAILURE_THRESHOLD)
       ) {
         inOutage = true
-        outageStart = prevTs !== undefined && prevOk === false ? prevTs : s.ts
+        outageStart =
+          prevTs !== undefined &&
+          prevOk === false &&
+          s.ts - prevTs <= UNOBSERVED_GAP_MS
+            ? prevTs
+            : s.ts
         incidentCount += 1
       }
     }
@@ -430,6 +456,8 @@ export function computeWindowMetrics(
       Math.max(0, prevTs - outageStart),
     )
   }
+
+  observedSpanMs = Math.min(observedSpanMs, windowMs)
 
   const uptimePct = Math.round((okCount / sampleCount) * 1000) / 10
   const avgLatencyMs = latCount > 0 ? Math.round(latSum / latCount) : null
@@ -478,13 +506,22 @@ export function buildHealthTimeline(
       })
       prevOk = false
       prevDriftIp = null
+    } else if (s.kind === 'lock_pause_failed') {
+      events.push({
+        ts: s.ts,
+        tone: 'error',
+        title: '出口偏离基准 · 阻断未生效（暂停失败）',
+        detail: s.note,
+      })
+      prevOk = false
+      prevDriftIp = null
     } else if (s.kind === 'drift') {
       const ipKey = s.exitIp ?? ''
-      if (!ipKey || ipKey !== prevDriftIp) {
+      if (!ipKey || ipKey !== prevDriftIp || !s.ok) {
         events.push({
           ts: s.ts,
           tone: 'warn',
-          title: '检测到公网出口发生变化',
+          title: !s.ok ? '检测到出口偏离锁定基准' : '检测到公网出口发生变化',
           detail: s.note,
         })
         prevDriftIp = ipKey || null
@@ -530,12 +567,11 @@ export function buildHealthTimeline(
   return events.reverse().slice(0, 30)
 }
 
-export function getLineHealthReport(
-  lineId = 'main',
-  now = Date.now(),
-): LineHealthReport {
-  const id = lineId || 'main'
-  const record = pruneRecord(readStore()[id], now)
+const buildLineHealthReport = (
+  id: string,
+  record: LineHealthRecord,
+  now: number,
+): LineHealthReport => {
   const samples = record.raw
   const hourly = record.hourly
   let consecutiveFailures = 0
@@ -580,6 +616,15 @@ export function getLineHealthReport(
   }
 }
 
+export function getLineHealthReport(
+  lineId = 'main',
+  now = Date.now(),
+): LineHealthReport {
+  const id = lineId || 'main'
+  const record = pruneRecord(readStore()[id], now)
+  return buildLineHealthReport(id, record, now)
+}
+
 export function recordLineHealthSample(
   lineId: string,
   sample: Omit<LineHealthSample, 'ts'> & { ts?: number },
@@ -593,11 +638,46 @@ export function recordLineHealthSample(
     existing?.hourly.at(-1)?.lastTs ?? 0,
   )
   const effectiveNow = Math.max(sampleTs, latestExisting)
-  const current = pruneRecord(existing, effectiveNow)
-  current.raw.push({ ...sample, ts: sampleTs })
-  store[id] = pruneRecord(current, effectiveNow)
+  const current: LineHealthRecord = existing
+    ? {
+        raw: [...existing.raw],
+        hourly: existing.hourly,
+        carry: existing.carry,
+      }
+    : { raw: [], hourly: [] }
+  const nextEntry: LineHealthSample = { ...sample, ts: sampleTs }
+  if (sample.probeId) {
+    let existingIdx = -1
+    for (let i = current.raw.length - 1; i >= 0; i--) {
+      if (current.raw[i].probeId === sample.probeId) {
+        existingIdx = i
+        break
+      }
+    }
+    if (existingIdx >= 0) {
+      const prev = current.raw[existingIdx]
+      const upgradingLockOutcome =
+        (sample.kind === 'lock_pause' || sample.kind === 'lock_pause_failed') &&
+        prev.kind !== sample.kind
+      if (upgradingLockOutcome) {
+        current.raw[existingIdx] = {
+          ...prev,
+          ...nextEntry,
+          ts: prev.ts,
+        }
+      } else {
+        return buildLineHealthReport(id, pruneRecord(current, effectiveNow), effectiveNow)
+      }
+    } else {
+      current.raw.push(nextEntry)
+    }
+  } else {
+    current.raw.push(nextEntry)
+  }
+  const pruned = pruneRecord(current, effectiveNow)
+  store[id] = pruned
   writeStore(store)
-  const report = getLineHealthReport(id, effectiveNow)
+  const report = buildLineHealthReport(id, pruned, effectiveNow)
   void swrMutate(healthKey(id), report, false)
   return report
 }

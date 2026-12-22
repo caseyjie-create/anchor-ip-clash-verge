@@ -242,6 +242,30 @@ export function resolveEntry(
   return node
 }
 
+let probeCounter = 0
+
+export const nextProbeId = (prefix = 'probe') =>
+  `${prefix}:${Date.now()}:${++probeCounter}`
+
+export function reportExitLatencyMs(report: {
+  exitIntel?: { latencyMs?: number | null } | null
+  stages?: Array<{ id?: string; latencyMs?: number | null }>
+}): number | undefined {
+  if (
+    typeof report.exitIntel?.latencyMs === 'number' &&
+    report.exitIntel.latencyMs > 0
+  ) {
+    return report.exitIntel.latencyMs
+  }
+  const exitStage = report.stages?.find(
+    (s) =>
+      s.id === 'exit_purity' &&
+      typeof s.latencyMs === 'number' &&
+      s.latencyMs > 0,
+  )
+  return exitStage?.latencyMs ?? undefined
+}
+
 export const sampleExit = async (
   port?: number,
   outbound?: string,
@@ -250,6 +274,7 @@ export const sampleExit = async (
   entry?: string,
 ) => {
   const startedAt = Date.now()
+  const probeId = nextProbeId('exit')
   try {
     const result = await verifyFixedIpExit(port, outbound, runtime, family)
     if ((result.sampledEntry ?? undefined) !== entry)
@@ -257,11 +282,13 @@ export const sampleExit = async (
         error: '当前入口与检测路径不同，请刷新后重新实测',
         startedAt,
         checkedAt: Date.now(),
+        probeId,
       }
     return {
       ...result,
       startedAt,
       checkedAt: Date.now(),
+      probeId,
     }
   } catch (error) {
     const reason =
@@ -276,6 +303,7 @@ export const sampleExit = async (
           : '未取得有效公网 IP，请检查线路后重试',
       startedAt,
       checkedAt: Date.now(),
+      probeId,
     }
   }
 }

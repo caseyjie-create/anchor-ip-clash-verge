@@ -179,7 +179,7 @@ describe('port-pool stability and duplicate exit detection', () => {
     expect(summary.uniqueExitCount).toBe(1)
     expect(summary.duplicateGroupCount).toBe(0)
     expect(summary.byLineId.l1.state).toBe('independent')
-    expect(summary.byLineId.l2.state).toBe('untested')
+    expect(summary.byLineId.l2.state).toBe('disabled')
     expect(summary.byLineId.l3.state).toBe('lock_paused')
 
     const fp1 = lineEndpointFingerprint({
@@ -192,5 +192,70 @@ describe('port-pool stability and duplicate exit detection', () => {
     })
     expect(fp1).not.toBe(fp2)
     expect(fp1).not.toContain('pw-a')
+  })
+
+  it('excludes lock-enforcement failures, lock mismatches, unknown regions, and master-disabled pools from independent available exits', () => {
+    const l1 = {
+      ...makeLine('l1', '暂停失败线', 18101),
+      exitLockMode: 'exactIpLock' as const,
+      lockedExitIp: '203.0.113.18',
+    }
+    const l2 = {
+      ...makeLine('l2', '出口不符线', 18102),
+      exitLockMode: 'exactIpLock' as const,
+      lockedExitIp: '203.0.113.22',
+    }
+    const l3 = {
+      ...makeLine('l3', '地区未知线', 18103),
+      exitLockMode: 'regionLock' as const,
+      lockedExitRegion: 'JP',
+    }
+    const l4 = makeLine('l4', '正常独立线', 18104)
+    const purities: Record<string, CachedPuritySnapshot> = {
+      l1: { ...makePurity('198.51.100.88'), endpointKey: lineEndpointFingerprint(l1) },
+      l2: { ...makePurity('198.51.100.99'), endpointKey: lineEndpointFingerprint(l2) },
+      l3: { ...makePurity('203.0.113.66'), location: '', endpointKey: lineEndpointFingerprint(l3) },
+      l4: { ...makePurity('203.0.113.77'), endpointKey: lineEndpointFingerprint(l4) },
+    }
+    const summary = analyzePortPool(
+      [l1, l2, l3, l4],
+      purities,
+      {},
+      new Set<string>(),
+      undefined,
+      {
+        masterEnabled: true,
+        enforcementFailures: {
+          l1: {
+            profileId: 'l1',
+            reason: 'core busy',
+            evalKey: 'pause:l1:198.51.100.88:',
+            retryCount: 2,
+            failedAt: Date.now(),
+          },
+        },
+      },
+    )
+    expect(summary.available).toBe(1)
+    expect(summary.uniqueExitCount).toBe(1)
+    expect(summary.lockIssueCount).toBe(3)
+    expect(summary.byLineId.l1.state).toBe('lock_enforcement_failed')
+    expect(summary.byLineId.l2.state).toBe('lock_mismatch')
+    expect(summary.byLineId.l3.state).toBe('lock_unverified')
+    expect(summary.byLineId.l4.state).toBe('independent')
+
+    // Master switch off marks all lines disabled with 0 available.
+    const masterOff = analyzePortPool(
+      [l1, l4],
+      purities,
+      {},
+      new Set<string>(),
+      undefined,
+      { masterEnabled: false },
+    )
+    expect(masterOff.available).toBe(0)
+    expect(masterOff.uniqueExitCount).toBe(0)
+    expect(masterOff.disabledCount).toBe(2)
+    expect(masterOff.byLineId.l4.state).toBe('disabled')
   })
 })

@@ -172,4 +172,87 @@ describe('line-health-history', () => {
     expect(report.windows.d30.incidentCount).toBe(1)
     expect(report.windows.d30.longestOutageMs).toBe(5 * step)
   })
+
+  it('never counts sleep gaps in longestOutageMs and keeps 7d observedSpanMs within 7d window', () => {
+    const min = 60_000
+    const hour = 60 * min
+    const base = 1_750_000_000_000
+    // Fail -> 6h sleep gap -> lock_pause -> recover 5 min later: outage must be 5 min (not 365 min)
+    const sleepSamples: LineHealthSample[] = [
+      { ts: base, ok: false, kind: 'fail', note: 'transient before sleep' },
+      { ts: base + 6 * hour, ok: false, kind: 'lock_pause', note: 'drifted after wake' },
+      { ts: base + 6 * hour + 5 * min, ok: true, kind: 'ok', latencyMs: 120, exitIp: '203.0.113.18' },
+    ]
+    const sleepMetrics = computeWindowMetrics(
+      sleepSamples,
+      24 * hour,
+      '24h',
+      base + 6 * hour + 5 * min,
+    )
+    expect(sleepMetrics.observedSpanMs).toBe(5 * min)
+    expect(sleepMetrics.longestOutageMs).toBe(5 * min)
+
+    // 8,640 5-minute samples across 30 days ending mid-hour must never overflow 7d window
+    const step = 5 * min
+    const start = base + 10 * min
+    let report = recordLineHealthSample('span-clip-line', {
+      ts: start,
+      ok: true,
+      kind: 'ok',
+      latencyMs: 110,
+      exitIp: '203.0.113.18',
+    })
+    for (let i = 1; i < 2400; i++) {
+      report = recordLineHealthSample('span-clip-line', {
+        ts: start + i * step,
+        ok: true,
+        kind: 'ok',
+        latencyMs: 110,
+        exitIp: '203.0.113.18',
+      })
+    }
+    expect(report.windows.d7.observedSpanMs).toBeLessThanOrEqual(7 * 24 * hour)
+  })
+
+  it('deduplicates probes by probeId and records lock_pause_failed separately from confirmed lock_pause', () => {
+    const base = 1_750_100_000_000
+    // Duplicate failure with same probeId counts once and does not falsely trigger 2-fail incident
+    recordLineHealthSample('dedup-line', {
+      probeId: 'diag-1',
+      ts: base,
+      ok: false,
+      kind: 'fail',
+      note: 'timeout',
+    })
+    let r = recordLineHealthSample('dedup-line', {
+      probeId: 'diag-1',
+      ts: base + 2,
+      ok: false,
+      kind: 'fail',
+      note: 'timeout',
+    })
+    expect(r.windows.h24.sampleCount).toBe(1)
+    expect(r.windows.h24.incidentCount).toBe(0)
+
+    // Drift probe upgraded to lock_pause_failed never claims confirmed pause in timeline
+    recordLineHealthSample('dedup-line', {
+      probeId: 'mon-2',
+      ts: base + 60_000,
+      ok: false,
+      kind: 'drift',
+      exitIp: '198.51.100.88',
+      note: 'waiting for kernel',
+    })
+    r = recordLineHealthSample('dedup-line', {
+      probeId: 'mon-2',
+      ts: base + 60_050,
+      ok: false,
+      kind: 'lock_pause_failed',
+      exitIp: '198.51.100.88',
+      note: '阻断未生效：busy',
+    })
+    expect(r.windows.h24.sampleCount).toBe(2)
+    expect(r.timeline[0]?.title).toContain('阻断未生效')
+    expect(r.timeline[0]?.title).not.toContain('已锁定暂停')
+  })
 })

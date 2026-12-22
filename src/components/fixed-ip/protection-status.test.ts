@@ -77,3 +77,25 @@ it('checks an explicitly confirmed address ahead of the gateway and detects subs
     'bad',
   )
 })
+it('surfaces region-unknown and failed lock enforcement instead of reporting healthy', () => {
+  const unknownRegion = protectionStatus({
+    ...input,
+    lockEval: {
+      status: 'unknown',
+      violated: false,
+      kind: 'region',
+      expectedRegion: 'JP',
+      observedIp: sample.exitIp,
+      reason: '本次探测未返回出口地区信息，无法确认是否符合地区锁定',
+    },
+  })
+  expect(unknownRegion.tone).toBe('warn')
+  expect(unknownRegion.label).toContain('地区未知')
+
+  const enforceFailed = protectionStatus({
+    ...input,
+    enforcementError: { reason: 'kernel busy' },
+  })
+  expect(enforceFailed.tone).toBe('bad')
+  expect(enforceFailed.label).toBe('阻断未生效')
+})

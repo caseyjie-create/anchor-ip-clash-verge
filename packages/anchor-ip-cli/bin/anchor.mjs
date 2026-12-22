@@ -6,6 +6,7 @@ import {
   evaluateCliExitCheck,
   loadProjectConfig,
   parseCliFlags,
+  resolveCliPolicy,
   resolveLineSelector,
 } from '../lib/project-config.mjs'
 
@@ -16,7 +17,7 @@ Usage:
   anchor status                                    Show local AnchorIP status
   anchor lines                                     List configured fixed IP lines
   anchor explain <host> [--process <name>]         Explain how a domain/app is routed
-  anchor check [line]                              Verify live public exit IP for a line
+  anchor check [line] [--exact-ip] [--no-strict]   Verify live public exit IP for a line
   anchor run [--line <id|name>] [--verify] [--exact-ip] [--no-strict] [--] <cmd...>
                                                    Run a command inside a line's isolated proxy env
 
@@ -25,6 +26,7 @@ Project config:
     line: us-dev
     verify_exit: true
     strict_mode: true
+    exact_ip: true
 `)
 }
 
@@ -59,9 +61,7 @@ async function cmdRun(client, args) {
 
   const projectCfg = loadProjectConfig()
   const selector = flags.line || projectCfg?.line || 'main'
-  const verify = flags.verify !== undefined ? Boolean(flags.verify) : Boolean(projectCfg?.verifyExit)
-  const strict = flags.strict !== undefined ? Boolean(flags.strict) : (projectCfg?.strictMode ?? true)
-  const forceExactIp = Boolean(flags['exact-ip'])
+  const { verify, strict, forceExactIp } = resolveCliPolicy(flags, projectCfg)
 
   const lines = await client.getLines()
   const target = selectLineOrExit(lines, selector)
@@ -177,10 +177,28 @@ async function main() {
   }
   if (sub === 'check') {
     const { flags, rest: pos } = parseCliFlags(rest)
+    const projectCfg = loadProjectConfig()
+    const { strict, forceExactIp } = resolveCliPolicy(flags, projectCfg)
     const lines = await client.getLines()
-    const target = selectLineOrExit(lines, flags.line || pos[0] || 'main')
+    const target = selectLineOrExit(lines, flags.line || pos[0] || projectCfg?.line || 'main')
     const result = await client.checkExit(target.id)
-    console.log(JSON.stringify({ line: target.name, ...result }, null, 2))
+    const verdict =
+      target.paused && strict
+        ? {
+            allowed: false,
+            mode: forceExactIp ? 'exactIpLock' : (target.exitLockMode || 'alertOnly'),
+            warning: null,
+            reason: `Blocked: line "${target.name}" is currently paused by Exit Lock (${target.pausedReason || 'exit mismatch'}).`,
+          }
+        : evaluateCliExitCheck(target, result, { strict, forceExactIp })
+    console.log(JSON.stringify({ line: target.name, ...result, verdict }, null, 2))
+    if (verdict.warning) {
+      process.stderr.write(`[anchor] ${verdict.warning}\n`)
+    }
+    if (!verdict.allowed) {
+      console.error(verdict.reason)
+      process.exit(3)
+    }
     return
   }
   if (sub === 'run') {

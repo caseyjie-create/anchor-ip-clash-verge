@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AnchorIP 浏览器助手",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "在 Chrome / Edge / Firefox 中一键查看当前网站命中的 AnchorIP 固定住宅 IP 专线、切换专线绑定并验证浏览器真实出口。",
   "permissions": ["activeTab", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],

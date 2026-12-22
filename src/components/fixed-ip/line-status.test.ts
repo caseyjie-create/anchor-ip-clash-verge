@@ -7,6 +7,7 @@ import { lineEvidence, linePolicy } from './line-evidence'
 import {
   blockedRoute,
   exitSampleKey,
+  reportExitLatencyMs,
   resolveEntry,
   sampleEntry,
 } from './line-status'
@@ -139,4 +140,31 @@ it('counts rule-only mixed applications separately from backup, blocked and idle
     { name: 'editor.exe', total: 2, backup: 1, blocked: 1, other: 0 },
     { name: 'idle.exe', total: 0 },
   ])
+})
+
+it('extracts real public exit latency rather than stage 1 local proxy latency', () => {
+  expect(
+    reportExitLatencyMs({
+      stages: [
+        { id: 'local_proxy', latencyMs: 2 },
+        { id: 'exit_purity', latencyMs: 128 },
+      ],
+      exitIntel: { latencyMs: 124 },
+    }),
+  ).toBe(124)
+  expect(
+    reportExitLatencyMs({
+      stages: [
+        { id: 'local_proxy', latencyMs: 2 },
+        { id: 'exit_purity', latencyMs: 128 },
+      ],
+      exitIntel: null,
+    }),
+  ).toBe(128)
+  expect(
+    reportExitLatencyMs({
+      stages: [{ id: 'local_proxy', latencyMs: 2 }],
+      exitIntel: null,
+    }),
+  ).toBeUndefined()
 })

@@ -2,11 +2,11 @@
   <img src="./docs/logo-banner.png" alt="AnchorIP" width="240">
 </p>
 
-<h1 align="center">AnchorIP V2.3.1 · 固定住宅 IP 精确锁定、端口池验收、规则模拟与 CLI / MCP / 浏览器助手</h1>
+<h1 align="center">AnchorIP V2.3.2 · 固定住宅 IP 精确锁定、端口池验收、规则模拟与 CLI / MCP / 浏览器助手</h1>
 
 <p align="center">
   <strong>让每个应用、每个浏览器窗口、每个开发项目拥有可验证、防漂移的固定住宅 IP。免 VPS 1 分钟上手，与原版 Clash Verge 零冲突共存。</strong><br>
-  V2.3.1 全面加固 <strong>精确 IP 锁定与异常自动暂停</strong>、<strong>端口池批量验重与验收单导出</strong>、<strong>规则模拟器与变更前预检</strong>、<strong>子进程树巡检</strong>、<strong>智能录制域名规则</strong>、<strong>7×24 健康与到期成本账本</strong>，并配套零依赖 <a href="./packages/anchor-ip-cli"><strong>anchor CLI</strong></a>、<a href="./packages/anchor-ip-mcp"><strong>MCP 诊断服务</strong></a> 与 <a href="./packages/browser-extension"><strong>浏览器助手</strong></a>。
+  V2.3.2 全面加固 <strong>精确 IP 锁定与异常自动暂停</strong>、<strong>端口池批量验重与验收单导出</strong>、<strong>规则模拟器与变更前预检</strong>、<strong>子进程树巡检</strong>、<strong>智能录制域名规则</strong>、<strong>7×24 健康与到期成本账本</strong>，并配套零依赖 <a href="./packages/anchor-ip-cli"><strong>anchor CLI</strong></a>、<a href="./packages/anchor-ip-mcp"><strong>MCP 诊断服务</strong></a> 与 <a href="./packages/browser-extension"><strong>浏览器助手</strong></a>。
 </p>
 
 <p align="center">
@@ -22,12 +22,12 @@
   <a href="./LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-blue.svg" alt="GPL-3.0">
   </a>
-  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(V2.3.1)%20%7C%20macOS%20(V2.1.0)-0078D6.svg" alt="Windows x64 | macOS">
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64%20(V2.3.2)%20%7C%20macOS%20(V2.1.0)-0078D6.svg" alt="Windows x64 | macOS">
   <img src="https://img.shields.io/badge/Clash%20Verge-零冲突共存%20:17897-059669.svg" alt="Clash Verge Coexistence">
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest">📥 下载 Windows V2.3.1 安装包</a></strong>
+  <strong><a href="https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest">📥 下载 Windows V2.3.2 安装包</a></strong>
   &nbsp;·&nbsp;
   <a href="https://anchor-ip.cc/download/">官网高速直连（含 macOS V2.1.0）</a>
   &nbsp;·&nbsp;
@@ -38,7 +38,7 @@
   <a href="https://github.com/caseyjie-create/social-fixed-ip-guide">配套原理与手写教程</a>
 </p>
 
-> **English Summary**: Open-source desktop client built on [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) and [Mihomo](https://github.com/MetaCubeX/mihomo) for **verifiable fixed residential IP (static ISP) proxy chaining**, **fingerprint browser port pooling**, and **Claude Code / ChatGPT / Cursor anti-ban protection**. **V2.3.1 (Windows x64)** hardens **Exact IP Lock & Region Lock auto-pause**, **Port-Pool Batch Audit & Duplicate IP Detection**, **Rule Simulator & Pre-Apply Protection Guard**, **cross-platform Child-Process Tree Drift Inspection**, **Smart Local Rule Recorder**, **7×24 Line Uptime & Fault Timeline**, **Fixed IP / VPS / Subscription Expiry & Monthly Cost Tracker**, **Plain-Language Diagnosis & Sanitized GitHub Issue Export**, plus a loopback-authenticated local bridge powering three zero-dependency companions: [`packages/anchor-ip-cli`](./packages/anchor-ip-cli) (`.anchor-ip.yaml` + `anchor run`), [`packages/anchor-ip-mcp`](./packages/anchor-ip-mcp) (read-only MCP server for Claude Code / Cursor / Codex), and [`packages/browser-extension`](./packages/browser-extension) (Chrome / Edge / Firefox MV3 assistant). macOS Apple Silicon & Intel builds remain available at [V2.1.0](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0).
+> **English Summary**: Open-source desktop client built on [Clash Verge Rev v2.6.0](https://github.com/clash-verge-rev/clash-verge-rev) and [Mihomo](https://github.com/MetaCubeX/mihomo) for **verifiable fixed residential IP (static ISP) proxy chaining**, **fingerprint browser port pooling**, and **Claude Code / ChatGPT / Cursor anti-ban protection**. **V2.3.2 (Windows x64)** hardens **Exact IP Lock & Region Lock auto-pause**, **Port-Pool Batch Audit & Duplicate IP Detection**, **Rule Simulator & Pre-Apply Protection Guard**, **cross-platform Child-Process Tree Drift Inspection**, **Smart Local Rule Recorder**, **7×24 Line Uptime & Fault Timeline**, **Fixed IP / VPS / Subscription Expiry & Monthly Cost Tracker**, **Plain-Language Diagnosis & Sanitized GitHub Issue Export**, plus a loopback-authenticated local bridge powering three zero-dependency companions: [`packages/anchor-ip-cli`](./packages/anchor-ip-cli) (`.anchor-ip.yaml` + `anchor run`), [`packages/anchor-ip-mcp`](./packages/anchor-ip-mcp) (read-only MCP server for Claude Code / Cursor / Codex), and [`packages/browser-extension`](./packages/browser-extension) (Chrome / Edge / Firefox MV3 assistant). macOS Apple Silicon & Intel builds remain available at [V2.1.0](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0).
 
 > [!NOTE]
 > **Windows / macOS 已装原版 Clash Verge Rev？** AnchorIP 在 Windows 与 macOS 上均使用独立侧车内核、独立数据目录和默认端口 `17897`，安装与运行**不会覆盖原版配置，也不会导致原版 Clash 停摆**。
@@ -51,21 +51,21 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/anchorip-cockpit-dark-v231.png">
     <source media="(prefers-color-scheme: light)" srcset="./docs/anchorip-cockpit-v231.png">
-    <img src="./docs/anchorip-cockpit-v231.png" alt="AnchorIP V2.3.1 总览驾驶舱：顶部精确 IP 锁定摘要条、全球固定 IP 航线地图、A+ 98 分双 ISP 纯净度、五重防泄漏护盾与安全共存状态">
+    <img src="./docs/anchorip-cockpit-v231.png" alt="AnchorIP V2.3.2 总览驾驶舱：顶部精确 IP 锁定摘要条、全球固定 IP 航线地图、A+ 98 分双 ISP 纯净度、五重防泄漏护盾与安全共存状态">
   </picture>
 </p>
 
 <p align="center">
-  <em>AnchorIP V2.3.1 真实客户端界面（根据你的 GitHub 浅色 / 深色主题自动切换实图，使用 RFC 5737 脱敏示例数据）。点击图片可查看高清原图。</em>
+  <em>AnchorIP V2.3.2 真实客户端界面（根据你的 GitHub 浅色 / 深色主题自动切换实图，使用 RFC 5737 脱敏示例数据）。点击图片可查看高清原图。</em>
 </p>
 
 ---
 
-## 为什么选择 AnchorIP V2.3.1？（与原版 Clash Verge Rev 12 项全面对比）
+## 为什么选择 AnchorIP V2.3.2？（与原版 Clash Verge Rev 12 项全面对比）
 
 两者均基于 Mihomo 内核。原版适合通用代理，但搭建固定住宅 IP、防止供应商悄悄换 IP、给多款指纹浏览器分端口验重、排查子进程走偏与防止 Claude / AI 账号风控时，手写 YAML / JS 脚本繁琐且难以验证。AnchorIP 将 [social-fixed-ip-guide](https://github.com/caseyjie-create/social-fixed-ip-guide) 的固定住宅 IP 体系升级为可锁定、可验证、可运维的桌面工作台：
 
-| 核心痛点 | 原版 Clash Verge Rev 手动配置 | AnchorIP V2.3.1 锚点专线 |
+| 核心痛点 | 原版 Clash Verge Rev 手动配置 | AnchorIP V2.3.2 锚点专线 |
 | --- | --- | --- |
 | **固定 IP 漂移锁定** | 仅看节点通断，服务商暗中更换公网 IP 无法自动阻断 | **三档出口锁定（普通提醒 / 地区锁定 / 精确 IP 锁定）**，双源实测偏离基准自动切 `REJECT` 并断开存量连接，休眠唤醒与切网自动复检，锁定期间保活后台巡检 |
 | **免 VPS 接入固定住宅 IP** | 手写 `dialer-proxy` 与 JS 覆写，订阅刷新易失效 | **默认「免 VPS 极简两跳」**（小白推荐 · 零成本），粘贴账密住宅代理 1 分钟可用；高阶支持三跳白名单与一键 SSH 部署 `gost` 跳板 |
@@ -82,7 +82,7 @@
 
 ---
 
-## V2.3.1 真实界面与核心能力一览
+## V2.3.2 真实界面与核心能力一览
 
 ### 1. 精确 IP 锁定、免 VPS 极简两跳与五项纯净度体检
 
@@ -91,7 +91,7 @@
 - **三种架构一键切换**：默认绿色「免 VPS 极简两跳」（零 VPS 成本，粘贴 `IP:端口:用户:密码` 智能解析），保留「三跳白名单架构（一键 SSH 装 `gost`）」与「海外直连跳板」。
 - **五项体检 + 通俗诊断与脱敏 Issue 报告**：输出 `A+ 98 分` 双 ISP 体检卡（支持保存脱敏 PNG）与通俗排错结论，一键复制自动擦除订阅链接、代理账密、SSH 密钥与完整 IP 的脱敏诊断报告。
 
-![AnchorIP V2.3.1 固定专线工作台：免 VPS 极简两跳、CLI/MCP/助手入口、一键诊断脱敏报告与五项双 ISP 体检卡](docs/anchorip-workbench-v231.png)
+![AnchorIP V2.3.2 固定专线工作台：免 VPS 极简两跳、CLI/MCP/助手入口、一键诊断脱敏报告与五项双 ISP 体检卡](docs/anchorip-workbench-v231.png)
 
 ### 2. 端口池 · 指纹浏览器批量验收矩阵（AdsPower / 比特浏览器 / 小火箭同出口）
 
@@ -100,21 +100,21 @@
 - 点击「一键体检全部端口」，并发双源核验全部端口并**自动标红重复公网 IP**，5 态稳定度精确区分「尚未检测 / 观察中 / 稳定 / 漂移 / 锁定暂停」；
 - 一键导出**脱敏购买验收单 PNG**（过滤过期与失败样本）、勾选**「仅独立已验」**复制 AdsPower / 比特浏览器清单或导出 `.CSV`，以及 **iPhone Shadowrocket（小火箭）局域网扫码同出口**。
 
-![AnchorIP V2.3.1 端口池批量验收矩阵：4 路独立端口、一键验重、A+ 纯净度、仅导出独立已验清单与小火箭扫码](docs/anchorip-portpool-v231.png)
+![AnchorIP V2.3.2 端口池批量验收矩阵：4 路独立端口、一键验重、A+ 纯净度、仅导出独立已验清单与小火箭扫码](docs/anchorip-portpool-v231.png)
 
 ### 3. 规则模拟器「查询怎么走」与保存前影响预检
 
 - 在「分流与防封 → 内核规则」顶部输入域名（如 `chatgpt.com`、`api.anthropic.com`）或选择进程（如 `Cursor.exe`），即时按真实内核顺序推演**命中规则、规则冲突、模式预警与完整跳转链路**；
 - 在「固定专线」修改规则、停用独立端口或更新配置前，自动运行**变更影响预检**，若发现受保护应用、域名或独立端口将退化为 `DIRECT` / 普通代理或停用，立即弹窗拦截提示。
 
-![AnchorIP V2.3.1 规则模拟器「查询怎么走」：实时推演 chatgpt.com 命中规则与完整跳转链路](docs/anchorip-rules-v231.png)
+![AnchorIP V2.3.2 规则模拟器「查询怎么走」：实时推演 chatgpt.com 命中规则与完整跳转链路](docs/anchorip-rules-v231.png)
 
 ### 4. 应用调度、子进程树巡检与智能录制域名
 
 - **子进程树巡检**：基于跨平台进程树采样与活动连接对照，自动识别绑定 `Cursor` / `Claude Code` 后其派生的 `python.exe`、`node.exe`、`git.exe` 是否走偏到普通代理或直连，区分外部同名进程，并提供一键复制 `anchor run --line ...` 隔离启动命令；
 - **智能录制域名（「学习域名」）**：本地按应用观察几分钟实际访问域名，自动归类「核心服务 / 静态资源 CDN / 第三方统计」（拦截公共云托管后缀避免误扩大），勾选确认后一键写入目标专线并复核命中。
 
-![AnchorIP V2.3.1 应用调度与子进程树巡检：Cursor 实测出口、学习域名按钮与派生子进程走偏提醒](docs/anchorip-dispatch-v231.png)
+![AnchorIP V2.3.2 应用调度与子进程树巡检：Cursor 实测出口、学习域名按钮与派生子进程走偏提醒](docs/anchorip-dispatch-v231.png)
 
 ### 5. 7×24 专线健康监控、三通道流量账本与资产到期管理
 
@@ -122,9 +122,9 @@
 - **三通道流量账本与防串审计**：分通道统计 **固定住宅 IP / 机场中转 / 本地直连与规则拦截**，支持月度住宅预算预警、省流排除与敏感业务实时防走偏审计；
 - **已购资源到期与月度成本账本**：自动同步订阅到期时间戳，手动登记静态住宅 IP、跳板 VPS 与指纹浏览器到期日和月费，提供 7 / 3 / 1 天临期置顶提醒并关联受影响专线与应用。
 
-![AnchorIP V2.3.1 7×24 专线可用率与故障时间轴：36 格心跳条、24h/7d/30d 统计矩阵与竖向状态时间轴](docs/anchorip-health-v231.png)
+![AnchorIP V2.3.2 7×24 专线可用率与故障时间轴：36 格心跳条、24h/7d/30d 统计矩阵与竖向状态时间轴](docs/anchorip-health-v231.png)
 
-![AnchorIP V2.3.1 三通道流量账本与敏感业务实时防串审计](docs/anchorip-traffic-v231.png)
+![AnchorIP V2.3.2 三通道流量账本与敏感业务实时防串审计](docs/anchorip-traffic-v231.png)
 
 ### 6. Claude Code 防封套件与零依赖生态（CLI / MCP / 浏览器助手）
 
@@ -144,7 +144,7 @@
 
 软件免费开源，不内置订阅或住宅 IP（需自备，也可在客户端「服务商推荐」或 [官网服务商目录](https://anchor-ip.cc/providers/) 按需选购）：
 
-1. **安装并导入订阅**：下载安装 [Windows x64 V2.3.1 安装包](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest) 或 macOS [V2.1.0 安装包](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0)（亦可通过 [官网高速直连](https://anchor-ip.cc/download/) 下载）。macOS 拖入「应用程序」后执行 `xattr -cr /Applications/AnchorIP.app` 即可首次打开。已在用原版 Clash Verge？进入「日常代理与订阅」点击「从本机导入」只读同步远程订阅，两套客户端端口隔离互不干扰。
+1. **安装并导入订阅**：下载安装 [Windows x64 V2.3.2 安装包](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest) 或 macOS [V2.1.0 安装包](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0)（亦可通过 [官网高速直连](https://anchor-ip.cc/download/) 下载）。macOS 拖入「应用程序」后执行 `xattr -cr /Applications/AnchorIP.app` 即可首次打开。已在用原版 Clash Verge？进入「日常代理与订阅」点击「从本机导入」只读同步远程订阅，两套客户端端口隔离互不干扰。
 2. **粘贴静态住宅代理（免 VPS）**：进入「固定专线」，保持默认的「免 VPS 极简两跳」，粘贴服务商提供的 `IP:端口:账号:密码` 或 `socks5://` 链接并保存应用。
 3. **体检并开启精确 IP 锁定**：点击「体检所选专线」确认拿到双 ISP 纯净住宅评分，确认基准 IP 后开启「精确 IP 锁定」或「地区锁定」，出口偏离自动暂停保护。
 4. **验证规则与真实出口**：用「分流与防封 → 内核规则」的「查询怎么走」核对目标域名命中路径，或点击首页「浏览器验证出口」打开 [anchor-ip.cc/check/](https://anchor-ip.cc/check/) 核对浏览器真实公网 IPv4 / IPv6 与 WebRTC。
@@ -162,10 +162,10 @@
 
 ---
 
-## 安装、共存与升级说明（Windows V2.3.1 / macOS V2.1.0）
+## 安装、共存与升级说明（Windows V2.3.2 / macOS V2.1.0）
 
 - **正式安装包**：
-  - **Windows x64（最新 `V2.3.1`）**：`AnchorIP_2.3.1_x64-setup.exe`（NSIS 安装程序，覆盖升级前自动备份订阅与固定 IP 配置；暂未签署 Windows Authenticode 代码签名证书，SmartScreen 弹窗点击「更多信息 → 仍要运行」即可）
+  - **Windows x64（最新 `V2.3.2`）**：`AnchorIP_2.3.2_x64-setup.exe`（NSIS 安装程序，覆盖升级前自动备份订阅与固定 IP 配置；暂未签署 Windows Authenticode 代码签名证书，SmartScreen 弹窗点击「更多信息 → 仍要运行」即可）
   - **macOS Apple Silicon（M1/M2/M3/M4 · `V2.1.0`）**：`AnchorIP_2.1.0_aarch64.dmg`
   - **macOS Intel（x86_64 · `V2.1.0`）**：`AnchorIP_2.1.0_x64.dmg`
 - **macOS 首次打开（开源免费版未公证）**：将 `AnchorIP.app` 拖入「应用程序」后，在「终端」运行一次以下命令解除浏览器隔离标记（不会影响任何其他应用，也支持在「系统设置 → 隐私与安全性」点击「仍要打开」）：
@@ -175,7 +175,7 @@
 - **与原版 Clash Verge 零冲突（Windows & macOS）**：默认端口为 `17897`（控制端口 `19097`），独立侧车内核与数据目录，不会修改原版文件或清空原版系统代理。双端同时开启时请仅让一个客户端接管系统代理 / TUN（推荐原版管日常系统代理，AnchorIP 管 `:18101+` 独立端口池；或完整迁移后单开 AnchorIP）。
 - **关闭到托盘**：点击关闭按钮隐藏到系统托盘/菜单栏，专线、出口锁定巡检与端口池持续运行；右键托盘选择「退出 AnchorIP」才会停止内核并退出。
 - **平滑升级与验签**：V1.x / V2.x 用户可直接在软件内「系统设置 → 检查更新」升级，或下载最新安装包覆盖安装——支持官网直连与 GitHub 双更新源并全程校验官方 Tauri Minisign 公钥签名与版本号绑定。
-- **版本校验**：[下载最新 Windows V2.3.1 并核对 SHA-256](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest) · [macOS V2.1.0 下载与说明](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0) · [官网直连下载页](https://anchor-ip.cc/download/) · [隐私说明](PRIVACY.md)
+- **版本校验**：[下载最新 Windows V2.3.2 并核对 SHA-256](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/latest) · [macOS V2.1.0 下载与说明](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.1.0) · [官网直连下载页](https://anchor-ip.cc/download/) · [隐私说明](PRIVACY.md)
 
 ---
 

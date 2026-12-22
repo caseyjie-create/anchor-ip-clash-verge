@@ -1,3 +1,4 @@
+import type { ExitLockEvaluation } from './exit-lock'
 import type { linePolicy } from './line-evidence'
 import type { protectedApps } from './protection-scope'
 
@@ -20,6 +21,8 @@ type ProtectionInput = {
   waiting: number
   strict: boolean
   lockPause?: { reason: string } | null
+  lockEval?: ExitLockEvaluation | null
+  enforcementError?: { reason: string } | null
 }
 export function protectionStatus(input: ProtectionInput) {
   const { business: b, policy, sample, pinned } = input
@@ -31,6 +34,8 @@ export function protectionStatus(input: ProtectionInput) {
   if (!input.enabled) return status('neutral', '专线未启用')
   if (input.lockPause)
     return status('bad', '出口锁定已暂停', input.lockPause.reason)
+  if (input.enforcementError)
+    return status('bad', '阻断未生效', input.enforcementError.reason)
   if (
     policy === 'blocked' ||
     (input.blocked && policy !== 'backup' && policy !== 'ordinary')
@@ -77,6 +82,18 @@ export function protectionStatus(input: ProtectionInput) {
       '当前代理使用域名，请核对服务商分配的固定公网 IP。',
     )
   }
+  if (input.lockEval?.status === 'violated')
+    return status(
+      'bad',
+      '出口偏离锁定条件',
+      input.lockEval.reason || '双源实测结果与当前出口锁定策略不一致。',
+    )
+  if (input.lockEval?.status === 'unknown')
+    return status(
+      'warn',
+      '地区未知，待核实',
+      input.lockEval.reason || '本次探测未返回出口地区信息，无法确认是否符合地区锁定。',
+    )
   if (b.previous)
     return status(
       'warn',

@@ -61,6 +61,7 @@ pub mod files {
     pub const CHECK_CONFIG: &str = "clash-verge-check.yaml";
     pub const DNS_CONFIG: &str = "dns_config.yaml";
     pub const FIXED_IP_CONFIG: &str = "fixed_ip.yaml";
+    pub const FIXED_IP_LOCK_PAUSES: &str = "fixed_ip_lock_pauses.json";
     pub const RESOURCES_CACHE: &str = "resources_cache.json";
     pub const PRESETS_CACHE: &str = "presets_cache.json";
     pub const TRAFFIC_LEDGER: &str = "traffic_ledger.json";

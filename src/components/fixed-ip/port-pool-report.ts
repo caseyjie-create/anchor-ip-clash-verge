@@ -8,17 +8,23 @@ import {
   getExitDriftSummary,
   type LineStabilityStatus,
 } from './exit-drift-history'
+import { evaluateExitLock } from './exit-lock'
 import {
   isPuritySnapshotValidForLine,
   PURITY_POOL_MAX_AGE_MS,
   type CachedPuritySnapshot,
 } from './purity-cache'
+import type { LockEnforcementFailure } from './use-lock-pauses'
 
 export type PoolLineAuditState =
   | 'independent'
   | 'duplicate'
   | 'failed'
   | 'lock_paused'
+  | 'lock_enforcement_failed'
+  | 'lock_mismatch'
+  | 'lock_unverified'
+  | 'disabled'
   | 'untested'
 
 export interface PoolLineAuditRow {
@@ -39,11 +45,18 @@ export interface PortPoolAuditSummary {
   duplicateLineCount: number
   failedCount: number
   lockPausedCount: number
+  lockIssueCount: number
+  disabledCount: number
   untestedCount: number
   stableCount: number
   observingCount: number
   driftedCount: number
   byLineId: Record<string, PoolLineAuditRow>
+}
+
+export interface AnalyzePortPoolOptions {
+  masterEnabled?: boolean
+  enforcementFailures?: Record<string, LockEnforcementFailure>
 }
 
 export function analyzePortPool(
@@ -52,8 +65,12 @@ export function analyzePortPool(
   failedErrors: Record<string, string>,
   pausedLineIds: ReadonlySet<string>,
   nowMs = Date.now(),
+  opts?: AnalyzePortPoolOptions,
 ): PortPoolAuditSummary {
+  const masterEnabled = opts?.masterEnabled ?? true
+  const enforcementFailures = opts?.enforcementFailures ?? {}
   const validPurities = new Map<string, CachedPuritySnapshot>()
+  const lockEvaluations = new Map<string, ReturnType<typeof evaluateExitLock>>()
   const ipOwners = new Map<string, { id: string; name: string }[]>()
   for (const line of lines) {
     if (failedErrors[line.id]) continue
@@ -69,7 +86,23 @@ export function analyzePortPool(
     }
     const validSnap = snap!
     validPurities.set(line.id, validSnap)
-    if (!line.enabled || pausedLineIds.has(line.id)) continue
+    const lockEval = evaluateExitLock(line, {
+      exitIp: validSnap.exitIp,
+      confirmed: true,
+      location: validSnap.location,
+      checkedAt: validSnap.checkedAt,
+    })
+    lockEvaluations.set(line.id, lockEval)
+    if (
+      !masterEnabled ||
+      !line.enabled ||
+      pausedLineIds.has(line.id) ||
+      Boolean(enforcementFailures[line.id]) ||
+      lockEval.violated ||
+      lockEval.status === 'unknown'
+    ) {
+      continue
+    }
     const ip = validSnap.exitIp.trim()
     const list = ipOwners.get(ip) ?? []
     list.push({ id: line.id, name: line.name })
@@ -81,6 +114,8 @@ export function analyzePortPool(
   let duplicateLineCount = 0
   let failedCount = 0
   let lockPausedCount = 0
+  let lockIssueCount = 0
+  let disabledCount = 0
   let untestedCount = 0
   let stableCount = 0
   let observingCount = 0
@@ -88,12 +123,20 @@ export function analyzePortPool(
   const byLineId: Record<string, PoolLineAuditRow> = {}
 
   for (const line of lines) {
-    const isPaused = pausedLineIds.has(line.id)
+    const isActive = masterEnabled && line.enabled
+    const isPaused = isActive && pausedLineIds.has(line.id)
+    const enforcementFailure = isActive ? enforcementFailures[line.id] : undefined
     const err = failedErrors[line.id]
     const snap = validPurities.get(line.id)
+    const lockEval = lockEvaluations.get(line.id)
     const exitIp = snap?.exitIp?.trim() || undefined
     const drift = getExitDriftSummary(line.id)
-    const stability = evaluateLineStability(drift, { lockPaused: isPaused })
+    const hasLockViolation = Boolean(
+      isPaused || enforcementFailure || (isActive && lockEval?.violated),
+    )
+    const stability = evaluateLineStability(drift, {
+      lockPaused: hasLockViolation,
+    })
 
     if (stability.state === 'stable') stableCount++
     else if (stability.state === 'observing') observingCount++
@@ -101,28 +144,44 @@ export function analyzePortPool(
 
     let state: PoolLineAuditState = 'untested'
     let duplicatePeerNames: string[] = []
+    let rowError: string | undefined = err
 
-    if (isPaused) {
+    if (!isActive) {
+      state = 'disabled'
+      disabledCount++
+    } else if (isPaused) {
       state = 'lock_paused'
       lockPausedCount++
       if (exitIp) tested++
-    } else if (!line.enabled) {
-      state = 'untested'
-      untestedCount++
+    } else if (enforcementFailure) {
+      state = 'lock_enforcement_failed'
+      lockIssueCount++
+      rowError = enforcementFailure.reason
+      if (exitIp) tested++
     } else if (err) {
       state = 'failed'
       failedCount++
       tested++
     } else if (exitIp) {
       tested++
-      available++
-      const peers = (ipOwners.get(exitIp) ?? []).filter((p) => p.id !== line.id)
-      if (peers.length > 0) {
-        state = 'duplicate'
-        duplicatePeerNames = peers.map((p) => p.name)
-        duplicateLineCount++
+      if (lockEval?.violated) {
+        state = 'lock_mismatch'
+        lockIssueCount++
+        rowError = lockEval.reason
+      } else if (lockEval?.status === 'unknown') {
+        state = 'lock_unverified'
+        lockIssueCount++
+        rowError = lockEval.reason
       } else {
-        state = 'independent'
+        available++
+        const peers = (ipOwners.get(exitIp) ?? []).filter((p) => p.id !== line.id)
+        if (peers.length > 0) {
+          state = 'duplicate'
+          duplicatePeerNames = peers.map((p) => p.name)
+          duplicateLineCount++
+        } else {
+          state = 'independent'
+        }
       }
     } else {
       untestedCount++
@@ -133,7 +192,7 @@ export function analyzePortPool(
       state,
       exitIp,
       duplicatePeerNames,
-      error: err,
+      error: rowError,
       stability,
     }
   }
@@ -152,6 +211,8 @@ export function analyzePortPool(
     duplicateLineCount,
     failedCount,
     lockPausedCount,
+    lockIssueCount,
+    disabledCount,
     untestedCount,
     stableCount,
     observingCount,
@@ -223,10 +284,13 @@ export async function exportPortPoolAcceptancePng(
       color: summary.duplicateGroupCount > 0 ? '#f87171' : '#34d399',
     },
     {
-      label: '不可用 / 暂停',
-      value: String(summary.failedCount + summary.lockPausedCount),
+      label: '异常 / 暂停',
+      value: String(
+        summary.failedCount + summary.lockPausedCount + summary.lockIssueCount,
+      ),
       color:
-        summary.failedCount + summary.lockPausedCount > 0
+        summary.failedCount + summary.lockPausedCount + summary.lockIssueCount >
+        0
           ? '#fbbf24'
           : '#34d399',
     },
@@ -274,6 +338,10 @@ export async function exportPortPoolAcceptancePng(
       duplicate: { text: '出口重复', color: '#f87171' },
       failed: { text: '不可用', color: '#f87171' },
       lock_paused: { text: '锁定暂停', color: '#fbbf24' },
+      lock_enforcement_failed: { text: '阻断未生效', color: '#f87171' },
+      lock_mismatch: { text: '出口不符', color: '#f87171' },
+      lock_unverified: { text: '地区待核实', color: '#fbbf24' },
+      disabled: { text: '未监听', color: '#94a3b8' },
       untested: { text: '尚未检测', color: '#94a3b8' },
     }
 

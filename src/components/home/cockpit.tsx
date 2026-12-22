@@ -64,6 +64,8 @@ import {
   autoEntry,
   entryDialerTarget,
   memberName,
+  nextProbeId,
+  reportExitLatencyMs,
   useLineVerdict,
   useSampleExpired,
   useLinePath,
@@ -100,8 +102,10 @@ import {
 } from '@/components/fixed-ip/resource-assets'
 import { useExitReference } from '@/components/fixed-ip/use-exit-reference'
 import {
+  reportLockEnforcementFailure,
   updateFixedIpLockPause,
   useFixedIpLockPauses,
+  useLockEnforcementFailures,
 } from '@/components/fixed-ip/use-lock-pauses'
 import { useClashModeController } from '@/hooks/use-clash-mode-controller'
 import {
@@ -1100,7 +1104,19 @@ function FixedRouteHero({
           observedIp: lockEval.observedIp,
           expectedRegion: lockEval.expectedRegion,
           observedRegion: lockEval.observedRegion,
-        }).catch(() => {})
+        }).catch((err) => {
+          reportLockEnforcementFailure({
+            profileId: line.id,
+            reason: errorDetail(err),
+            evalKey: `pause:${line.id}:${lockEval.observedIp ?? ''}:${lockEval.observedRegion ?? ''}`,
+            retryCount: 0,
+            failedAt: Date.now(),
+            expectedIp: lockEval.expectedIp,
+            observedIp: lockEval.observedIp,
+            expectedRegion: lockEval.expectedRegion,
+            observedRegion: lockEval.observedRegion,
+          })
+        })
       }
     } else if (
       lockPause &&
@@ -1111,6 +1127,10 @@ function FixedRouteHero({
       )
     }
   }, [line, lockPause, reference.ip, sample])
+  const enforcementFailures = useLockEnforcementFailures()
+  const lineEnforcementError = !lockPause
+    ? (enforcementFailures[line.id] ?? null)
+    : null
   const expired = useSampleExpired(sample?.checkedAt)
   const verdict = useLineVerdict(line, outbound, view, ruleMode)
   const { policy, evidence } = verdict
@@ -1118,7 +1138,16 @@ function FixedRouteHero({
     !sample?.exitIp || cachedPurity?.exitIp === sample.exitIp
       ? cachedPurity
       : null
-  const location = sample?.location || effectiveCachedPurity?.location || ''
+  const liveLocation = sample?.location?.trim() || ''
+  const historicalLocation = !liveLocation
+    ? (effectiveCachedPurity?.location?.trim() || '')
+    : ''
+  const location = liveLocation || historicalLocation
+  const liveLockEval =
+    sample?.confirmed && !expired
+      ? evaluateExitLock(line, sample, reference.ip)
+      : null
+  const verificationFailed = Boolean(error && !sample)
   const health = protectionStatus({
     enabled: configured,
     blocked: unsafe,
@@ -1133,7 +1162,54 @@ function FixedRouteHero({
     waiting: evidence.waiting,
     strict: line.failClosed && !line.backupProfileId,
     lockPause,
+    lockEval: liveLockEval,
+    enforcementError: lineEnforcementError,
   })
+  const lockBadgeState: {
+    badgeClass: string
+    chipColor: 'error' | 'warning' | 'success' | 'default'
+    label: string
+  } = lockPause
+    ? {
+        badgeClass: 'v2-badge v2-badge-rose',
+        chipColor: 'error',
+        label: '已锁定暂停',
+      }
+    : lineEnforcementError
+      ? {
+          badgeClass: 'v2-badge v2-badge-rose',
+          chipColor: 'error',
+          label: '阻断未生效',
+        }
+      : line.exitLockMode === 'alertOnly'
+        ? {
+            badgeClass: 'v2-badge v2-badge-cobalt',
+            chipColor: 'default',
+            label: lockModeShortLabel(line.exitLockMode),
+          }
+        : liveLockEval?.status === 'violated'
+          ? {
+              badgeClass: 'v2-badge v2-badge-rose',
+              chipColor: 'error',
+              label: '出口偏离',
+            }
+          : liveLockEval?.status === 'unknown'
+            ? {
+                badgeClass: 'v2-badge v2-badge-amber',
+                chipColor: 'warning',
+                label: '地区未知',
+              }
+            : verificationFailed
+              ? {
+                  badgeClass: 'v2-badge v2-badge-amber',
+                  chipColor: 'warning',
+                  label: '待核验',
+                }
+              : {
+                  badgeClass: 'v2-badge v2-badge-emerald',
+                  chipColor: 'success',
+                  label: lockModeShortLabel(line.exitLockMode),
+                }
   const reason = !configured
     ? '专线设置已保留，确认后启用。'
     : verdict.issue || verdict.fallback
@@ -1160,11 +1236,10 @@ function FixedRouteHero({
     setPurityDialogOpen(true)
     setRunningPurity(true)
     const startedAt = Date.now()
+    const probeId = nextProbeId('purity')
     try {
       const report = await diagnoseFixedIpChain(line.id, routes?.revision)
-      const stageLatency = report.stages.find(
-        (s) => typeof s.latencyMs === 'number',
-      )?.latencyMs
+      const exitLatencyMs = reportExitLatencyMs(report)
       setLiveReport(report)
       if (report.exitIntel) {
         const checkedNow = Date.now()
@@ -1177,24 +1252,6 @@ function FixedRouteHero({
           report.exitIntel,
           lineEndpointFingerprint(line),
         )
-        if (sampleKey) {
-          await globalMutate(
-            sampleKey,
-            {
-              exitIp: report.exitIntel.exitIp,
-              expectedIp: report.exitIntel.expectedIp,
-              matched: report.exitIntel.ipMatched,
-              confirmed: report.exitIntel.confirmed,
-              sampledEntry: report.exitIntel.sampledEntry,
-              latencyMs: report.exitIntel.latencyMs,
-              endpoint: report.exitIntel.provider,
-              location: loc ?? '',
-              startedAt,
-              checkedAt: checkedNow,
-            },
-            { revalidate: false },
-          )
-        }
         if (report.exitIntel.confirmed) {
           recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
           const liveSample = {
@@ -1206,22 +1263,79 @@ function FixedRouteHero({
           }
           const lockEval = evaluateExitLock(line, liveSample, reference.ip)
           recordLineHealthSample(line.id, {
+            probeId,
+            ts: checkedNow,
             ok: !lockEval.violated,
-            kind: lockEval.violated ? 'lock_pause' : 'ok',
-            latencyMs: stageLatency ?? undefined,
+            kind: lockEval.violated ? 'drift' : 'ok',
+            latencyMs: exitLatencyMs,
             exitIp: report.exitIntel.exitIp,
-            note: lockEval.violated ? lockEval.reason : undefined,
+            note: lockEval.violated
+              ? `${lockEval.reason}（正在等待内核确认暂停）`
+              : undefined,
           })
+          if (sampleKey) {
+            await globalMutate(
+              sampleKey,
+              {
+                exitIp: report.exitIntel.exitIp,
+                expectedIp: report.exitIntel.expectedIp,
+                matched: report.exitIntel.ipMatched,
+                confirmed: report.exitIntel.confirmed,
+                sampledEntry: report.exitIntel.sampledEntry,
+                latencyMs: report.exitIntel.latencyMs,
+                endpoint: report.exitIntel.provider,
+                location: loc ?? '',
+                startedAt,
+                checkedAt: checkedNow,
+                probeId,
+              },
+              { revalidate: false },
+            )
+          }
           if (lockEval.violated) {
-            await updateFixedIpLockPause({
-              profileId: line.id,
-              paused: true,
-              reason: lockEval.reason,
-              expectedIp: lockEval.expectedIp,
-              observedIp: lockEval.observedIp,
-              expectedRegion: lockEval.expectedRegion,
-              observedRegion: lockEval.observedRegion,
-            })
+            try {
+              await updateFixedIpLockPause({
+                profileId: line.id,
+                paused: true,
+                reason: lockEval.reason,
+                expectedIp: lockEval.expectedIp,
+                observedIp: lockEval.observedIp,
+                expectedRegion: lockEval.expectedRegion,
+                observedRegion: lockEval.observedRegion,
+              })
+              recordLineHealthSample(line.id, {
+                probeId,
+                ts: checkedNow,
+                ok: false,
+                kind: 'lock_pause',
+                latencyMs: exitLatencyMs,
+                exitIp: report.exitIntel.exitIp,
+                note: lockEval.reason,
+              })
+            } catch (pauseErr) {
+              const msg = errorDetail(pauseErr)
+              reportLockEnforcementFailure({
+                profileId: line.id,
+                reason: msg,
+                evalKey: `pause:${line.id}:${lockEval.observedIp ?? ''}:${lockEval.observedRegion ?? ''}`,
+                retryCount: 0,
+                failedAt: Date.now(),
+                expectedIp: lockEval.expectedIp,
+                observedIp: lockEval.observedIp,
+                expectedRegion: lockEval.expectedRegion,
+                observedRegion: lockEval.observedRegion,
+              })
+              recordLineHealthSample(line.id, {
+                probeId,
+                ts: checkedNow,
+                ok: false,
+                kind: 'lock_pause_failed',
+                latencyMs: exitLatencyMs,
+                exitIp: report.exitIntel.exitIp,
+                note: `阻断未生效：${msg}`,
+              })
+              showNotice.error(`「${line.name}」阻断未生效：${msg}`)
+            }
           } else if (
             lockPause &&
             canAutoResumeLock(lockEval, liveSample, lockPause)
@@ -1230,28 +1344,68 @@ function FixedRouteHero({
           }
         } else {
           recordLineHealthSample(line.id, {
+            probeId,
+            ts: checkedNow,
             ok: report.overallOk,
             kind: report.overallOk ? 'ok' : 'fail',
-            latencyMs: stageLatency ?? undefined,
+            latencyMs: exitLatencyMs,
             note: report.overallOk ? undefined : report.summary,
           })
+          if (sampleKey) {
+            await globalMutate(
+              sampleKey,
+              {
+                exitIp: report.exitIntel.exitIp,
+                expectedIp: report.exitIntel.expectedIp,
+                matched: report.exitIntel.ipMatched,
+                confirmed: report.exitIntel.confirmed,
+                sampledEntry: report.exitIntel.sampledEntry,
+                latencyMs: report.exitIntel.latencyMs,
+                endpoint: report.exitIntel.provider,
+                location: loc ?? '',
+                startedAt,
+                checkedAt: checkedNow,
+                probeId,
+              },
+              { revalidate: false },
+            )
+          }
         }
       } else {
+        const failNow = Date.now()
         recordLineHealthSample(line.id, {
+          probeId,
+          ts: failNow,
           ok: report.overallOk,
           kind: report.overallOk ? 'ok' : 'fail',
-          latencyMs: stageLatency ?? undefined,
+          latencyMs: exitLatencyMs,
           note: report.overallOk ? undefined : report.summary,
         })
+        if (sampleKey) {
+          await globalMutate(
+            sampleKey,
+            {
+              error: report.summary,
+              startedAt,
+              checkedAt: failNow,
+              probeId,
+            },
+            { revalidate: false },
+          )
+        }
       }
       showNotice.info(`${line.name} · ${report.summary}`)
     } catch (err) {
+      const failNow = Date.now()
+      const detail = errorDetail(err)
       recordLineHealthSample(line.id, {
+        probeId,
+        ts: failNow,
         ok: false,
         kind: 'fail',
-        note: errorDetail(err),
+        note: detail,
       })
-      showNotice.error(`五项纯净度体检失败：${errorDetail(err)}`)
+      showNotice.error(`五项纯净度体检失败：${detail}`)
     } finally {
       setRunningPurity(false)
     }
@@ -1310,7 +1464,7 @@ function FixedRouteHero({
         : ((locStr ? inferPlace(locStr) : undefined) ?? to)
       const itemStatus: MapArcItem['status'] = !enabled || !item.enabled
         ? 'idle'
-        : lockPauses.has(item.id)
+        : lockPauses.has(item.id) || Boolean(enforcementFailures[item.id])
           ? 'bad'
           : isSelected
             ? health.tone === 'ok'
@@ -1336,6 +1490,7 @@ function FixedRouteHero({
     activeLinesForMap,
     allPurities,
     enabled,
+    enforcementFailures,
     health.tone,
     line.id,
     location,
@@ -1512,56 +1667,98 @@ function FixedRouteHero({
         </div>
       )}
 
-      {/* Compact Fixed Summary Bar — always visible above the fold even at 940×700 */}
+      {/* Compact Fixed Summary Bar — brings bound apps, anomalies, and lock state above the fold without duplicating IP/buttons */}
       <div
         className="v2-hero-summary-strip"
-        data-paused={lockPause ? 'true' : undefined}
+        data-paused={lockPause || lineEnforcementError ? 'true' : undefined}
       >
         <Stack
           direction="row"
-          spacing={1}
+          spacing={0.85}
           useFlexGap
           sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}
         >
           <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
             {line.name}
           </Typography>
-          <span className="v2-hero-summary-ip">{displayIp}</span>
-          <span
-            className={
-              lockPause
-                ? 'v2-badge v2-badge-rose'
-                : line.exitLockMode !== 'alertOnly'
-                  ? 'v2-badge v2-badge-emerald'
-                  : 'v2-badge v2-badge-cobalt'
-            }
-          >
-            {lockPause
-              ? '已锁定暂停'
-              : lockModeShortLabel(line.exitLockMode)}
+          <span className={lockBadgeState.badgeClass}>
+            {lockBadgeState.label}
           </span>
+          {line.processNames.filter((n) => n.trim() && !n.trim().startsWith('#'))
+            .length > 0 ? (
+            <Stack
+              direction="row"
+              spacing={0.4}
+              useFlexGap
+              sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            >
+              <Typography variant="caption" color="text.secondary">
+                保护应用：
+              </Typography>
+              {line.processNames
+                .filter((n) => n.trim() && !n.trim().startsWith('#'))
+                .slice(0, 3)
+                .map((proc) => (
+                  <Chip
+                    key={proc}
+                    size="small"
+                    variant="outlined"
+                    label={proc.replace(/\.exe$/i, '')}
+                    onClick={() => openApp(proc)}
+                    sx={{ height: 20, fontSize: 11, cursor: 'pointer' }}
+                  />
+                ))}
+              {line.processNames.filter(
+                (n) => n.trim() && !n.trim().startsWith('#'),
+              ).length > 3 && (
+                <Typography variant="caption" color="text.secondary">
+                  +
+                  {line.processNames.filter(
+                    (n) => n.trim() && !n.trim().startsWith('#'),
+                  ).length - 3}
+                </Typography>
+              )}
+            </Stack>
+          ) : (
+            <Typography variant="caption" color="text.secondary">
+              {count ? `${count} 条网站规则` : '按规则 / 独立端口保护'}
+            </Typography>
+          )}
+          {apps.business.misses > 0 && (
+            <Chip
+              size="small"
+              color="error"
+              label={`${apps.business.misses} 条连接未命中`}
+              onClick={() => openApp()}
+              sx={{ height: 20, fontSize: 11, cursor: 'pointer', fontWeight: 700 }}
+            />
+          )}
+          {(assetExpirySummary.expiredCount > 0 ||
+            assetExpirySummary.expiringCount > 0) && (
+            <Chip
+              size="small"
+              color={assetExpirySummary.expiredCount > 0 ? 'error' : 'warning'}
+              label={
+                assetExpirySummary.expiredCount > 0
+                  ? `${assetExpirySummary.expiredCount} 项资源过期`
+                  : `${assetExpirySummary.expiringCount} 项临期`
+              }
+              onClick={() => void navigate('/resources?cat=assets')}
+              sx={{ height: 20, fontSize: 11, cursor: 'pointer', fontWeight: 700 }}
+            />
+          )}
+        </Stack>
+        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
           <Typography variant="caption" color="text.secondary">
             {sample?.checkedAt
               ? `实测于 ${new Date(sample.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
               : cachedPurity?.checkedAt
-                ? `体检于 ${new Date(cachedPurity.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                ? `上次体检 ${new Date(cachedPurity.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
                 : '尚未实测'}
           </Typography>
-        </Stack>
-        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
           <span className="line-health" data-tone={health.tone}>
             {health.label}
           </span>
-          <Button
-            size="small"
-            variant="outlined"
-            loading={isValidating}
-            disabled={!configured || !usable || !available}
-            onClick={() => void check().catch(() => {})}
-            sx={{ py: 0.25, minHeight: 26, fontSize: 12 }}
-          >
-            {sample ? '复测出口' : '实测出口'}
-          </Button>
         </Stack>
       </div>
 
@@ -1649,9 +1846,13 @@ function FixedRouteHero({
                   <Chip
                     size="small"
                     icon={<LockOutlined sx={{ fontSize: 13 }} />}
-                    color={lockPause ? 'error' : 'success'}
-                    variant={lockPause ? 'filled' : 'outlined'}
-                    label={lockModeShortLabel(line.exitLockMode)}
+                    color={lockBadgeState.chipColor}
+                    variant={
+                      lockBadgeState.chipColor === 'error'
+                        ? 'filled'
+                        : 'outlined'
+                    }
+                    label={lockBadgeState.label}
                     sx={{ fontWeight: 700, fontSize: 11 }}
                   />
                 )}
@@ -1676,7 +1877,15 @@ function FixedRouteHero({
               >
                 {sample
                   ? [
-                      masked ? '' : location,
+                      masked
+                        ? ''
+                        : liveLocation
+                          ? liveLocation
+                          : historicalLocation
+                            ? `历史归属：${historicalLocation}（本次未返回地区）`
+                            : liveLockEval?.status === 'unknown'
+                              ? '本次未返回地区'
+                              : '',
                       effectiveCachedPurity?.isp && !masked
                         ? effectiveCachedPurity.isp
                         : '',
@@ -1684,38 +1893,54 @@ function FixedRouteHero({
                     ]
                       .filter(Boolean)
                       .join(' · ')
-                  : effectiveCachedPurity
-                    ? [
-                        masked ? '' : effectiveCachedPurity.location,
-                        masked ? '' : effectiveCachedPurity.isp,
-                        '上次体检',
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    : configured && !unsafe
-                      ? '点击下方按钮实测当前出口 IP 并自动定位地图'
-                      : '启用专线后即可实测出口与定位地图'}
+                  : verificationFailed
+                    ? effectiveCachedPurity
+                      ? `本次核验失败 · 上次历史记录：${masked ? '已隐藏' : [effectiveCachedPurity.location, effectiveCachedPurity.isp].filter(Boolean).join(' · ')}`
+                      : '本次出口核验失败，请检查网络与代理状态'
+                    : effectiveCachedPurity
+                      ? [
+                          masked ? '' : effectiveCachedPurity.location,
+                          masked ? '' : effectiveCachedPurity.isp,
+                          '上次体检',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : configured && !unsafe
+                        ? '点击下方按钮实测当前出口 IP 并自动定位地图'
+                        : '启用专线后即可实测出口与定位地图'}
               </Typography>
             </Box>
 
-            <div className="v2-purity-row">
+            <div
+              className="v2-purity-row"
+              style={
+                verificationFailed
+                  ? { opacity: 0.56, filter: 'grayscale(0.65)' }
+                  : undefined
+              }
+            >
               <PurityScoreRing
                 score={effectiveCachedPurity?.purityScore}
                 letter={effectiveCachedPurity?.purityLetter}
               />
               <Stack spacing={0.5} sx={{ minWidth: 0, flex: 1 }}>
                 <Typography variant="caption" sx={{ fontWeight: 700 }}>
-                  {effectiveCachedPurity
-                    ? 'IP 纯净度评分'
-                    : '尚未做五项纯净度体检'}
+                  {verificationFailed && effectiveCachedPurity
+                    ? '上次体检评分（本次未核实）'
+                    : effectiveCachedPurity
+                      ? 'IP 纯净度评分'
+                      : '尚未做五项纯净度体检'}
                 </Typography>
                 <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
                   {effectiveCachedPurity?.isDualIsp && (
                     <Chip
                       size="small"
-                      color="success"
+                      color={verificationFailed ? 'default' : 'success'}
+                      variant={verificationFailed ? 'outlined' : 'filled'}
                       icon={<VerifiedUserRounded fontSize="small" />}
-                      label="双 ISP 真家宽"
+                      label={
+                        verificationFailed ? '上次为双 ISP' : '双 ISP 真家宽'
+                      }
                       sx={{ height: 20, fontSize: 10.5 }}
                     />
                   )}
@@ -1726,8 +1951,16 @@ function FixedRouteHero({
                         ? 'filled'
                         : 'outlined'
                     }
-                    color={stability?.color ?? 'default'}
-                    label={stability?.label ?? '尚未检测'}
+                    color={
+                      verificationFailed
+                        ? 'default'
+                        : (stability?.color ?? 'default')
+                    }
+                    label={
+                      verificationFailed
+                        ? '本次未核实'
+                        : (stability?.label ?? '尚未检测')
+                    }
                     onClick={() => setCliGuardOpen(true)}
                     sx={{ height: 20, fontSize: 10.5, cursor: 'pointer' }}
                   />
@@ -1939,20 +2172,12 @@ function FixedRouteHero({
           />
           <Chip
             size="small"
-            variant={lockPause ? 'filled' : 'outlined'}
-            color={
-              lockPause
-                ? 'error'
-                : line.exitLockMode !== 'alertOnly'
-                  ? 'success'
-                  : 'default'
+            variant={
+              lockBadgeState.chipColor === 'error' ? 'filled' : 'outlined'
             }
+            color={lockBadgeState.chipColor}
             icon={<LockOutlined sx={{ fontSize: 13 }} />}
-            label={
-              lockPause
-                ? '锁定已触发暂停'
-                : lockModeShortLabel(line.exitLockMode)
-            }
+            label={lockBadgeState.label}
           />
           {(assetExpirySummary.expiredCount > 0 ||
             assetExpirySummary.expiringCount > 0) && (

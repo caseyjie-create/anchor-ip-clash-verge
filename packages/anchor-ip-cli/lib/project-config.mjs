@@ -207,6 +207,7 @@ export function loadProjectConfig(startDir = process.cwd()) {
         strictMode: parsed.strict_mode === undefined && parsed.strictMode === undefined
           ? true
           : Boolean(parsed.strict_mode ?? parsed.strictMode),
+        exactIp: Boolean(parsed.exact_ip ?? parsed.exactIp),
       }
     }
     const parent = dirname(current)
@@ -351,6 +352,25 @@ export function resolveLineSelector(lines, selector) {
 
 export function matchLineBySelector(lines, selector) {
   return resolveLineSelector(lines, selector).match
+}
+
+export function resolveCliPolicy(flags = {}, projectCfg = null) {
+  const forceExactIp =
+    flags['exact-ip'] !== undefined
+      ? Boolean(flags['exact-ip'])
+      : Boolean(projectCfg?.exactIp)
+  const strict =
+    flags.strict !== undefined
+      ? Boolean(flags.strict)
+      : flags['exact-ip'] === true
+        ? true
+        : (projectCfg?.strictMode ?? true)
+  const verify =
+    forceExactIp ||
+    (flags.verify !== undefined
+      ? Boolean(flags.verify)
+      : Boolean(projectCfg?.verifyExit))
+  return { verify, strict, forceExactIp }
 }
 
 /**

@@ -114,6 +114,10 @@ pub fn fixed_ip_path() -> Result<PathBuf> {
     Ok(app_home_dir()?.join(crate::constants::files::FIXED_IP_CONFIG))
 }
 
+pub fn fixed_ip_lock_pauses_path() -> Result<PathBuf> {
+    Ok(app_home_dir()?.join(crate::constants::files::FIXED_IP_LOCK_PAUSES))
+}
+
 pub fn resources_cache_path() -> Result<PathBuf> {
     Ok(app_home_dir()?.join(crate::constants::files::RESOURCES_CACHE))
 }

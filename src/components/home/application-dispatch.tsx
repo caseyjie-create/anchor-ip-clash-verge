@@ -14,7 +14,7 @@ import {
   TerminalRounded,
   YouTube,
 } from '@mui/icons-material'
-import { Button, InputAdornment, TextField } from '@mui/material'
+import { Button, InputAdornment, Stack, TextField } from '@mui/material'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -350,6 +350,7 @@ function DispatchPanel({
   requestBinding?: (name: string, line: FixedIpRouteProfile) => void
 }) {
   const [recorderOpen, setRecorderOpen] = useState(false)
+  const [childrenExpanded, setChildrenExpanded] = useState(false)
   const detailsRef = useRef<ConnectionDetailRef>(null)
   const [showAll, setShowAll] = useState(
     () => !!initialProcess && systemProcess.test(keyOf(initialProcess)),
@@ -423,14 +424,16 @@ function DispatchPanel({
       : [],
   )
   const { data: allPurities } = useAllCachedPurities()
-  const verifiedExitForLine = (line?: FixedIpRouteProfile): string | undefined => {
+  const verifiedSnapForLine = (line?: FixedIpRouteProfile) => {
     if (!line || masked) return undefined
     const snap = allPurities?.[line.id]
     if (!isPuritySnapshotValidForLine(snap, line, { requireConfirmed: false })) {
       return undefined
     }
-    return snap?.exitIp
+    return snap
   }
+  const verifiedExitForLine = (line?: FixedIpRouteProfile): string | undefined =>
+    verifiedSnapForLine(line)?.exitIp
   const lineOf = (r: IConnectionsItem) => residentialLine(r, byLeaf)
   const exitLabel = (r: IConnectionsItem) => {
     const outbound = connectionOutbound(r.chains) || '未知出站'
@@ -849,33 +852,55 @@ function DispatchPanel({
                         {!demo && <option value={-1}>管理应用绑定…</option>}
                       </select>
                     ))}
-                  {!demo && app.name && refreshProcessTree && childRoutes.length === 0 && (
-                    <Button
-                      size="small"
-                      variant="text"
-                      startIcon={<RefreshRounded sx={{ fontSize: 14 }} />}
-                      onClick={refreshProcessTree}
-                      sx={{ whiteSpace: 'nowrap', px: 0.75 }}
-                    >
-                      刷新进程树
-                    </Button>
-                  )}
-                  {!demo && app.name && enabled && lines.length > 0 && (
-                    <Button
-                      size="small"
-                      variant="text"
-                      startIcon={<FiberManualRecordRounded sx={{ fontSize: 13 }} />}
-                      onClick={() => {
-                        setSelected(key)
-                        setRecorderOpen(true)
-                      }}
-                      sx={{ whiteSpace: 'nowrap', px: 1 }}
-                    >
-                      学习域名
-                    </Button>
-                  )}
                 </div>
               </div>
+              {!demo && row && (() => {
+                const activeLine = lineOf(row) ?? bound
+                const snap = verifiedSnapForLine(activeLine)
+                const firstHop = recordedEntry(row.chains)
+                const targetText = masked
+                  ? '已隐藏目标'
+                  : destination(row) || '未知目标'
+                return (
+                  <Stack
+                    direction="row"
+                    spacing={0.75}
+                    useFlexGap
+                    sx={{
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      px: 1.15,
+                      py: 0.7,
+                      borderRadius: 1.5,
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      bgcolor: 'var(--v2-surface-tint)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <span>
+                      目标：<strong>{targetText}</strong>
+                    </span>
+                    {firstHop && !masked && (
+                      <span>
+                        · 首跳：<strong>{firstHop}</strong>
+                      </span>
+                    )}
+                    {activeLine && (
+                      <span>
+                        · 线路实测：
+                        <strong>
+                          {masked
+                            ? activeLine.name
+                            : snap?.exitIp
+                              ? `${snap.exitIp}${snap.checkedAt ? ` (${new Date(snap.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })})` : ''}`
+                              : '公网待实测'}
+                        </strong>
+                      </span>
+                    )}
+                  </Stack>
+                )
+              })()}
               {demo ? (
                 <small>
                   {app.name || '未识别进程'} · {app.active.length} 条模拟连接
@@ -928,35 +953,63 @@ function DispatchPanel({
               ) : (
                 <small>内核未返回进程名，可通过连接详情设置域名规则。</small>
               )}
-              {!demo && childRoutes.length > 0 && (
+              {!demo && app.name && (childRoutes.length > 0 || (enabled && lines.length > 0)) && (
                 <div
                   className="dispatch-children"
                   data-drifted={driftedChildren.length > 0}
                 >
                   <div className="dispatch-children-head">
                     <strong>
-                      子进程树巡检（{childRoutes.length} 类派生进程
-                      {driftedChildren.length > 0
-                        ? ` · ${driftedChildren.length} 类走偏`
-                        : ambiguousChildren.length > 0
-                          ? ` · ${ambiguousChildren.length} 类同名待确认`
-                          : bound
-                            ? ' · 与父应用一致'
-                            : activeChildren.length > 0
-                              ? ` · ${activeChildren.length} 类活动连接`
-                              : ' · 当前无活动子连接'}
-                      ）
+                      {childRoutes.length > 0
+                        ? `子进程树巡检（${childRoutes.length} 类派生进程${
+                            driftedChildren.length > 0
+                              ? ` · ${driftedChildren.length} 类走偏`
+                              : ambiguousChildren.length > 0
+                                ? ` · ${ambiguousChildren.length} 类同名待确认`
+                                : bound
+                                  ? ' · 与父应用一致'
+                                  : activeChildren.length > 0
+                                    ? ` · ${activeChildren.length} 类活动连接`
+                                    : ' · 当前无活动子连接'
+                          }）`
+                        : '次级工具：子进程与域名学习'}
                     </strong>
-                    {refreshProcessTree && (
-                      <Button
-                        size="small"
-                        startIcon={<RefreshRounded fontSize="small" />}
-                        onClick={refreshProcessTree}
-                      >
-                        刷新进程树
-                      </Button>
-                    )}
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                      {childRoutes.length > 0 && driftedChildren.length === 0 && (
+                        <Button
+                          size="small"
+                          variant="text"
+                          onClick={() => setChildrenExpanded((v) => !v)}
+                        >
+                          {childrenExpanded ? '收起进程树' : '展开进程树'}
+                        </Button>
+                      )}
+                      {refreshProcessTree && (
+                        <Button
+                          size="small"
+                          startIcon={<RefreshRounded fontSize="small" />}
+                          onClick={refreshProcessTree}
+                        >
+                          刷新进程树
+                        </Button>
+                      )}
+                      {enabled && lines.length > 0 && (
+                        <Button
+                          size="small"
+                          variant="text"
+                          startIcon={<FiberManualRecordRounded sx={{ fontSize: 13 }} />}
+                          onClick={() => {
+                            setSelected(key)
+                            setRecorderOpen(true)
+                          }}
+                        >
+                          学习域名
+                        </Button>
+                      )}
+                    </Stack>
                   </div>
+                  {childRoutes.length > 0 && (driftedChildren.length > 0 || childrenExpanded) && (
+                  <>
                   <div className="dispatch-children-tree">
                     {childRoutes.slice(0, 6).map((child) => (
                       <div key={child.name} className="dispatch-child-row">
@@ -1016,6 +1069,8 @@ function DispatchPanel({
                         复制启动命令
                       </Button>
                     </div>
+                  )}
+                  </>
                   )}
                 </div>
               )}

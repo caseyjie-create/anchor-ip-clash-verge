@@ -668,9 +668,32 @@
   gap: 12px;
 }
 
+.port-pool-narrow-summary {
+  display: none;
+}
+
 @media (max-width: 780px) {
   .v2-kpi-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .port-pool-kpi-grid {
+    display: none;
+  }
+
+  .port-pool-narrow-summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--v2-border, var(--divider-color));
+    background: var(--v2-surface, var(--panel));
+    font-size: 12px;
+    font-weight: 600;
   }
 }
 

@@ -65,6 +65,7 @@ import {
   useExitDriftSummary,
 } from '@/components/fixed-ip/exit-drift-history'
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
+import { evaluateExitLock } from '@/components/fixed-ip/exit-lock'
 import { ListField } from '@/components/fixed-ip/extra-profiles-panel'
 import { useEntryGeneration } from '@/components/fixed-ip/first-hop-history'
 import {
@@ -80,6 +81,8 @@ import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import { recordLineHealthSample } from '@/components/fixed-ip/line-health-history'
 import {
   exitSampleKey,
+  nextProbeId,
+  reportExitLatencyMs,
   sampleEntry,
   lineTarget,
   memberName,
@@ -321,6 +324,7 @@ const FixedIpPage = () => {
   const autoDiagTriggeredRef = useRef(false)
   const [localBridgeOpen, setLocalBridgeOpen] = useState(false)
   const [changeArchOpen, setChangeArchOpen] = useState(false)
+  const [leakShieldsExpanded, setLeakShieldsExpanded] = useState(false)
   const [pendingAudit, setPendingAudit] = useState<{
     action: 'apply' | 'verify' | 'store'
     scene?: FixedIpConfig
@@ -500,6 +504,8 @@ const FixedIpPage = () => {
       setDiagnosing(true)
       setLastReport(null)
       let key: ReturnType<typeof exitSampleKey> = null
+      const startedAt = Date.now()
+      const probeId = nextProbeId('diag')
       try {
         const target = configuredLines(subject).find((l) => l.id === id)
         const outbound = lineTarget(subject, id)
@@ -521,31 +527,49 @@ const FixedIpPage = () => {
           sampleEntry(outbound, routes, effectiveView),
         )
         const report = await diagnoseFixedIpChain(id, routes.revision)
+        const checkedNow = Date.now()
         setLastReport({
           id,
           report,
-          checkedAt: Date.now(),
+          checkedAt: checkedNow,
           generation: key?.[7] ?? 0,
           revision: routes.revision,
         })
         const intel = report.exitIntel
+        const loc = intel
+          ? [intel.country, intel.city].filter(Boolean).join(' · ')
+          : ''
+        const exitLatencyMs = reportExitLatencyMs(report)
+        const lockEval = intel?.confirmed
+          ? evaluateExitLock(target, {
+              exitIp: intel.exitIp,
+              confirmed: true,
+              location: loc || undefined,
+              startedAt,
+              checkedAt: checkedNow,
+            })
+          : null
         recordLineHealthSample(id, {
-          ok: report.overallOk,
-          kind: report.overallOk ? 'ok' : 'fail',
-          latencyMs: report.stages.find((s) => typeof s.latencyMs === 'number')
-            ?.latencyMs ?? undefined,
+          probeId,
+          ts: checkedNow,
+          ok: report.overallOk && !lockEval?.violated,
+          kind: lockEval?.violated
+            ? 'drift'
+            : report.overallOk
+              ? 'ok'
+              : 'fail',
+          latencyMs: exitLatencyMs,
           exitIp: intel?.confirmed ? intel.exitIp : undefined,
-          note: report.overallOk ? undefined : report.summary,
+          note: lockEval?.violated
+            ? `${lockEval.reason}（正在等待内核确认暂停）`
+            : report.overallOk
+              ? undefined
+              : report.summary,
         })
         if (intel) {
           saveCachedPurity(id, intel, lineEndpointFingerprint(target))
           if (intel.confirmed) {
-            recordExitIpObservation(
-              id,
-              intel.exitIp,
-              [intel.country, intel.city].filter(Boolean).join(' · ') ||
-                undefined,
-            )
+            recordExitIpObservation(id, intel.exitIp, loc || undefined)
           }
         }
         if (key) {
@@ -560,22 +584,35 @@ const FixedIpPage = () => {
                   sampledEntry: intel.sampledEntry,
                   latencyMs: intel.latencyMs,
                   endpoint: intel.provider,
-                  location: [intel.country, intel.city]
-                    .filter(Boolean)
-                    .join(' · '),
-                  checkedAt: Date.now(),
+                  location: loc,
+                  startedAt,
+                  checkedAt: checkedNow,
+                  probeId,
                 }
-              : { error: report.summary, checkedAt: Date.now() },
+              : {
+                  error: report.summary,
+                  startedAt,
+                  checkedAt: checkedNow,
+                  probeId,
+                },
             { revalidate: false },
           )
         }
         showNotice.info(target.name + ' · ' + report.summary)
       } catch (err) {
         const detail = errorDetail(err)
+        const failNow = Date.now()
+        recordLineHealthSample(id, {
+          probeId,
+          ts: failNow,
+          ok: false,
+          kind: 'fail',
+          note: detail,
+        })
         if (key) {
           await publishSample(
             key,
-            { error: detail, checkedAt: Date.now() },
+            { error: detail, startedAt, checkedAt: failNow, probeId },
             { revalidate: false },
           )
         }
@@ -1481,7 +1518,7 @@ const FixedIpPage = () => {
               flow: '本机 → 静态住宅 IP',
             }
 
-          if (alreadyConfigured && !changeArchOpen) {
+          if (!changeArchOpen) {
             return (
               <Box
                 className="v2-surface-card"
@@ -1524,19 +1561,19 @@ const FixedIpPage = () => {
 
           return (
             <Stack spacing={1}>
-              {alreadyConfigured && (
-                <Stack
-                  direction="row"
-                  sx={{ alignItems: 'center', justifyContent: 'space-between' }}
-                >
-                  <Typography variant="caption" color="text.secondary">
-                    选择要切换的链路架构（修改后点击右上角「保存并应用」生效）：
-                  </Typography>
-                  <Button size="small" onClick={() => setChangeArchOpen(false)}>
-                    收起接入方式
-                  </Button>
-                </Stack>
-              )}
+              <Stack
+                direction="row"
+                sx={{ alignItems: 'center', justifyContent: 'space-between' }}
+              >
+                <Typography variant="caption" color="text.secondary">
+                  {alreadyConfigured
+                    ? '选择要切换的链路架构（修改后点击右上角「保存并应用」生效）：'
+                    : '默认推荐「免 VPS 极简两跳」；如需 IP 白名单可切换为三跳架构：'}
+                </Typography>
+                <Button size="small" onClick={() => setChangeArchOpen(false)}>
+                  收起接入方式
+                </Button>
+              </Stack>
               <div className="v2-mode-grid" role="group" aria-label="选择固定 IP 链路架构">
                 {archOptions.map((option) => {
                   const pressed =
@@ -2067,6 +2104,42 @@ const FixedIpPage = () => {
               </CardContent>
             </Card>
 
+            {!configured && !leakShieldsExpanded ? (
+              <Box
+                className="v2-surface-card"
+                sx={{
+                  px: 1.75,
+                  py: 1,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 1,
+                }}
+              >
+                <Stack
+                  direction="row"
+                  spacing={0.85}
+                  useFlexGap
+                  sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+                >
+                  <SecurityRounded fontSize="small" color="primary" />
+                  <Typography variant="caption" sx={{ fontWeight: 700 }}>
+                    防泄漏四盾默认已开启（严格保护 · QUIC 阻断 · Anthropic IPv6）
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    先在下方完成「选择订阅 → 粘贴住宅代理 → 保存并启用」
+                  </Typography>
+                </Stack>
+                <Button
+                  size="small"
+                  variant="text"
+                  onClick={() => setLeakShieldsExpanded(true)}
+                >
+                  展开防泄漏参数
+                </Button>
+              </Box>
+            ) : (
             <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
               <CardContent
                 sx={{ py: 1.5, px: 2, '&:last-child': { pb: 1.5 } }}
@@ -2239,8 +2312,20 @@ const FixedIpPage = () => {
                     }
                   />
                 </Stack>
+                {!configured && (
+                  <Box sx={{ mt: 0.75, display: 'flex', justifyContent: 'flex-end' }}>
+                    <Button
+                      size="small"
+                      variant="text"
+                      onClick={() => setLeakShieldsExpanded(false)}
+                    >
+                      收起防泄漏参数
+                    </Button>
+                  </Box>
+                )}
               </CardContent>
             </Card>
+            )}
           </>
         )}
         {subTab === 'nodes' && (

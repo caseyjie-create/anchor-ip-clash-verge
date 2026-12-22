@@ -64,7 +64,12 @@ pub(crate) fn is_outbound_paused(config: &FixedIpConfig, outbound: &str) -> bool
 pub(crate) fn clear_recovery_flags_after_restore() {
     READ_FAILED.store(false, Ordering::Release);
     BLOCK_TRAFFIC.store(false, Ordering::Release);
-    LOCK_PAUSES.lock().clear();
+    let snapshot = {
+        let mut pauses = LOCK_PAUSES.lock();
+        pauses.clear();
+        pauses.clone()
+    };
+    persist_runtime_lock_pauses(&snapshot);
 }
 
 pub(crate) fn snapshot_lock_pauses() -> BTreeMap<String, FixedIpLockPause> {
@@ -72,54 +77,195 @@ pub(crate) fn snapshot_lock_pauses() -> BTreeMap<String, FixedIpLockPause> {
 }
 
 pub(crate) fn restore_lock_pauses(snapshot: BTreeMap<String, FixedIpLockPause>) {
-    *LOCK_PAUSES.lock() = snapshot;
+    {
+        *LOCK_PAUSES.lock() = snapshot.clone();
+    }
+    persist_runtime_lock_pauses(&snapshot);
 }
 
 pub(crate) fn set_line_lock_pause(pause: FixedIpLockPause) -> Vec<FixedIpLockPause> {
-    let mut pauses = LOCK_PAUSES.lock();
-    pauses.insert(pause.profile_id.clone(), pause);
-    pauses.values().cloned().collect()
+    let (list, snapshot) = {
+        let mut pauses = LOCK_PAUSES.lock();
+        pauses.insert(pause.profile_id.clone(), pause);
+        (pauses.values().cloned().collect(), pauses.clone())
+    };
+    persist_runtime_lock_pauses(&snapshot);
+    list
 }
 
 pub(crate) fn clear_line_lock_pause(profile_id: &str) -> Vec<FixedIpLockPause> {
-    let mut pauses = LOCK_PAUSES.lock();
-    pauses.remove(profile_id);
-    pauses.values().cloned().collect()
+    let (list, snapshot) = {
+        let mut pauses = LOCK_PAUSES.lock();
+        pauses.remove(profile_id);
+        (pauses.values().cloned().collect(), pauses.clone())
+    };
+    persist_runtime_lock_pauses(&snapshot);
+    list
 }
 
-pub(crate) fn reconcile_lock_pauses_on_save(previous: &FixedIpConfig, next: &FixedIpConfig) {
-    let mut pauses = LOCK_PAUSES.lock();
+pub(crate) fn persist_lock_pauses_to_path(path: &Path, pauses: &BTreeMap<String, FixedIpLockPause>) -> Result<()> {
     if pauses.is_empty() {
-        return;
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
+        }
     }
-    if !next.enabled || previous.enabled != next.enabled {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(pauses)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    if let Err(rename_err) = std::fs::rename(&tmp, path) {
+        // Windows rename fails if destination already exists on older FS paths; overwrite directly then clean tmp.
+        std::fs::copy(&tmp, path).map_err(|_| rename_err)?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+pub(crate) fn load_lock_pauses_from_path(path: &Path) -> Result<BTreeMap<String, FixedIpLockPause>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(err) => return Err(err.into()),
+    };
+    let pauses: BTreeMap<String, FixedIpLockPause> =
+        serde_json::from_slice(&bytes).context("cannot parse persisted fixed_ip_lock_pauses.json")?;
+    Ok(pauses)
+}
+
+fn pause_matches_line_policy(
+    pause: &FixedIpLockPause,
+    mode: ExitLockMode,
+    locked_ip: Option<&str>,
+    locked_region: Option<&str>,
+) -> bool {
+    match mode {
+        ExitLockMode::AlertOnly => false,
+        ExitLockMode::ExactIpLock => pause.expected_ip.as_deref().is_none_or(|exp| Some(exp) == locked_ip),
+        ExitLockMode::RegionLock => pause
+            .expected_region
+            .as_deref()
+            .is_none_or(|exp| Some(exp) == locked_region),
+    }
+}
+
+pub(crate) fn reconcile_persisted_pauses_against_config(
+    pauses: &mut BTreeMap<String, FixedIpLockPause>,
+    config: &FixedIpConfig,
+) {
+    if !config.enabled {
         pauses.clear();
         return;
     }
-    if next.exit_lock_mode == ExitLockMode::AlertOnly
-        || previous.exit_lock_mode != next.exit_lock_mode
-        || previous.locked_exit_ip != next.locked_exit_ip
-        || previous.locked_exit_region != next.locked_exit_region
-        || previous.residential != next.residential
-    {
-        pauses.remove("main");
-    }
-    let active_ids: HashSet<&str> = next.extra_profiles.iter().map(|p| p.id.as_str()).collect();
-    pauses.retain(|id, _| id == "main" || active_ids.contains(id.as_str()));
-    for line in &next.extra_profiles {
-        let prev = previous.extra_profiles.iter().find(|p| p.id == line.id);
-        let changed = !next.enabled
-            || !line.enabled
-            || line.exit_lock_mode == ExitLockMode::AlertOnly
-            || prev.is_none_or(|old| {
-                old.exit_lock_mode != line.exit_lock_mode
-                    || old.locked_exit_ip != line.locked_exit_ip
-                    || old.locked_exit_region != line.locked_exit_region
-                    || old.residential != line.residential
-            });
-        if changed {
-            pauses.remove(&line.id);
+    pauses.retain(|id, pause| {
+        if id == "main" {
+            return config.is_ready()
+                && pause_matches_line_policy(
+                    pause,
+                    config.exit_lock_mode,
+                    config.locked_exit_ip.as_deref(),
+                    config.locked_exit_region.as_deref(),
+                );
         }
+        config.extra_profiles.iter().any(|extra| {
+            extra.id == *id
+                && extra.enabled
+                && extra.is_ready()
+                && pause_matches_line_policy(
+                    pause,
+                    extra.exit_lock_mode,
+                    extra.locked_exit_ip.as_deref(),
+                    extra.locked_exit_region.as_deref(),
+                )
+        })
+    });
+}
+
+fn persist_runtime_lock_pauses(pauses: &BTreeMap<String, FixedIpLockPause>) {
+    #[cfg(not(test))]
+    {
+        if let Ok(path) = dirs::fixed_ip_lock_pauses_path()
+            && let Err(err) = persist_lock_pauses_to_path(&path, pauses)
+        {
+            logging!(warn, Type::Config, "Could not persist fixed IP lock pauses: {err}");
+        }
+    }
+    #[cfg(test)]
+    let _ = pauses;
+}
+
+fn load_runtime_lock_pauses(config: &FixedIpConfig) {
+    #[cfg(not(test))]
+    {
+        let Ok(path) = dirs::fixed_ip_lock_pauses_path() else {
+            return;
+        };
+        match load_lock_pauses_from_path(&path) {
+            Ok(mut loaded) => {
+                let before_len = loaded.len();
+                reconcile_persisted_pauses_against_config(&mut loaded, config);
+                let changed = loaded.len() != before_len;
+                *LOCK_PAUSES.lock() = loaded.clone();
+                if changed {
+                    persist_runtime_lock_pauses(&loaded);
+                }
+            }
+            Err(err) => {
+                logging!(
+                    warn,
+                    Type::Config,
+                    "Failed to load persisted fixed IP lock pauses, starting empty: {err}"
+                );
+            }
+        }
+    }
+    #[cfg(test)]
+    let _ = config;
+}
+
+pub(crate) fn reconcile_lock_pauses_on_save(previous: &FixedIpConfig, next: &FixedIpConfig) {
+    let snapshot = {
+        let mut pauses = LOCK_PAUSES.lock();
+        if pauses.is_empty() {
+            return;
+        }
+        if !next.enabled || previous.enabled != next.enabled {
+            pauses.clear();
+            Some(pauses.clone())
+        } else {
+            if next.exit_lock_mode == ExitLockMode::AlertOnly
+                || previous.exit_lock_mode != next.exit_lock_mode
+                || previous.locked_exit_ip != next.locked_exit_ip
+                || previous.locked_exit_region != next.locked_exit_region
+                || previous.residential != next.residential
+            {
+                pauses.remove("main");
+            }
+            let active_ids: HashSet<&str> = next.extra_profiles.iter().map(|p| p.id.as_str()).collect();
+            pauses.retain(|id, _| id == "main" || active_ids.contains(id.as_str()));
+            for line in &next.extra_profiles {
+                let prev = previous.extra_profiles.iter().find(|p| p.id == line.id);
+                let changed = !next.enabled
+                    || !line.enabled
+                    || line.exit_lock_mode == ExitLockMode::AlertOnly
+                    || prev.is_none_or(|old| {
+                        old.exit_lock_mode != line.exit_lock_mode
+                            || old.locked_exit_ip != line.locked_exit_ip
+                            || old.locked_exit_region != line.locked_exit_region
+                            || old.residential != line.residential
+                    });
+                if changed {
+                    pauses.remove(&line.id);
+                }
+            }
+            Some(pauses.clone())
+        }
+    };
+    if let Some(s) = snapshot {
+        persist_runtime_lock_pauses(&s);
     }
 }
 
@@ -192,6 +338,7 @@ pub async fn load_fixed_ip_config() -> FixedIpConfig {
             {
                 logging!(warn, Type::Config, "Could not snapshot fixed IP settings");
             }
+            load_runtime_lock_pauses(&config);
             return config;
         }
         Ok(None) if matches!(latest, Ok(None)) => return FixedIpConfig::default(),
@@ -206,6 +353,7 @@ pub async fn load_fixed_ip_config() -> FixedIpConfig {
     if let Ok(Some((config, _))) = latest
         && config.enabled
     {
+        load_runtime_lock_pauses(&config);
         return config;
     }
     BLOCK_TRAFFIC.store(true, Ordering::Release);
@@ -432,5 +580,61 @@ mod tests {
 
         // Restore global static state for test isolation.
         restore_lock_pauses(orig);
+    }
+
+    #[test]
+    fn persisted_lock_pauses_roundtrip_and_prune_stale_lines() -> Result<()> {
+        let path = std::env::temp_dir().join(format!("{}.json", help::get_uid("aip-lock-pauses-")));
+        let mut pauses = BTreeMap::new();
+        pauses.insert(
+            "main".to_owned(),
+            FixedIpLockPause {
+                profile_id: "main".to_owned(),
+                paused_at: 1_700_000_000_000,
+                reason: "IP drifted".to_owned(),
+                expected_ip: Some("203.0.113.18".to_owned()),
+                observed_ip: Some("198.51.100.88".to_owned()),
+                expected_region: None,
+                observed_region: None,
+            },
+        );
+        pauses.insert(
+            "stale-extra".to_owned(),
+            FixedIpLockPause {
+                profile_id: "stale-extra".to_owned(),
+                paused_at: 1_700_000_000_000,
+                reason: "Region drifted".to_owned(),
+                expected_ip: None,
+                observed_ip: None,
+                expected_region: Some("JP".to_owned()),
+                observed_region: Some("US".to_owned()),
+            },
+        );
+
+        persist_lock_pauses_to_path(&path, &pauses)?;
+        let mut loaded = load_lock_pauses_from_path(&path)?;
+        assert_eq!(loaded.len(), 2);
+
+        let mut cfg = FixedIpConfig::default();
+        cfg.enabled = true;
+        cfg.skip_vps_hop = true;
+        cfg.residential.server = "203.0.113.18".to_owned();
+        cfg.residential.port = 8443;
+        cfg.exit_lock_mode = ExitLockMode::ExactIpLock;
+        cfg.locked_exit_ip = Some("203.0.113.18".to_owned());
+
+        reconcile_persisted_pauses_against_config(&mut loaded, &cfg);
+        assert!(loaded.contains_key("main"), "paused main line must survive restart");
+        assert!(!loaded.contains_key("stale-extra"), "removed line must be pruned");
+
+        // Changing locked IP or switching to alertOnly prunes the persisted pause.
+        cfg.exit_lock_mode = ExitLockMode::AlertOnly;
+        reconcile_persisted_pauses_against_config(&mut loaded, &cfg);
+        assert!(loaded.is_empty());
+
+        // Persisting an empty map cleans up the file.
+        persist_lock_pauses_to_path(&path, &loaded)?;
+        assert!(!path.exists());
+        Ok(())
     }
 }

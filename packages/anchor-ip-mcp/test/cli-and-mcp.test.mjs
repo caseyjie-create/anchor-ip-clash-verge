@@ -13,6 +13,7 @@ import {
   normalizeRegionCode,
   parseCliFlags,
   parseSimpleProjectYaml,
+  resolveCliPolicy,
   resolveLineSelector,
 } from '../../anchor-ip-cli/lib/project-config.mjs'
 import { handleMcpRequest, MCP_TOOLS } from '../lib/server.mjs'
@@ -181,4 +182,36 @@ test('buildSpawnSpec never enables shell:true and rejects newlines for Windows b
   })
   assert.equal(spec.options.shell, false)
   assert.deepEqual(spec.args, ['-e', 'console.log("a & b")'])
+})
+
+test('loadProjectConfig parses exact_ip and resolveCliPolicy forces verification when --exact-ip or exact_ip is set', () => {
+  const root = mkdtempSync(join(tmpdir(), 'anchor-cli-exact-'))
+  try {
+    writeFileSync(
+      join(root, '.anchor-ip.yaml'),
+      'line: main\nverify_exit: true\nexact_ip: true\n',
+    )
+    const cfg = loadProjectConfig(root)
+    assert.equal(cfg?.exactIp, true)
+
+    // Explicit --exact-ip without --verify must force verify + strict exact IP enforcement
+    assert.deepEqual(resolveCliPolicy({ 'exact-ip': true }, null), {
+      verify: true,
+      strict: true,
+      forceExactIp: true,
+    })
+
+    // Project exact_ip: true enforces exact IP even on an alertOnly line
+    const fromYaml = resolveCliPolicy({}, cfg)
+    assert.equal(fromYaml.verify, true)
+    assert.equal(fromYaml.forceExactIp, true)
+    const verdict = evaluateCliExitCheck(
+      { exitLockMode: 'alertOnly', lockedExitIp: '203.0.113.18' },
+      { exitIp: '198.51.100.88', location: 'United States', confirmed: true },
+      fromYaml,
+    )
+    assert.equal(verdict.allowed, false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
