@@ -139,7 +139,7 @@ cargo test --locked -p clash-verge-config-render --lib
 ## 数据、推广披露与反馈
 
 - **云端目录与热更新**：客户端可从 `api.anchor-ip.cc` 自动拉取 [服务商目录](docs/resources.sample.json)、[云端预设规则库](docs/presets.sample.json) 与公告。匿名统计可在设置中关闭；启动前设置环境变量 `ANCHOR_IP_API_BASE=none` 可停用后台连接，应用更新检查另有独立开关。
-- **推广链接披露**：文档及客户端内 [静态住宅 IP](https://anchor-ip.cc/providers/?category=residential)、[指纹浏览器](https://anchor-ip.cc/providers/?category=fingerprint)、[跳板 VPS](https://anchor-ip.cc/providers/?category=vps) 与 [订阅服务商](https://anchor-ip.cc/providers/?category=airport) 包含推广链接，项目可能获得返佣用于持续免费维护。客户端不绑定任何特定服务商，你可以自由使用任意第三方服务。
+- **推广链接披露**：文档及客户端内 [静态住宅 IP](https://anchor-ip.cc/providers/?category=residential)、[指纹浏览器](https://anchor-ip.cc/providers/?category=fingerprint) 与 [跳板 VPS](https://anchor-ip.cc/providers/?category=vps) 包含推广链接，项目可能获得返佣用于持续免费维护。客户端不绑定任何特定服务商，你可以自由使用任意第三方服务。
 - **问题反馈**：可在客户端「固定专线」点击「复制脱敏 Issue 报告」，提交 [Issue](https://github.com/caseyjie-create/anchor-ip-clash-verge/issues) 前再次检查并删除个人信息、地址及凭据。
 
 ## 上游与许可
