@@ -7,14 +7,18 @@ on:
         description: 'Git ref to build (defaults to triggering ref)'
         required: false
         default: ''
+      runner:
+        description: 'GitHub macOS runner label (e.g. macos-latest or macos-15-intel)'
+        required: false
+        default: 'macos-latest'
 
 permissions:
   contents: read
 
 jobs:
   test-macos:
-    name: Rust & Frontend Checks (macOS arm64)
-    runs-on: macos-latest
+    name: Rust & Frontend Checks (macOS)
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,10 +39,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install dependencies & fetch macOS arm64 sidecar
+      - name: Install dependencies & fetch host macOS sidecar
         run: |
           pnpm install --frozen-lockfile
-          pnpm run prebuild aarch64-apple-darwin
+          HOST_TARGET=$([ "$(uname -m)" = "arm64" ] && echo "aarch64-apple-darwin" || echo "x86_64-apple-darwin")
+          pnpm run prebuild "$HOST_TARGET"
 
       - name: Frontend typecheck, arch check, lint, tests, and web build
         run: |
@@ -67,7 +72,7 @@ jobs:
           - target: x86_64-apple-darwin
             arch_label: x64
             lipo_arch: x86_64
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -131,7 +136,7 @@ jobs:
           codesign --force --deep --sign - "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-          if [ "${{ matrix.arch_label }}" = "aarch64" ]; then
+          if [ "$(uname -m)" = "${{ matrix.lipo_arch }}" ]; then
             echo "=== Smoke testing bundled mihomo binary ==="
             "$APP_PATH/Contents/MacOS/verge-mihomo" -v
           fi
