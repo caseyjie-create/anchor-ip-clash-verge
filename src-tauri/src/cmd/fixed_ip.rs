@@ -766,18 +766,19 @@ async fn close_connections_for_line(cfg: &FixedIpConfig, profile_id: &str) {
     let Ok(snapshot) = mihomo.get_connections().await else {
         return;
     };
-    let matching_ids: Vec<String> = snapshot
-        .connections
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|conn| conn.chains.iter().any(|chain| targets.contains(&chain.as_str())))
-        .map(|conn| conn.id)
-        .collect();
-    futures::future::join_all(matching_ids.into_iter().map(|id| async move {
-        if let Err(err) = mihomo.close_connection(&id).await {
-            logging!(warn, Type::Core, "Failed to close paused fixed-IP connection {id}: {err}");
-        }
-    }))
+    futures::future::join_all(
+        snapshot
+            .connections
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|conn| conn.chains.iter().any(|chain| targets.contains(&chain.as_str())))
+            .map(|conn| conn.id)
+            .map(|id| async move {
+                if let Err(err) = mihomo.close_connection(&id).await {
+                    logging!(warn, Type::Core, "Failed to close paused fixed-IP connection {id}: {err}");
+                }
+            }),
+    )
     .await;
 }
 
@@ -868,7 +869,7 @@ pub async fn set_fixed_ip_lock_pause(
                 } else {
                     let _ = fixed_ip::clear_line_lock_pause(&line_id);
                 }
-                let needs_resync = matches!(other, Err(_))
+                let needs_resync = other.is_err()
                     || matches!(
                         other,
                         Ok(ref outcome)
@@ -1164,6 +1165,7 @@ pub(crate) fn verify_expected_swap_route(
 /// `fixed_ip.yaml`, `fixed_ip_lock_pauses.json`, in-memory state, and Mihomo core.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::cognitive_complexity)]
 pub async fn confirm_fixed_ip_exit_swap(
     request: ConfirmFixedIpExitSwapRequest,
 ) -> CmdResult<ConfirmFixedIpExitSwapResult> {
@@ -1458,8 +1460,7 @@ fn extract_yaml_rules(config: &Mapping) -> Vec<String> {
     config
         .get("rules")
         .and_then(Value::as_sequence)
-        .map(|seq| seq.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-        .unwrap_or_default()
+        .map_or_default(|seq| seq.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
 }
 
 #[tauri::command]

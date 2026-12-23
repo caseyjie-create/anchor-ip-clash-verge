@@ -201,14 +201,16 @@ pub(crate) fn summarize_observed_connections(
             cfg.extra_profiles
                 .iter()
                 .find(|p| p.id == *line_id)
-                .map(|p| {
-                    if p.name.trim().is_empty() {
-                        p.id.clone()
-                    } else {
-                        p.name.trim().to_owned()
-                    }
-                })
-                .unwrap_or_else(|| line_id.clone())
+                .map_or_else(
+                    || line_id.clone(),
+                    |p| {
+                        if p.name.trim().is_empty() {
+                            p.id.clone()
+                        } else {
+                            p.name.trim().to_owned()
+                        }
+                    },
+                )
         };
         proxy_to_line.insert(res_name.clone(), (line_id.clone(), display_name));
     }
@@ -236,8 +238,7 @@ pub(crate) fn summarize_observed_connections(
         let outbound = connection_outbound_name(&conn.chains);
         let (actual_line_id, actual_line_name) = proxy_to_line
             .get(&outbound)
-            .map(|(id, name)| (Some(id.clone()), Some(name.clone())))
-            .unwrap_or((None, None));
+            .map_or((None, None), |(id, name)| (Some(id.clone()), Some(name.clone())));
 
         let parsed_ms = chrono::DateTime::parse_from_rfc3339(&conn.start)
             .ok()
@@ -411,7 +412,7 @@ fn has_port_auth(username: Option<&str>, password: Option<&str>) -> bool {
     username.is_some_and(|u| !u.trim().is_empty()) && password.is_some_and(|p| !p.is_empty())
 }
 
-fn architecture_label(use_three_hop: bool, skip_vps_hop: bool) -> &'static str {
+const fn architecture_label(use_three_hop: bool, skip_vps_hop: bool) -> &'static str {
     if !use_three_hop && skip_vps_hop {
         "direct-residential"
     } else if !use_three_hop {

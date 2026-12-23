@@ -100,12 +100,12 @@ fn normalize_host_input(raw: &str) -> (String, Option<IpAddr>, Option<u16>) {
     let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("").trim();
     let authority = authority.rsplit('@').next().unwrap_or(authority);
 
-    if let Some(bracketed) = authority.strip_prefix('[') {
-        if let Some((ip_part, rest)) = bracketed.split_once(']') {
-            let port = rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
-            let ip = ip_part.parse::<IpAddr>().ok();
-            return (ip_part.to_ascii_lowercase(), ip, port);
-        }
+    if let Some(bracketed) = authority.strip_prefix('[')
+        && let Some((ip_part, rest)) = bracketed.split_once(']')
+    {
+        let port = rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        let ip = ip_part.parse::<IpAddr>().ok();
+        return (ip_part.to_ascii_lowercase(), ip, port);
     }
 
     if let Ok(ip) = authority.parse::<IpAddr>() {
@@ -599,9 +599,11 @@ pub fn strip_anchor_generated_rules_for(config: &mut Mapping, previous: &FixedIp
 
 /// Convenience wrapper for callers without a previous config snapshot.
 pub fn strip_anchor_generated_rules(config: &mut Mapping) {
-    let mut defaults = FixedIpConfig::default();
-    defaults.block_quic = true;
-    defaults.block_anthropic_ipv6 = true;
+    let defaults = FixedIpConfig {
+        block_quic: true,
+        block_anthropic_ipv6: true,
+        ..Default::default()
+    };
     strip_anchor_generated_rules_for(config, &defaults);
 }
 

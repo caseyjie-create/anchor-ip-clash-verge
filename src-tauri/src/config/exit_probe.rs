@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::sync::LazyLock;
 
 const PREFIX: &str = "AnchorIP_Check_";
-const GUARD: &str = "NOT,((OR,((DOMAIN,ipinfo.io),(DOMAIN,api.ip.sb),(DOMAIN,api.ipify.org),(DOMAIN,api6.ipify.org),(DOMAIN,api.ipapi.is),(DOMAIN,ipwho.is)))),REJECT";
+const GUARD: &str = "NOT,((OR,((DOMAIN,ipinfo.io),(DOMAIN,api.ip.sb),(DOMAIN,api.ipify.org),(DOMAIN,api6.ipify.org),(DOMAIN,api.ipapi.is),(DOMAIN,ipwho.is),(DOMAIN,api.anchor-ip.cc)))),REJECT";
 
 struct CachedProbeIdentity {
     port: u16,

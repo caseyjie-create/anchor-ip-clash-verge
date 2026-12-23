@@ -21,6 +21,13 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v2.4.1
+
+- 修复上游无密钥 `ipapi.is` 精简改版导致住宅 IP 五项体检缺失归属地、ASN、时区与风控字段并误显示为 72 分「未知属性」
+- 优化五项纯净度体检链路：先通过住宅专线完成真实双源出口核验，再经由加密缓存服务补齐完整双 ISP、机房、代理、VPN、Tor 与滥用黑名单评分
+- 优化五项体检卡片无风控特征降级提示：上游未返回风控字段时明确标注「基础核验完成（上游未返回风控特征）」，避免误提示「略有风险信号」
+- 同步推出 macOS（Apple Silicon / Intel）V2.4.1 正式版，与 Windows 版保持完整功能一致（统一出口真相、原子换出口恢复、全量中英双语与首页实时应用出口）
+
 ## v2.4.0
 
 - 新增首页「实时应用出口」面板并记住「概览/监控」视图，支持按异常优先级直达应用调度对应进程与连接

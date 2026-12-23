@@ -362,10 +362,227 @@ async fn query_exit_intelligence(
     Ok(intel)
 }
 
+fn parse_ipapi_asn_org(json: &serde_json::Value) -> (Option<String>, Option<String>) {
+    let nested_asn = json
+        .pointer("/asn/asn")
+        .and_then(serde_json::Value::as_u64)
+        .map(|n| format!("AS{n}"));
+    let nested_org = json
+        .pointer("/asn/org")
+        .or_else(|| json.pointer("/company/name"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    if nested_asn.is_some() || nested_org.is_some() {
+        return (nested_asn, nested_org);
+    }
+    // Keyless api.ipapi.is free tier flattens `asn` to `"AS15169 Google LLC"` and `company` to `"Google LLC"`.
+    let flat_asn_raw = json.get("asn").and_then(serde_json::Value::as_str).map(str::trim);
+    let (flat_asn, flat_asn_org) = match flat_asn_raw {
+        Some(s) if s.starts_with("AS") => {
+            let mut parts = s.splitn(2, char::is_whitespace);
+            let code = parts.next().map(str::to_owned);
+            let rest = parts.next().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+            (code, rest)
+        }
+        _ => (None, None),
+    };
+    let flat_company = json
+        .get("company")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    (flat_asn, flat_asn_org.or(flat_company))
+}
+
+fn apply_anchor_ip_intel(intel: &mut ExitIpIntelligence, json: &serde_json::Value) -> bool {
+    if json.get("ok").and_then(serde_json::Value::as_bool) == Some(false) {
+        return false;
+    }
+    let str_field = |k: &str| {
+        json.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let bool_field = |k: &str| json.get(k).and_then(serde_json::Value::as_bool);
+
+    let is_datacenter = bool_field("isDatacenter");
+    let is_proxy = bool_field("isProxy");
+    let is_vpn = bool_field("isVpn");
+    let is_tor = bool_field("isTor");
+    let is_abuser = bool_field("isAbuser");
+
+    // Only apply when the control-plane response carries real risk flags or missing geo metadata.
+    let has_risk_flags = is_datacenter.is_some()
+        || is_proxy.is_some()
+        || is_vpn.is_some()
+        || is_tor.is_some()
+        || is_abuser.is_some();
+    if !has_risk_flags && intel.country.is_some() && intel.timezone.is_some() && intel.asn.is_some() {
+        return false;
+    }
+
+    if let Some(v) = str_field("country") {
+        intel.country = Some(v);
+    }
+    if let Some(v) = str_field("city") {
+        intel.city = Some(v);
+    }
+    if let Some(v) = str_field("timezone") {
+        intel.timezone = Some(v);
+    }
+    if let Some(v) = str_field("asn") {
+        intel.asn = Some(v);
+    }
+    if let Some(v) = str_field("org") {
+        intel.org = Some(v);
+    }
+    if let Some(v) = str_field("asnType") {
+        intel.asn_type = Some(v);
+    }
+    if let Some(v) = str_field("companyType") {
+        intel.company_type = Some(v);
+    }
+    if is_datacenter.is_some() {
+        intel.is_datacenter = is_datacenter;
+    }
+    if is_proxy.is_some() {
+        intel.is_proxy = is_proxy;
+    }
+    if is_vpn.is_some() {
+        intel.is_vpn = is_vpn;
+    }
+    if is_tor.is_some() {
+        intel.is_tor = is_tor;
+    }
+    if is_abuser.is_some() {
+        intel.is_abuser = is_abuser;
+    }
+
+    intel.purity_grade = classify_purity(intel.ip_matched, &intel.expected_ip, intel.is_datacenter, intel.is_abuser);
+    let (score, letter, dual_isp) = compute_purity_score(
+        intel.purity_grade,
+        intel.asn_type.as_deref(),
+        intel.company_type.as_deref(),
+        intel.is_datacenter,
+        intel.is_proxy,
+        intel.is_vpn,
+        intel.is_tor,
+        intel.is_abuser,
+    );
+    intel.purity_score = score;
+    intel.purity_letter = letter;
+    intel.is_dual_isp = dual_isp;
+    intel.timezone_mismatch = detect_timezone_mismatch(intel.timezone.as_deref(), &intel.local_timezone_offset);
+    if has_risk_flags {
+        intel.provider = str_field("provider").unwrap_or_else(|| "api.ipapi.is".to_owned());
+    }
+    true
+}
+
+async fn enrich_with_anchor_ip_intel(intel: &mut ExitIpIntelligence, proxy_client: &reqwest::Client) {
+    if intel.is_datacenter.is_some() {
+        return;
+    }
+    let Some(base) = super::telemetry::control_plane_base_url() else {
+        return;
+    };
+    let url = format!("{base}/api/v1/ip-intel?ip={}", intel.exit_ip);
+    let direct_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(6))
+        .user_agent("AnchorIP/2.4")
+        .build()
+        .ok();
+
+    if let Some(direct) = direct_client
+        && let Ok(resp) = direct.get(&url).send().await
+        && resp.status().is_success()
+        && let Ok(json) = resp.json::<serde_json::Value>().await
+        && apply_anchor_ip_intel(intel, &json)
+    {
+        return;
+    }
+    if let Ok(resp) = proxy_client.get(&url).send().await
+        && resp.status().is_success()
+        && let Ok(json) = resp.json::<serde_json::Value>().await
+    {
+        let _ = apply_anchor_ip_intel(intel, &json);
+    }
+}
+
 async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Result<ExitIpIntelligence> {
     let local_offset = Local::now().format("%:z").to_string();
 
-    // Primary: api.ipapi.is (returns is_datacenter, is_proxy, is_vpn, is_tor, is_abuser, asn/company type).
+    // Primary proxy-side probe: ipwho.is (keyless, structured geo/timezone/ASN/ISP).
+    let start = Instant::now();
+    if let Ok(resp) = client.get("https://ipwho.is/").send().await
+        && resp.status().is_success()
+        && let Ok(json) = resp.json::<serde_json::Value>().await
+        && json.get("success").and_then(serde_json::Value::as_bool) != Some(false)
+        && let Some((exit_ip, ip_matched)) = exit_address(&json, expected_ip)
+    {
+        let country = json
+            .get("country")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let city = json.get("city").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let timezone = json
+            .pointer("/timezone/id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let asn = json
+            .pointer("/connection/asn")
+            .and_then(serde_json::Value::as_u64)
+            .map(|n| format!("AS{n}"));
+        let org = json
+            .pointer("/connection/isp")
+            .or_else(|| json.pointer("/connection/org"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let asn_type = json
+            .pointer("/connection/type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let purity_grade = classify_purity(ip_matched, expected_ip, None, None);
+        let (purity_score, purity_letter, is_dual_isp) =
+            compute_purity_score(purity_grade, asn_type.as_deref(), None, None, None, None, None, None);
+        let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
+
+        let mut intel = ExitIpIntelligence {
+            confirmed: false,
+            sampled_entry: None,
+            exit_ip,
+            expected_ip: expected_ip.to_owned(),
+            ip_matched,
+            country,
+            city,
+            timezone,
+            local_timezone_offset: local_offset,
+            timezone_mismatch,
+            asn,
+            org,
+            asn_type,
+            company_type: None,
+            is_datacenter: None,
+            is_proxy: None,
+            is_vpn: None,
+            is_tor: None,
+            is_abuser: None,
+            is_dual_isp,
+            purity_score,
+            purity_letter,
+            purity_grade,
+            latency_ms: elapsed_ms(start),
+            provider: "ipwho.is".to_owned(),
+        };
+        enrich_with_anchor_ip_intel(&mut intel, client).await;
+        return Ok(intel);
+    }
+
+    // Secondary proxy-side probe: api.ipapi.is (supports both nested authenticated and flat keyless schemas).
     let start = Instant::now();
     if let Ok(resp) = client.get("https://api.ipapi.is/").send().await
         && resp.status().is_success()
@@ -374,25 +591,20 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
     {
         let country = json
             .pointer("/location/country")
+            .or_else(|| json.get("country"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
         let city = json
             .pointer("/location/city")
+            .or_else(|| json.get("city"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
         let timezone = json
             .pointer("/location/timezone")
+            .or_else(|| json.get("timezone"))
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
-        let asn = json
-            .pointer("/asn/asn")
-            .and_then(serde_json::Value::as_u64)
-            .map(|n| format!("AS{n}"));
-        let org = json
-            .pointer("/asn/org")
-            .or_else(|| json.pointer("/company/name"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
+        let (asn, org) = parse_ipapi_asn_org(&json);
         let asn_type = json
             .pointer("/asn/type")
             .and_then(serde_json::Value::as_str)
@@ -419,7 +631,7 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
         );
         let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
-        return Ok(ExitIpIntelligence {
+        let mut intel = ExitIpIntelligence {
             confirmed: false,
             sampled_entry: None,
             exit_ip,
@@ -445,66 +657,9 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
             purity_grade,
             latency_ms: elapsed_ms(start),
             provider: "api.ipapi.is".to_owned(),
-        });
-    }
-
-    // Fallback: ipwho.is
-    let start = Instant::now();
-    if let Ok(resp) = client.get("https://ipwho.is/").send().await
-        && resp.status().is_success()
-        && let Ok(json) = resp.json::<serde_json::Value>().await
-        && let Some((exit_ip, ip_matched)) = exit_address(&json, expected_ip)
-    {
-        let country = json
-            .get("country")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let city = json.get("city").and_then(serde_json::Value::as_str).map(str::to_owned);
-        let timezone = json
-            .pointer("/timezone/id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let asn = json
-            .pointer("/connection/asn")
-            .and_then(serde_json::Value::as_u64)
-            .map(|n| format!("AS{n}"));
-        let org = json
-            .pointer("/connection/isp")
-            .or_else(|| json.pointer("/connection/org"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let purity_grade = classify_purity(ip_matched, expected_ip, None, None);
-        let (purity_score, purity_letter, is_dual_isp) =
-            compute_purity_score(purity_grade, None, None, None, None, None, None, None);
-        let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
-
-        return Ok(ExitIpIntelligence {
-            confirmed: false,
-            sampled_entry: None,
-            exit_ip,
-            expected_ip: expected_ip.to_owned(),
-            ip_matched,
-            country,
-            city,
-            timezone,
-            local_timezone_offset: local_offset,
-            timezone_mismatch,
-            asn,
-            org,
-            asn_type: None,
-            company_type: None,
-            is_datacenter: None,
-            is_proxy: None,
-            is_vpn: None,
-            is_tor: None,
-            is_abuser: None,
-            is_dual_isp,
-            purity_score,
-            purity_letter,
-            purity_grade,
-            latency_ms: elapsed_ms(start),
-            provider: "ipwho.is".to_owned(),
-        });
+        };
+        enrich_with_anchor_ip_intel(&mut intel, client).await;
+        return Ok(intel);
     }
 
     // Final fallback: ipinfo.io/json
@@ -527,7 +682,7 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
         compute_purity_score(purity_grade, None, None, None, None, None, None, None);
     let timezone_mismatch = detect_timezone_mismatch(timezone.as_deref(), &local_offset);
 
-    Ok(ExitIpIntelligence {
+    let mut intel = ExitIpIntelligence {
         confirmed: false,
         sampled_entry: None,
         exit_ip,
@@ -556,7 +711,9 @@ async fn fetch_intelligence(client: &reqwest::Client, expected_ip: &str) -> Resu
         purity_grade,
         latency_ms: elapsed_ms(start),
         provider: "ipinfo.io".to_owned(),
-    })
+    };
+    enrich_with_anchor_ip_intel(&mut intel, client).await;
+    Ok(intel)
 }
 
 pub async fn diagnose_fixed_ip_chain(
@@ -827,5 +984,73 @@ mod tests {
         assert!(detect_timezone_mismatch(Some("America/Los_Angeles"), "+08:00"));
         assert!(!detect_timezone_mismatch(Some("Asia/Shanghai"), "+08:00"));
         assert!(!detect_timezone_mismatch(Some("America/New_York"), "-05:00"));
+    }
+
+    #[test]
+    fn parses_flat_keyless_ipapi_and_enriches_with_anchor_ip_intel() {
+        let flat = serde_json::json!({
+            "ip": "38.248.199.184",
+            "company": "Cogent Communications, LLC",
+            "asn": "AS214483 FiberPower LLC",
+            "country": "United States",
+            "city": "Los Angeles",
+            "timezone": "America/Los_Angeles"
+        });
+        assert_eq!(
+            parse_ipapi_asn_org(&flat),
+            (Some("AS214483".to_owned()), Some("FiberPower LLC".to_owned()))
+        );
+
+        let mut intel = ExitIpIntelligence {
+            confirmed: true,
+            sampled_entry: None,
+            exit_ip: "38.248.199.184".to_owned(),
+            expected_ip: "38.248.199.184".to_owned(),
+            ip_matched: true,
+            country: None,
+            city: None,
+            timezone: None,
+            local_timezone_offset: "+08:00".to_owned(),
+            timezone_mismatch: false,
+            asn: None,
+            org: None,
+            asn_type: None,
+            company_type: None,
+            is_datacenter: None,
+            is_proxy: None,
+            is_vpn: None,
+            is_tor: None,
+            is_abuser: None,
+            is_dual_isp: None,
+            purity_score: 72,
+            purity_letter: "B".to_owned(),
+            purity_grade: PurityGrade::Unknown,
+            latency_ms: 150,
+            provider: "ipwho.is".to_owned(),
+        };
+        let enriched = serde_json::json!({
+            "ok": true,
+            "provider": "api.ipapi.is",
+            "ip": "38.248.199.184",
+            "country": "United States",
+            "city": "Los Angeles",
+            "timezone": "America/Los_Angeles",
+            "asn": "AS214483",
+            "org": "FiberPower LLC",
+            "asnType": "isp",
+            "companyType": "isp",
+            "isDatacenter": false,
+            "isProxy": false,
+            "isVpn": false,
+            "isTor": false,
+            "isAbuser": false
+        });
+        assert!(apply_anchor_ip_intel(&mut intel, &enriched));
+        assert_eq!(intel.purity_score, 100);
+        assert_eq!(intel.purity_letter, "A+");
+        assert_eq!(intel.is_dual_isp, Some(true));
+        assert_eq!(intel.purity_grade, PurityGrade::ResidentialClean);
+        assert!(intel.timezone_mismatch);
+        assert_eq!(intel.latency_ms, 150);
     }
 }

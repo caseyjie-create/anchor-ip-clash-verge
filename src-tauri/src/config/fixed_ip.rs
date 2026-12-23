@@ -132,12 +132,14 @@ pub(crate) fn check_resume_not_stale(profile_id: &str, expected_paused_at: Optio
         return Ok(());
     };
     let pauses = LOCK_PAUSES.lock();
-    if let Some(current) = pauses.get(profile_id)
-        && current.paused_at != expected
-    {
+    let mismatch = pauses
+        .get(profile_id)
+        .filter(|current| current.paused_at != expected)
+        .map(|current| current.paused_at);
+    drop(pauses);
+    if let Some(current_paused_at) = mismatch {
         return Err(format!(
-            "stale resume rejected for {profile_id}: expected paused_at={expected}, current={}",
-            current.paused_at
+            "stale resume rejected for {profile_id}: expected paused_at={expected}, current={current_paused_at}"
         ));
     }
     Ok(())
@@ -398,7 +400,6 @@ pub(crate) fn reconcile_lock_pauses_on_save(previous: &FixedIpConfig, next: &Fix
         }
         if !next.enabled || previous.enabled != next.enabled {
             pauses.clear();
-            Some(pauses.clone())
         } else {
             // Keep active lock pauses intact when only lockedExitIp/lockedExitRegion is edited via save_fixed_ip_config;
             // explicit verified resume must go through set_fixed_ip_lock_pause(paused: false, expected_paused_at).
@@ -417,8 +418,8 @@ pub(crate) fn reconcile_lock_pauses_on_save(previous: &FixedIpConfig, next: &Fix
                     pauses.remove(&line.id);
                 }
             }
-            Some(pauses.clone())
         }
+        Some(pauses.clone())
     };
     if let Some(s) = snapshot {
         let _ = persist_runtime_lock_pauses(&s);
@@ -697,7 +698,7 @@ pub(crate) enum ExitSwapTxError {
 }
 
 impl ExitSwapTxError {
-    pub(crate) fn code(&self) -> &'static str {
+    pub(crate) const fn code(&self) -> &'static str {
         match self {
             Self::Clean { code, .. } => code,
             Self::IncompleteRollback { .. } => "FIXED_IP_LOCK_ROLLBACK_INCOMPLETE",

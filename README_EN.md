@@ -6,7 +6,7 @@
 
 AnchorIP is an open-source desktop client based on Clash Verge Rev and Mihomo. Send Claude Code through a US residential proxy, use a Japanese exit for a browser profile, and keep the rest of your traffic on its existing rules.
 
-**[Download for Windows x64 v2.4.0](https://dl.anchor-ip.cc/releases/2.4.0/AnchorIP_2.4.0_x64-setup.exe)** · [macOS v2.1.0](https://anchor-ip.cc/en/download/) · [Website](https://anchor-ip.cc/en/) · [Quick start](https://anchor-ip.cc/en/guide/) · [Releases](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases)
+**[Download for Windows x64 v2.4.1](https://dl.anchor-ip.cc/releases/2.4.1/AnchorIP_2.4.1_x64-setup.exe)** · [macOS v2.4.1](https://anchor-ip.cc/en/download/) · [Website](https://anchor-ip.cc/en/) · [Quick start](https://anchor-ip.cc/en/guide/) · [Releases](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases)
 
 > Bring your own proxies or subscriptions. The app is free and does not include residential IPs. [Find out what you need](https://anchor-ip.cc/en/#prepare).
 
@@ -18,9 +18,9 @@ The screenshots show Windows v2.3.2 with simulated routes and example addresses.
 
 | Platform | Direct download | Details |
 | --- | --- | --- |
-| Windows 10 / 11 x64 | [Installer v2.4.0](https://dl.anchor-ip.cc/releases/2.4.0/AnchorIP_2.4.0_x64-setup.exe) | [GitHub release](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.4.0) |
-| macOS Apple Silicon | [DMG v2.1.0](https://dl.anchor-ip.cc/releases/2.1.0/AnchorIP_2.1.0_aarch64.dmg) | [Mac setup](https://anchor-ip.cc/en/macos-fixed-ip/) |
-| macOS Intel | [DMG v2.1.0](https://dl.anchor-ip.cc/releases/2.1.0/AnchorIP_2.1.0_x64.dmg) | [SHA-256 checksums](https://anchor-ip.cc/en/download/#checks) |
+| Windows 10 / 11 x64 | [Installer v2.4.1](https://dl.anchor-ip.cc/releases/2.4.1/AnchorIP_2.4.1_x64-setup.exe) | [GitHub release](https://github.com/caseyjie-create/anchor-ip-clash-verge/releases/tag/v2.4.1) |
+| macOS Apple Silicon | [DMG v2.4.1](https://dl.anchor-ip.cc/releases/2.4.1/AnchorIP_2.4.1_aarch64.dmg) | [Mac setup](https://anchor-ip.cc/en/macos-fixed-ip/) |
+| macOS Intel | [DMG v2.4.1](https://dl.anchor-ip.cc/releases/2.4.1/AnchorIP_2.4.1_x64.dmg) | [SHA-256 checksums](https://anchor-ip.cc/en/download/#checks) |
 
 Back up your settings before upgrading. The Windows installer backs up the current account configuration. The Mac build is not notarized. Verify the source and checksum before installing.
 

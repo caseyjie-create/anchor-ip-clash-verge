@@ -43,9 +43,28 @@ const maskIpAddress = (ip: string): string => {
   return '***.***.*.*'
 }
 
+const riskFlagsMissing = (intel: ExitIpIntelligence): boolean =>
+  intel.isDatacenter == null &&
+  intel.isProxy == null &&
+  intel.isVpn == null &&
+  intel.isTor == null &&
+  intel.isAbuser == null
+
 const gradeStyle = (
   letter: string,
+  intel?: ExitIpIntelligence,
 ): { bg: string; fg: string; title: string; color: 'success' | 'info' | 'warning' | 'error' } => {
+  if (intel && intel.purityGrade === 'unknown' && riskFlagsMissing(intel)) {
+    return {
+      bg: '#64748b',
+      fg: '#ffffff',
+      title: bi(
+        '基础核验完成（上游未返回风控特征）',
+        'Basic Check Done (Risk Flags Unavailable)',
+      ),
+      color: 'info',
+    }
+  }
   switch (letter) {
     case 'A+':
       return {
@@ -274,7 +293,7 @@ const renderScorecardBlob = async (
     56,
   )
 
-  const style = gradeStyle(intel.purityLetter)
+  const style = gradeStyle(intel.purityLetter, intel)
   // Score circle badge
   ctx.fillStyle = style.bg
   ctx.beginPath()
@@ -362,7 +381,7 @@ export const PurityScorecard = ({ intel, lineName }: PurityScorecardProps) => {
   const biLocal = useBi()
   const [exporting, setExporting] = useState(false)
   const badge = purityBadge(intel.purityGrade)
-  const style = gradeStyle(intel.purityLetter)
+  const style = gradeStyle(intel.purityLetter, intel)
   const checks = buildFiveChecks(intel)
 
   const downloadBlob = (blob: Blob) => {
