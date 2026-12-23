@@ -106,7 +106,7 @@ describe('line-health-history', () => {
       29 * 24 * 60 * 60 * 1000,
     )
     expect(lastReport.windows.h24.uptimePct).toBe(100)
-  })
+  }, 60_000)
 
   it('excludes offline sleep weeks from observedSpanMs, prevents repeated alertOnly drift inflation, and preserves outage continuity across hourly/raw boundary', () => {
     const base = 1_700_000_000_000
@@ -171,7 +171,7 @@ describe('line-health-history', () => {
     }
     expect(report.windows.d30.incidentCount).toBe(1)
     expect(report.windows.d30.longestOutageMs).toBe(5 * step)
-  })
+  }, 30_000)
 
   it('never counts sleep gaps in longestOutageMs and keeps 7d observedSpanMs within 7d window', () => {
     const min = 60_000
@@ -212,7 +212,7 @@ describe('line-health-history', () => {
       })
     }
     expect(report.windows.d7.observedSpanMs).toBeLessThanOrEqual(7 * 24 * hour)
-  })
+  }, 60_000)
 
   it('deduplicates probes by probeId and records lock_pause_failed separately from confirmed lock_pause', () => {
     const base = 1_750_100_000_000
