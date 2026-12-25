@@ -1,3 +1,10 @@
+> [!IMPORTANT]
+> **🚀 本项目已 100% 净室重构升级为新一代轻量工作台 👉 [AnchorIP Studio (v1.0.0)](https://github.com/caseyjie-create/anchorip-studio)**
+> - 安装包从 80MB+ 瘦身至 **仅 ~4 MiB 纯 Rust**，零加密隧道内核、**绝不修改系统代理**，与你现有的 Clash Verge / Mihomo / v2rayN 零冲突只读共存；
+> - 新增 **Fail-Closed 毫秒级防漂移断网**、**双源五项纯净度验货 + 售后退货举证 PNG**、**38 站热更分流（含 Claude 官方 IPv4 网段）**、**24h 防串号冷却锁** 与 **AdsPower / 比特浏览器一键推送**；
+> - 🌐 新官网：[anchor-ip.cc](https://anchor-ip.cc) · ⬇️ 国内高速下载：[anchor-ip.cc/download/](https://anchor-ip.cc/download/) · 🔍 免费在线验 IP：[anchor-ip.cc/check/](https://anchor-ip.cc/check/)
+
+---
 # AnchorIP · Clash Verge 固定IP客户端
 
 **简体中文** · [English](README_EN.md)
