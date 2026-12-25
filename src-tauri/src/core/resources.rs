@@ -137,6 +137,20 @@ pub fn is_campaign_active(campaign: &ResourceCampaign, now: DateTime<Utc>) -> bo
     false
 }
 
+fn promotes_airport(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "机场",
+        "airport",
+        "wgetcloud",
+        "tag-internet",
+        "tag internet",
+        "tagss.pro",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 fn sanitize_catalog_for_time(mut catalog: ResourceCatalog, now: DateTime<Utc>) -> (ResourceCatalog, bool) {
     // Older D1 seeds contain only five providers. A revisioned publication is authoritative.
     if catalog.catalog_revision.unwrap_or_default() < 2 {
@@ -166,23 +180,58 @@ fn sanitize_catalog_for_time(mut catalog: ResourceCatalog, now: DateTime<Utc>) -
             }
         }
     }
+    catalog.categories.retain_mut(|category| {
+        if promotes_airport(&category.id) || promotes_airport(&category.title) || promotes_airport(&category.subtitle) {
+            return false;
+        }
+        category.providers.retain(|provider| {
+            ![
+                &provider.id,
+                &provider.name,
+                &provider.url,
+                &provider.cta_text,
+                &provider.summary,
+                &provider.position_tag,
+                &provider.price,
+            ]
+            .into_iter()
+            .chain(provider.promo_badge.iter())
+            .chain(&provider.highlights)
+            .chain(&provider.tags)
+            .chain(&provider.payments)
+            .any(|field| promotes_airport(field))
+        });
+        true
+    });
+    if promotes_airport(&catalog.disclosure) {
+        catalog.disclosure.clear();
+    }
     catalog.announcement = catalog.announcement.filter(|notice| {
         !notice.id.trim().is_empty()
             && matches!(notice.kind.as_str(), "notice" | "version")
             && !notice.message.trim().is_empty()
+            && !promotes_airport(&notice.message)
             && notice.message.chars().count() <= 180
             && notice
                 .expires_at
                 .as_ref()
                 .is_none_or(|expiry| DateTime::parse_from_rfc3339(expiry).is_ok_and(|dt| dt > now))
     });
-    let active = catalog
-        .campaign
-        .as_ref()
-        .is_some_and(|campaign| is_campaign_active(campaign, now));
-    if !active {
-        catalog.campaign = None;
-    }
+    catalog.campaign = catalog.campaign.filter(|campaign| {
+        is_campaign_active(campaign, now)
+            && ![
+                &campaign.id,
+                &campaign.title,
+                &campaign.desc,
+                &campaign.badge,
+                &campaign.cta_text,
+                &campaign.url,
+            ]
+            .into_iter()
+            .chain(campaign.coupon.iter())
+            .any(|field| promotes_airport(field))
+    });
+    let active = catalog.campaign.is_some();
     (catalog, active)
 }
 
@@ -396,18 +445,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_catalog_parses_with_all_four_categories() {
+    fn embedded_catalog_contains_only_supported_categories() {
         let catalog = embedded_catalog();
         assert!(!catalog.version.is_empty());
-        assert_eq!(catalog.categories.len(), 4);
         let ids: Vec<&str> = catalog.categories.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, vec!["residential", "vps", "airport", "fingerprint"]);
-        assert!(
-            catalog.categories[3]
-                .providers
-                .iter()
-                .any(|p| p.id == "adspower")
-        );
+        assert_eq!(ids, vec!["residential", "vps", "fingerprint"]);
+        assert!(catalog.categories[2].providers.iter().any(|p| p.id == "adspower"));
+    }
+
+    #[test]
+    fn cached_and_published_catalogs_cannot_restore_airport_promotions() {
+        let base = embedded_catalog();
+        let mut old = base.clone();
+        let mut removed = old.categories[0].clone();
+        removed.id = "airport".into();
+        old.categories.push(removed);
+        let mut moved = old.categories[0].providers[0].clone();
+        moved.id = "tag-internet".into();
+        old.categories[0].providers.push(moved);
+        for revision in [None, Some(2)] {
+            old.catalog_revision = revision;
+            let (clean, _) = sanitize_catalog_for_time(old.clone(), Utc::now());
+            assert_eq!(clean.categories, base.categories);
+        }
     }
 
     #[test]
@@ -465,8 +525,9 @@ mod tests {
     }
 
     #[test]
-    fn future_date_only_campaign_remains_active() {
-        let campaign = ResourceCampaign {
+    fn future_date_only_campaign_remains_active_unless_retired() {
+        let mut catalog = embedded_catalog();
+        let mut campaign = ResourceCampaign {
             id: "future".to_owned(),
             badge: "hot".to_owned(),
             title: "title".to_owned(),
@@ -476,6 +537,12 @@ mod tests {
             cta_text: "go".to_owned(),
             url: "https://example.com".to_owned(),
         };
-        assert!(is_campaign_active(&campaign, Utc::now()));
+        catalog.campaign = Some(campaign.clone());
+        assert!(sanitize_catalog_for_time(catalog.clone(), Utc::now()).1);
+        campaign.title = "WgetCloud".into();
+        catalog.campaign = Some(campaign);
+        let (clean, active) = sanitize_catalog_for_time(catalog, Utc::now());
+        assert!(!active);
+        assert!(clean.campaign.is_none());
     }
 }

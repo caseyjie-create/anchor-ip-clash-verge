@@ -239,7 +239,7 @@ const FixedIpPage = () => {
   const biLocal = useBi()
   const { current: currentProfile } = useProfiles()
   const navigate = useNavigate()
-  const [resource, setResource] = useState<'airport' | 'vps' | 'residential'>()
+  const [resource, setResource] = useState<'vps' | 'residential'>()
   const [searchParams, setSearchParams] = useSearchParams()
   const { state, key: locationKey } = useLocation()
   const tab = searchParams.get('tab')
@@ -3245,16 +3245,6 @@ const FixedIpPage = () => {
                           )}
                     </Typography>
                   </Box>
-                  {(draft.useThreeHop || step === 'all') && (
-                    <Button
-                      size="small"
-                      variant="text"
-                      endIcon={<OpenInNewRounded fontSize="small" />}
-                      onClick={() => jumpToResource('airport')}
-                    >
-                      {biLocal('推荐机场', 'Transit Providers')}
-                    </Button>
-                  )}
                 </Stack>
 
                 <Grid container spacing={2} sx={{ alignItems: 'flex-start' }}>

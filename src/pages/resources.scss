@@ -181,7 +181,6 @@
   article[data-pick] {
     --pick: #0284c7;
     &[data-pick="residential"] { --pick: #059669; }
-    &[data-pick="airport"] { --pick: #2457cb; }
     border-color: color-mix(in srgb, var(--pick) 68%, var(--v2-border, var(--divider-color)));
     background: color-mix(in srgb, var(--pick) 4%, var(--v2-surface, var(--panel)));
     box-shadow: inset 3px 0 var(--pick), var(--v2-shadow-sm);

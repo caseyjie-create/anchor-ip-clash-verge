@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { FixedIpConfig } from '@/services/cmds'
 
+import { rememberConnectionLine } from './connection-route'
 import {
   protectedRoutes,
   auditSensitiveConnections,
@@ -89,8 +90,11 @@ describe('traffic-classifier', () => {
         upload: 1,
         download: 9,
       }) as IConnectionsItem
+    const beforeBinding = socket('chat.openai.com')
+    rememberConnectionLine(beforeBinding)
     const items = auditSensitiveConnections(
       [
+        beforeBinding,
         socket('chat.openai.com'),
         socket('chat.openai.com'),
         socket('chat.openai.com', 'browser.exe', 'Inner'),
@@ -104,6 +108,65 @@ describe('traffic-classifier', () => {
     expect(items).toHaveLength(2)
     expect(items[0]).toMatchObject({ unexpected: true, count: 2, bytes: 20 })
     expect(items[1]).toMatchObject({ unexpected: false, family: 'UK' })
+  })
+
+  it('checks Codex destinations separately unless the whole process is bound', () => {
+    const line = {
+      enabled: true,
+      skipVpsHop: true,
+      residential: { server: 'exit', port: 1081 },
+      processNames: [],
+    }
+    const config = {
+      ...line,
+      presetIds: ['gpt'],
+      excludedDomains: ['openai.com', 'extra.test', '203.0.113.7'],
+      extraProfiles: [
+        {
+          ...line,
+          id: 'other',
+          localPort: 18102,
+          customDomains: ['extra.test', '192.0.2.7', '203.0.113.8'],
+        },
+      ],
+    } as unknown as FixedIpConfig
+    const preset = {
+      domains: ['chatgpt.com', 'openai.com', 'api.openai.com'],
+      cidrs: ['203.0.113.0/24', '2001:db8::/32'],
+      processNames: ['codex.exe'],
+    }
+    const catalog = new Map([['gpt', preset]])
+    const socket = (host: string, destinationIP = '', inboundName = '') =>
+      ({
+        metadata: { host, destinationIP, process: 'Codex.exe', inboundName },
+        chains: ['DIRECT'],
+      }) as IConnectionsItem
+    const scope = protectedRoutes(config, catalog)
+    expect(scope(socket('qq.com'))).toBeUndefined()
+    const gpt = { ...socket('chatgpt.com'), chains: ['Residential_ISP'] }
+    const split = auditSensitiveConnections(
+      [gpt, socket('qq.com')],
+      undefined,
+      scope,
+    )
+    expect(split).toMatchObject([{ host: 'chatgpt.com', unexpected: false }])
+    expect(scope(socket('api.openai.com'))?.line.id).toBe('main')
+    expect(scope(socket('openai.com'))).toBeUndefined()
+    expect(scope(socket('extra.test'))?.line.id).toBe('other')
+    expect(scope(socket('', '203.0.113.7'))?.line.id).toBe('main')
+    expect(scope(socket('', '192.0.2.7'))).toBeNull()
+    expect(scope(socket('192.0.2.7'))).toBeNull()
+    expect(scope(socket('203.0.113.7'))?.line.id).toBe('main')
+    expect(scope(socket('203.0.113.8'))?.line.id).toBe('main')
+    expect(scope(socket('[2001:db8::7]'))?.line.id).toBe('main')
+    const bound = protectedRoutes(
+      { ...config, processNames: ['codex.exe'], excludedDomains: ['qq.com'] },
+      catalog,
+    )
+    expect(bound(socket('qq.com'))?.line.id).toBe('main')
+    expect(bound(socket('qq.com', '', 'AnchorIP_In_18102'))?.line.id).toBe(
+      'other',
+    )
   })
 
   it('accepts a configured backup only via its originating selector, never a pinned port', () => {

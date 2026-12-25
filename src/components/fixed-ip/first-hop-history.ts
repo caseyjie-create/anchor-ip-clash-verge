@@ -56,7 +56,7 @@ export function EntryHistoryMonitor() {
           ? autoGroupName(line.firstHopRegion)
           : line.firstHopTarget
       const jump = routes?.dialers[outbound]
-      const dialer = jump && routes?.dialers[jump]
+      const dialer = line.skipVpsHop ? jump : jump && routes?.dialers[jump]
       const group =
         automatic && (!line.useThreeHop || target === dialer)
           ? view?.groups.find((item) => item.name === target)

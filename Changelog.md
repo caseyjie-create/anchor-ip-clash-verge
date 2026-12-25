@@ -21,6 +21,12 @@
        scripts-workflow/group_platforms.sh regroups, --check verifies
      HTML comments are stripped by the update dialog's sanitizer and hidden on
      GitHub, so they never reach users. -->
+## v2.4.2
+
+- 新增首页实时出口守护，启动时自动核验专线并持续复查，展示当前状态和今日异常、恢复时间
+- 优化所有应用的出口判断，按目标和绑定规则区分正常分流与专线未命中，支持展开定位异常连接
+- 优化服务商推荐目录：静态住宅 IP 类目置顶于跳板 VPS 之上，新增重点推荐 IPDeep（与 Cliproxy 同享推荐标识），并彻底移除订阅服务商推荐，保留自有订阅导入与管理
+
 ## v2.4.1
 
 - 修复上游无密钥 `ipapi.is` 精简改版导致住宅 IP 五项体检缺失归属地、ASN、时区与风控字段并误显示为 72 分「未知属性」

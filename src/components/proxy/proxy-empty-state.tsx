@@ -106,21 +106,13 @@ export const ProxyEmptyState = ({ reason }: Props) => {
           )}
 
           {reason === 'no-subscriptions' && (
-            <>
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => void navigate('/profile?import=verge')}
-              >
-                从 Clash Verge 导入
-              </Button>
-              <Button
-                size="small"
-                onClick={() => void navigate('/resources?cat=airport')}
-              >
-                服务商推荐
-              </Button>
-            </>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => void navigate('/profile?import=verge')}
+            >
+              从 Clash Verge 导入
+            </Button>
           )}
           {showCoreActions && (
             <>

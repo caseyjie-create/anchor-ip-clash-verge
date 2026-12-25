@@ -124,7 +124,9 @@ it('reports missed protected destinations even when an app has no line hits', ()
 
 it('respects dedicated ports, exclusions and application precedence over website rules', () => {
   const line = { ...main, processNames: ['App.exe'] }
-  expect(websiteCount(line, catalog, ['work.test'])).toBe(3)
+  expect(websiteCount(line, catalog, ['work.test'])).toBe(4)
+  expect(websiteCount(line, catalog, ['private.work.test'])).toBe(3)
+  expect(websiteCount(alt, catalog, ['work.test'])).toBe(1)
   const rows = [
     connection('cdn.service.test', ['Japan']),
     connection('work.test', ['DIRECT']),
@@ -144,5 +146,11 @@ it('respects dedicated ports, exclusions and application precedence over website
   expect(
     protectedApps(line, [line, alt], rows, catalog, ['cdn.service.test'])
       .business,
-  ).toMatchObject({ total: 2, hits: 1, misses: 1, outside: 2 })
+  ).toMatchObject({ total: 3, hits: 1, misses: 2, outside: 1 })
+  expect(
+    lineEvidence(line, 'Residential_ISP', rows, indexLines([line, alt])),
+  ).toMatchObject({
+    hits: 1,
+    misses: 2,
+  })
 })

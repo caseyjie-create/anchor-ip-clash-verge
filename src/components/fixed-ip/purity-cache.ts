@@ -26,6 +26,14 @@ export interface CachedPuritySnapshot {
   intel?: ExitIpIntelligence
 }
 
+export type ExitProbeSnapshot = Pick<
+  CachedPuritySnapshot,
+  'exitIp' | 'location' | 'checkedAt' | 'confirmed' | 'sampledEntry' | 'endpointKey'
+> & {
+  observedBaseline?: string
+  intel?: Pick<ExitIpIntelligence, 'expectedIp' | 'ipMatched' | 'sampledEntry' | 'country'>
+}
+
 export type EndpointLike = {
   useThreeHop: boolean
   skipVpsHop: boolean
@@ -62,7 +70,7 @@ export const lineEndpointFingerprint = (
   ].join('|')
 
 export const isPuritySnapshotValidForLine = (
-  snap: CachedPuritySnapshot | null | undefined,
+  snap: ExitProbeSnapshot | null | undefined,
   line: EndpointLike | FixedIpConfig | FixedIpRouteProfile | undefined,
   opts?: {
     requireConfirmed?: boolean

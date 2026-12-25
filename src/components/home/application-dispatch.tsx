@@ -37,6 +37,7 @@ import {
   probeFreshnessLabel,
   type ExitTruthContext,
 } from '@/components/fixed-ip/exit-truth'
+import { useGuard } from '@/components/fixed-ip/guard-context'
 import {
   configuredPath,
   sampleEntry,
@@ -48,13 +49,12 @@ import {
   businessLabel,
   businessMatcher,
 } from '@/components/fixed-ip/protection-scope'
-import { useAllCachedPurities } from '@/components/fixed-ip/purity-cache'
 import { RuleRecorderDialog } from '@/components/fixed-ip/rule-recorder-dialog'
 import {
   useLockEnforcementFailures,
   useLockPauses,
 } from '@/components/fixed-ip/use-lock-pauses'
-import { useConnectionData } from '@/hooks/use-connection-data'
+import { useConnectionData, useConnectionFeedFresh } from '@/hooks/use-connection-data'
 import { useProxiesData } from '@/providers/app-data-context'
 import { bi, useBi } from '@/services/anchor-i18n'
 import {
@@ -176,7 +176,7 @@ function rankApplication(
     ? 6
     : blockedEntry || missed || business?.blocked
       ? 0
-      : backups || (mixed && fixed && app.active.length)
+      : backups
         ? 1
         : bound || (fixed && app.active.length)
           ? 2
@@ -311,6 +311,8 @@ function LiveDispatch({
   const {
     response: { data },
   } = useConnectionData({ enabled: true })
+  const fresh = useConnectionFeedFresh()
+  const biLocal = useBi()
   const { data: config, mutate: mutateFixedIp } = useSWR(
     'getFixedIpConfig',
     getFixedIpConfig,
@@ -341,11 +343,16 @@ function LiveDispatch({
   )
   return (
     <>
+      {!fresh && (
+        <div role="status" className="line-note">
+          {biLocal('等待实时连接数据，暂时无法判断应用路径', 'Waiting for live connections to verify app routes')}
+        </div>
+      )}
       <DispatchPanel
         initialProcess={initialProcess}
         initialConnectionId={initialConnectionId}
         initialLineId={initialLineId}
-        data={data}
+        data={fresh ? data : { ...data, activeConnections: [] }}
         lines={lines}
         config={config}
         catalog={catalog}
@@ -424,24 +431,14 @@ function DispatchPanel({
       const closedMatch = data.closedConnections.find(
         (c) => c.id === initialConnectionId,
       )
-      const resolvedKey =
-        nextKey ??
-        (activeMatch
-          ? keyOf(
-              activeMatch.metadata.process ||
-                activeMatch.metadata.processPath ||
-                '',
-            )
-          : closedMatch
-            ? keyOf(
-                closedMatch.metadata.process ||
-                  closedMatch.metadata.processPath ||
-                  '',
-              )
-            : '')
+      const meta = (activeMatch ?? closedMatch)?.metadata
+      const port = meta && connectionPort(meta)
+      const resolvedKey = meta
+        ? keyOf(meta.process || meta.processPath || (port ? '独立端口 ' + port : ''))
+        : nextKey ?? ''
       if (activeMatch) {
         return {
-          selected: resolvedKey || undefined,
+          selected: resolvedKey,
           selection: {
             app: resolvedKey,
             closed: false,
@@ -452,7 +449,7 @@ function DispatchPanel({
       }
       if (closedMatch) {
         return {
-          selected: resolvedKey || undefined,
+          selected: resolvedKey,
           selection: {
             app: resolvedKey,
             closed: true,
@@ -572,7 +569,8 @@ function DispatchPanel({
         )
       : [],
   )
-  const { data: allPurities } = useAllCachedPurities()
+  const { ctx: liveGuard } = useGuard()
+  const allPurities = demo ? undefined : liveGuard.purities
   const { data: lockPauses } = useLockPauses(!demo)
   const enforcementFailures = useLockEnforcementFailures()
   const { data: exitRoutes } = useExitRoutes()
@@ -590,6 +588,7 @@ function DispatchPanel({
       catalog,
       excludedDomains: config?.excludedDomains,
       purities: allPurities,
+      rules: demo ? undefined : liveGuard.rules,
       lockPauses,
       enforcementFailures,
       blockedLines,
@@ -602,6 +601,8 @@ function DispatchPanel({
       catalog,
       config?.excludedDomains,
       allPurities,
+      demo,
+      liveGuard.rules,
       lockPauses,
       enforcementFailures,
       blockedLines,

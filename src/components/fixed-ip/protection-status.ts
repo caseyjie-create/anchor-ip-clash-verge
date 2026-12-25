@@ -85,7 +85,7 @@ export function protectionStatus(input: ProtectionInput) {
   if (input.checking)
     return status('neutral', bi('正在核对出口', 'Probing Exit…'), '', 'unverified')
   if (input.failed)
-    return status('bad', bi('出口验证失败', 'Exit Probe Failed'), '', 'unverified')
+    return status('warn', bi('出口暂未核实', 'Exit not verified'), '', 'unverified')
   if (!sample)
     return status('neutral', bi('待实测出口', 'Unprobed'), '', 'unverified')
   if (!input.fresh)

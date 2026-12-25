@@ -117,6 +117,7 @@ export function ProtectionCheck({
     setLast(undefined)
     if (unavailable || !key || !routes) return
     setBusy(true)
+    const startedAt = Date.now()
     try {
       const result = await diagnoseFixedIpChain(line.id, routes.revision)
       const exit = result.exitIntel
@@ -136,16 +137,17 @@ export function ProtectionCheck({
               latencyMs: exit.latencyMs,
               endpoint: exit.provider,
               location: [exit.country, exit.city].filter(Boolean).join(' · '),
+              startedAt,
               checkedAt,
             }
-          : { error: result.summary, checkedAt },
+          : { error: result.summary, startedAt, checkedAt },
         { revalidate: false },
       )
     } catch {
       setLast({ id, time: Date.now() })
       await mutate(
         key,
-        { error: bi('专线检测失败', 'Line check failed'), checkedAt: Date.now() },
+        { error: bi('专线检测失败', 'Line check failed'), startedAt, checkedAt: Date.now() },
         { revalidate: false },
       )
     } finally {

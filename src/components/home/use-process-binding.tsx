@@ -148,8 +148,8 @@ export function useProcessBinding(
         </p>
         <small>
           {t(
-            '会替换同一进程的旧绑定。排除域名和独立端口仍优先，其他进程需分别绑定。',
-            'Replaces any previous binding for the same process. Excluded domains and dedicated ports still take precedence.',
+            '将替换此进程的旧绑定。独立端口优先于进程绑定，进程绑定优先于域名排除。其他进程需分别绑定。',
+            'This replaces the previous binding for this process. Dedicated ports override process bindings, which override domain exclusions. Bind other processes separately.',
           )}
         </small>
       </DialogContent>

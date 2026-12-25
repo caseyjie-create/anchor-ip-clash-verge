@@ -1,8 +1,6 @@
 import {
   useCallback,
-  useEffect,
   useMemo,
-  useState,
   useSyncExternalStore,
 } from 'react'
 import { type ConnectionFrame, MihomoWebSocket } from 'tauri-plugin-mihomo-api'
@@ -249,20 +247,37 @@ const flushPendingMessage = () => {
   pendingMessageData = null
   if (!payload || connectionListeners.size === 0) return
 
+  const wasFresh = isFeedFresh()
   lastFlushAt = Date.now()
 
   const nextData = mergeConnectionSnapshot(payload, connectionData)
-  if (nextData === connectionData) return
-  connectionData = nextData
-  notifyConnectionListeners()
+  if (nextData !== connectionData) {
+    connectionData = nextData
+    notifyConnectionListeners()
+  }
+  if (!wasFresh) freshnessListeners.forEach((notify) => notify())
 }
 
 const enqueueConnectionMessage = (messageData: ConnectionFrame) => {
+  // A short-lived socket can disappear between two throttled UI updates.
+  if (flushTimer && pendingMessageData) {
+    const pending = pendingMessageData.connections ?? []
+    const incoming = messageData.connections ?? []
+    if (pending.some((row, i) => {
+      const next = incoming[i]
+      return !next || row.id !== next.id ||
+        !sameChains(row.chains ?? [], next.chains ?? []) ||
+        !sameMetadata(row.metadata, next.metadata)
+    })) {
+      window.clearTimeout(flushTimer)
+      flushPendingMessage()
+    }
+  }
   pendingMessageData = messageData
   if (flushTimer) return
 
   const elapsed = Date.now() - lastFlushAt
-  if (elapsed >= CONNECTION_UPDATE_THROTTLE_MS) {
+  if (elapsed < 0 || elapsed >= CONNECTION_UPDATE_THROTTLE_MS) {
     flushPendingMessage()
     return
   }
@@ -427,22 +442,25 @@ const clearClosedConnectionData = () => {
   notifyConnectionListeners()
 }
 
+const freshnessListeners = new Set<ConnectionListener>()
+const isFeedFresh = () => {
+  const age = Date.now() - lastFlushAt
+  return lastFlushAt > 0 && age >= 0 && age < 10000
+}
+
+function subscribeFreshness(notify: ConnectionListener) {
+  freshnessListeners.add(notify)
+  const timer = window.setInterval(notify, 2000)
+  document.addEventListener('visibilitychange', notify)
+  return () => {
+    freshnessListeners.delete(notify)
+    window.clearInterval(timer)
+    document.removeEventListener('visibilitychange', notify)
+  }
+}
+
 export function useConnectionFeedFresh() {
-  const compute = () => lastFlushAt > 0 && Date.now() - lastFlushAt < 10000
-  const [fresh, setFresh] = useState(compute)
-  useEffect(() => {
-    const tick = () => {
-      const next = compute()
-      setFresh((prev) => (prev === next ? prev : next))
-    }
-    const timer = window.setInterval(tick, 2000)
-    document.addEventListener('visibilitychange', tick)
-    return () => {
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', tick)
-    }
-  }, [])
-  return fresh
+  return useSyncExternalStore(subscribeFreshness, isFeedFresh, () => false)
 }
 
 export const useConnectionData = (options?: { enabled?: boolean }) => {

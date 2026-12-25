@@ -234,25 +234,16 @@ const ProfileDetails = ({
 
 // 提取空配置组件
 const EmptyProfile = ({ onClick }: { onClick: () => void }) => {
-  const navigate = useNavigate()
   const { t } = useTranslation()
   return (
     <Stack spacing={1.5} sx={{ py: 2, alignItems: 'flex-start' }}>
       <Typography variant="body2" color="text.secondary">
         尚未选择订阅
       </Typography>
-      <Stack direction="row" spacing={1}>
-        <Button size="small" variant="outlined" onClick={onClick}>
-          {t('profiles.page.actions.import')}
-          {t('profiles.page.title')}
-        </Button>
-        <Button
-          size="small"
-          onClick={() => void navigate('/resources?cat=airport')}
-        >
-          查找服务商
-        </Button>
-      </Stack>
+      <Button size="small" variant="outlined" onClick={onClick}>
+        {t('profiles.page.actions.import')}
+        {t('profiles.page.title')}
+      </Button>
     </Stack>
   )
 }

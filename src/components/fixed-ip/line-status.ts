@@ -49,7 +49,6 @@ export function useLineVerdict(
     outbound,
     data.activeConnections,
     byLeaf,
-    config?.excludedDomains,
   )
   const selected =
     now &&
@@ -481,7 +480,7 @@ export function useLinePath(line: FixedIpRouteProfile) {
 export function useExitSample(line: Line) {
   const { key, outbound, routes, blocked } = useExitTarget(line)
   // Changing lines must never start an external IP lookup without a click or enabled monitor.
-  const { data } = useSWR<Awaited<ReturnType<typeof sampleExit>>>(key, null)
+  const { data, isValidating } = useSWR<Awaited<ReturnType<typeof sampleExit>>>(key, null)
   const { trigger, isMutating } = useSWRMutation(
     key,
     () =>
@@ -505,6 +504,6 @@ export function useExitSample(line: Line) {
         : data,
     error: failed ? data.error : undefined,
     mutate: trigger,
-    isValidating: isMutating,
+    isValidating: isValidating || isMutating,
   }
 }

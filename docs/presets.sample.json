@@ -2324,6 +2324,24 @@
           ]
         },
         {
+          "id": "risk_guard",
+          "name": "支付、KYC 与反欺诈风控联动 · Stripe / Persona / Sift / Sentry",
+          "defaultChecked": true,
+          "domains": [
+            "stripe.com",
+            "stripe.network",
+            "withpersona.com",
+            "persona-id.com",
+            "sift.com",
+            "siftscience.com",
+            "sentry.io",
+            "datadoghq.com",
+            "segment.io",
+            "segment.com"
+          ],
+          "note": "防止主站走住宅 IP、支付/KYC/风控埋点走机场导致账号被判定异常"
+        },
+        {
           "id": "ipcheck",
           "name": "IP 检测与浏览器诊断",
           "defaultChecked": true,

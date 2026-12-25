@@ -28,7 +28,7 @@ const keywords: Record<string, string> = {
   '/unlock': '解锁 流媒体 测试',
   '/fixed-ip': 'VPS IP 住宅 部署 诊断 加密备份 端口',
   '/fixed-ip?tab=rules': 'AI 社媒 预设 规则库',
-  '/resources': '资源中心 推荐 服务商 机场 VPS 住宅 IP',
+  '/resources': '资源中心 推荐 服务商 VPS 住宅 IP 指纹浏览器',
   '/traffic': '流量 审计',
   '/connections': '进程 连接详情',
 }

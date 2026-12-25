@@ -599,13 +599,6 @@ const ProfilePage = () => {
               <Button
                 size="small"
                 variant="outlined"
-                onClick={() => void navigate('/resources?cat=airport')}
-              >
-                {bi('服务商推荐', 'Providers')}
-              </Button>
-              <Button
-                size="small"
-                variant="outlined"
                 startIcon={<RefreshRounded fontSize="small" />}
                 onClick={onUpdateAll}
               >

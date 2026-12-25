@@ -6,14 +6,10 @@ import {
   connectionPort,
   isExitCheck,
   isResidentialProxy,
+  predatesBinding,
 } from '@/utils/connection-route'
 import { processKey } from '@/utils/process-bindings'
-import {
-  createDomainIndex,
-  isAuthorizedBackup,
-  matchSensitiveFamily,
-  ruleDomain,
-} from '@/utils/traffic-classifier'
+import { boundProcesses, isAuthorizedBackup } from '@/utils/traffic-classifier'
 
 export function protectionLabel(
   line: Pick<FixedIpRouteProfile, 'failClosed' | 'backupProfileId'>,
@@ -59,44 +55,44 @@ export function lineEvidence(
   outbound: string | undefined,
   connections: readonly IConnectionsItem[],
   byLeaf?: ReadonlyMap<string, FixedIpRouteProfile>,
-  excludedDomains?: readonly string[],
 ) {
-  const bindings = new Set(
-    line.processNames.map(processKey).filter((k) => k && !k.startsWith('#')),
-  )
-  const exclusions = excludedDomains?.length
-    ? createDomainIndex([
-        { label: 'excluded', suffixes: excludedDomains.map(ruleDomain) },
-      ])
-    : null
+  const bindings = boundProcesses(line)
   const seen = new Set<string>()
   let hits = 0
   let misses = 0
   let backup = 0
   let latest = ''
   let latestAt = 0
-  for (const { chains, metadata, start } of connections) {
+  for (const row of connections) {
+    const { chains, metadata, start } = row
     if (metadata.type === 'Inner' || isExitCheck(metadata)) continue
     const port = connectionPort(metadata)
     // A connection explicitly pinned to another line's dedicated port is intentional.
     if (port && String(line.localPort ?? '') !== port) continue
-    const host = metadata.host ?? ''
-    if (!port && exclusions && host && matchSensitiveFamily(host, exclusions))
+    const leaf = connectionOutbound(chains)
+    if (
+      !outbound ||
+      !leaf ||
+      leaf === '固定住宅IP' ||
+      leaf.startsWith('固定IP·') ||
+      /^REJECT(-DROP)?$/i.test(leaf)
+    )
       continue
     const name = metadata.process || metadata.processPath || ''
     const process = processKey(name)
     const bound = bindings.has(process)
-    const matched = !!outbound && connectionOutbound(chains) === outbound
+    if ((bound || port) && predatesBinding(row, line.id)) continue
+    const matched = leaf === outbound
     const viaBackup =
       !matched &&
       byLeaf &&
       !port &&
       isAuthorizedBackup(chains, line, byLeaf)
-    if (bindings.size ? !bound : !matched && !viaBackup) continue
+    if (!port && (bindings.size ? !bound : !matched && !viaBackup)) continue
     if (matched) hits++
     else if (viaBackup) backup++
     else misses++
-    seen.add(process)
+    if (bound) seen.add(process)
     const time = Date.parse(start)
     if (time > latestAt) {
       latestAt = time

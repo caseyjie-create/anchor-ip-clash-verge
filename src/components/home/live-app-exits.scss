@@ -1,0 +1,142 @@
+.app-exits {
+  container-type: inline-size;
+  font-size: 13px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  --alert: light-dark(#be123c, #fda4af);
+  --attention: light-dark(#975612, #ffcb87);
+
+  button:focus-visible {
+    outline: 2px solid var(--primary-main);
+    outline-offset: -2px;
+  }
+
+  .app-exit-empty,
+  .app-exit-filters,
+  .app-exit-name,
+  .app-exit-route,
+  .app-exit-outcomes,
+  .app-exit-status {
+    display: flex;
+    gap: 4px 8px;
+    align-items: center;
+    min-width: 0;
+  }
+
+  .app-exit-filters,
+  .app-exit-empty,
+  .app-exit-outcomes,
+  .app-exit-name {
+    flex-wrap: wrap;
+  }
+
+  .app-exit-empty {
+    padding: 12px;
+    color: var(--subtle);
+  }
+
+  .v2-live-exit-header > strong { font-size: 14px; }
+  .app-exit-filters { margin-inline-end: auto; }
+
+  .app-exit-filters button,
+  .app-exit-group button {
+    font: inherit;
+    border: 0;
+    color: inherit;
+    text-align: start;
+    background: transparent;
+    cursor: pointer;
+
+    &:hover {
+      background: color-mix(in srgb, var(--primary-main) 6%, transparent);
+    }
+  }
+
+  .app-exit-filters button {
+    border-radius: 5px;
+    font-size: 12px;
+    padding: 5px 8px;
+    color: var(--subtle);
+
+    &[aria-pressed='true'] {
+      color: var(--primary-main);
+      background: color-mix(in srgb, currentColor 10%, transparent);
+      font-weight: 650;
+    }
+
+    &[data-tone='bad'] { color: var(--alert); }
+  }
+
+  .app-exit-group + .app-exit-group {
+    border-block-start: 1px solid var(--divider-color);
+  }
+
+  .app-exit-group button {
+    width: 100%;
+    display: grid;
+    gap: 6px 14px;
+    align-items: center;
+    padding: 11px 13px;
+    overflow-wrap: anywhere;
+
+    &[data-tone='bad'] {
+      background: color-mix(in srgb, var(--alert) 5%, transparent);
+      box-shadow: inset 3px 0 var(--alert);
+      &:hover { background: color-mix(in srgb, var(--alert) 10%, transparent); }
+    }
+
+    .app-exit-status[data-tone='bad'] { color: var(--alert); }
+    .app-exit-status[data-tone='warn'] { color: var(--attention); }
+    .app-exit-status[data-tone='ok'] { color: light-dark(#047857, #6fdec5); }
+    svg { flex-shrink: 0; font-size: 17px; }
+    > svg, small { color: var(--subtle); }
+    small { font-size: 12px; }
+  }
+
+  .app-exit-summary {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) 18px;
+    &[aria-expanded='true'] .app-exit-expand { transform: rotate(180deg); }
+  }
+
+  .app-exit-route > span {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+
+  .app-exit-status {
+    gap: 4px;
+    font-weight: 600;
+    color: var(--subtle);
+  }
+
+  .app-exit-details {
+    max-height: 320px;
+    overflow-y: auto;
+    font-size: 12px;
+    background: color-mix(in srgb, var(--subtle) 5%, transparent);
+  }
+
+  .app-exit-group .app-exit-detail {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr) auto 18px;
+    border-block-start: 1px solid var(--divider-color);
+    small { display: block; }
+    > small { display: grid; text-align: end; }
+  }
+
+  @container (max-width: 650px) {
+    .app-exit-filters {
+      order: 1;
+      flex-basis: 100%;
+      column-gap: 3px;
+      button { padding-inline: 6px; }
+    }
+    .app-exit-summary,
+    .app-exit-group .app-exit-detail {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) 18px;
+      > svg { grid-area: 1 / 3 / 3; }
+    }
+    .app-exit-summary .app-exit-outcomes { grid-column: 1 / 3; }
+    .app-exit-group .app-exit-detail > small { text-align: start; }
+  }
+}

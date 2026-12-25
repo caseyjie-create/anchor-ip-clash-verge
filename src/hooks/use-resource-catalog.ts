@@ -19,12 +19,13 @@ const readSeenCampaignId = (): string | null => {
   }
 }
 
-export const setupSteps = ['airport', 'vps', 'residential'] as const
 export const inSetupOrder = (categories: ResourceCategory[]) => {
-  const order: readonly string[] = setupSteps
+  const order: readonly string[] = ['residential', 'vps', 'fingerprint']
   const rank = (id: string) =>
     order.includes(id) ? order.indexOf(id) : order.length
-  return [...categories].sort((a, b) => rank(a.id) - rank(b.id))
+  return categories
+    .filter(({ id }) => id !== 'airport')
+    .sort((a, b) => rank(a.id) - rank(b.id))
 }
 export const useResourceCatalog = ({ live = false } = {}) => {
   const { data: seenCampaignId, mutate: setSeenCampaignId } = useSWR(

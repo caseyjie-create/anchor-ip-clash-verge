@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-21.1",
+  "version": "2026-12-24.1",
   "disclosure": "部分链接为推广链接。价格为套餐示例，购买前请核对地区、续费价格和支付方式。",
   "campaign": {
     "id": "year-end-2026",
@@ -16,6 +16,50 @@
       "title": "静态住宅 IP",
       "subtitle": "作为专线的固定出口。先选目标地区，再核对协议、流量和续费周期。",
       "providers": [
+        {
+          "id": "ipdeep",
+          "name": "IPDeep",
+          "positionTag": "独享静态 ISP",
+          "tagStyle": "success",
+          "promoBadge": "重点推荐",
+          "price": "$3.20 / 月起",
+          "summary": "多地区独享原生静态住宅 ISP，支持 HTTP 与 SOCKS5，适配免 VPS 两跳与端口池批量管理。",
+          "highlights": [
+            "支持 HTTP 和 SOCKS5 协议，多月订阅享阶梯折扣",
+            "中文后台，支持支付宝与微信支付按汇率结算"
+          ],
+          "tags": [
+            "稳定",
+            "国内友好"
+          ],
+          "payments": [
+            "支付宝",
+            "微信支付"
+          ],
+          "ctaText": "查看 IPDeep",
+          "url": "https://user.ipdeep.cn/?language=zh&extendid=WJtmzC"
+        },
+        {
+          "id": "cliproxy",
+          "name": "Cliproxy",
+          "positionTag": "长效静态 ISP",
+          "tagStyle": "success",
+          "price": "$1.80 / IP 起",
+          "summary": "按地区和运营商选购长期使用的静态 IP。",
+          "highlights": [
+            "可选不同租期",
+            "部分地区可细选运营商"
+          ],
+          "tags": [
+            "便宜"
+          ],
+          "payments": [
+            "支付宝",
+            "信用卡"
+          ],
+          "ctaText": "查看 Cliproxy",
+          "url": "https://share.cliproxy.com/share/l1bvl4pxt"
+        },
         {
           "id": "marsproxies",
           "name": "MarsProxies",
@@ -38,27 +82,6 @@
           ],
           "ctaText": "查看 MarsProxies",
           "url": "https://marsproxies.com/r/159984"
-        },
-        {
-          "id": "cliproxy",
-          "name": "Cliproxy",
-          "positionTag": "长效静态 ISP",
-          "tagStyle": "success",
-          "price": "$1.80 / IP 起",
-          "summary": "按地区和运营商选购长期使用的静态 IP。",
-          "highlights": [
-            "可选不同租期",
-            "部分地区可细选运营商"
-          ],
-          "tags": [
-            "便宜"
-          ],
-          "payments": [
-            "支付宝",
-            "信用卡"
-          ],
-          "ctaText": "查看 Cliproxy",
-          "url": "https://share.cliproxy.com/share/l1bvl4pxt"
         },
         {
           "id": "iproyal",
@@ -224,47 +247,6 @@
       ]
     },
     {
-      "id": "airport",
-      "title": "机场订阅",
-      "subtitle": "为三跳专线提供入口节点。切换入口时，住宅出口配置保持不变。",
-      "providers": [
-        {
-          "id": "wgetcloud",
-          "name": "WgetCloud",
-          "positionTag": "订阅入口",
-          "tagStyle": "primary",
-          "price": "按套餐计费",
-          "summary": "将订阅链接导入客户端，在固定专线中选择入口。",
-          "highlights": [
-            "可从已有 Clash Verge 订阅迁移",
-            "部署前先测试入口延迟"
-          ],
-          "tags": [
-            "稳定"
-          ],
-          "ctaText": "查看 WgetCloud",
-          "url": "https://invite.wgetcloud.ltd/auth/register?code=4YxbYf"
-        },
-        {
-          "id": "tag-internet",
-          "name": "TAG Internet",
-          "positionTag": "多地区入口",
-          "tagStyle": "primary",
-          "price": "按套餐计费",
-          "summary": "可按地区筛选入口节点，或保留一套备用订阅。",
-          "highlights": [
-            "支持按名称查找节点",
-            "更换订阅后请核对可用地区"
-          ],
-          "tags": [
-            "稳定"
-          ],
-          "ctaText": "查看 TAG Internet",
-          "url": "https://tagss.pro/#/auth/keFKrLkg"
-        }
-      ]
-    },
-    {
       "id": "fingerprint",
       "title": "指纹浏览器",
       "subtitle": "多账号矩阵与跨境店铺环境隔离。配合 AnchorIP 独立端口池，实现一账号一固定住宅出口。",
@@ -296,5 +278,5 @@
       ]
     }
   ],
-  "catalogRevision": 2
+  "catalogRevision": 3
 }

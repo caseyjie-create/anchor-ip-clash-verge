@@ -138,12 +138,18 @@ browsing history.
   triggered. Catalog fallback may read `raw.githubusercontent.com` when the
   primary control plane is unreachable. IPv4 and IPv6 checks query api.ipify.org
   and api6.ipify.org through the selected route. An exit check can also obtain
-  the approximate city and country from ipinfo.io. Periodic checks require
-  enabling monitoring for that line. While monitoring is enabled, the client
-  keeps the last successful IP and recent 30-day exit IP history for that line
-  in local WebView storage to compare across restarts. Checks run on enablement,
-  on observed route changes, and periodically. Only cross-checked results update
-  the stored value. Disabling monitoring clears the baseline value.
+  the approximate city and country from ipinfo.io.
+- **Live exit monitoring** defaults to on for configured, enabled lines. It
+  preserves previous opt-outs. Disable it per line unless an exit lock requires
+  monitoring. Checks contact external IP services through the line on startup,
+  on observed transit changes, after reconnect or wake, and every five minutes
+  while the WebView runs. An inconclusive check may trigger two quick retries.
+  Only cross-checked results update the local comparison address and recent
+  30-day exit IP history. Turning off monitoring clears the comparison address.
+  The separate daily summary in local WebView storage contains app executable
+  names, line IDs, incident types, times and counters. Destination names and
+  IPs used to correlate route recovery stay in memory and are excluded from
+  the summary. Monitoring cannot observe periods when the WebView is closed.
 - **User-confirmed exit address & exit lock protection** are stored in your local
   `fixed_ip.yaml` (with legacy fallback in local WebView storage) alongside the
   chosen lock mode (`alertOnly`, `regionLock`, or `exactIpLock`). When a line is

@@ -9,13 +9,12 @@ import {
   connectionPort,
   indexLines,
   isExitCheck,
+  predatesBinding,
   recordedEntry,
 } from '@/utils/connection-route'
 import { processBasename, processKey } from '@/utils/process-bindings'
 import {
-  createDomainIndex,
   isAuthorizedBackup,
-  matchSensitiveFamily,
   protectionRules,
   ruleDomain,
 } from '@/utils/traffic-classifier'
@@ -66,22 +65,29 @@ export function businessMatcher(
     ),
     excluded,
   )
-  return (row: IConnectionsItem, lineId?: string) => {
-    const expected = match(row)
-    if (expected === null) return 'unknown'
-    if (!expected || (lineId && expected.line.id !== lineId)) return 'outside'
-    const leaf = connectionOutbound(row.chains)
-    if (!leaf || leaf === '固定住宅IP' || leaf.startsWith('固定IP·'))
-      return 'unresolved'
-    if (/^REJECT(-DROP)?$/i.test(leaf)) return 'blocked'
-    if (leaf === expected.leaf) return 'hits'
-    if (
-      !connectionPort(row.metadata) &&
-      isAuthorizedBackup(row.chains, expected.line, byLeaf)
-    )
-      return 'backup'
-    return 'misses'
-  }
+  return (row: IConnectionsItem, lineId?: string) =>
+    businessOutcome(row, match(row), lineId)
+}
+
+export function businessOutcome(
+  row: IConnectionsItem,
+  expected: ReturnType<ReturnType<typeof protectionRules>>,
+  lineId?: string,
+) {
+  if (expected === null) return 'unknown'
+  if (!expected || (lineId && expected.line.id !== lineId)) return 'outside'
+  if (predatesBinding(row, expected.line.id)) return 'unknown'
+  const leaf = connectionOutbound(row.chains)
+  if (!leaf || leaf === '固定住宅IP' || leaf.startsWith('固定IP·'))
+    return 'unresolved'
+  if (/^REJECT(-DROP)?$/i.test(leaf)) return 'blocked'
+  if (leaf === expected.leaf) return 'hits'
+  if (
+    !connectionPort(row.metadata) &&
+    isAuthorizedBackup(row.chains, expected.line, expected.lines)
+  )
+    return 'backup'
+  return 'misses'
 }
 
 type Outcome = ReturnType<ReturnType<typeof businessMatcher>>
@@ -221,12 +227,10 @@ export function websiteCount(
   if (!catalog && line.presetIds.length) return undefined
   const ids = new Set(line.presetIds)
   const names = new Set<string>()
-  const exclusions = createDomainIndex([
-    { label: 'excluded', suffixes: excluded.map(ruleDomain) },
-  ])
+  const exclusions = new Set(line.id === 'main' ? excluded.map(ruleDomain) : [])
   const add = (raw: string) => {
     const domain = ruleDomain(raw)
-    if (domain && !matchSensitiveFamily(domain, exclusions)) names.add(domain)
+    if (domain && !exclusions.has(domain)) names.add(domain)
   }
   for (const category of catalog?.categories ?? []) {
     for (const item of category.items)

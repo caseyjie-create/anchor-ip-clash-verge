@@ -40,6 +40,18 @@ export function isResidentialProxy(name?: string) {
   return name === 'Residential_ISP' || !!name?.startsWith('AnchorIP_ISP_')
 }
 
+// The connection feed reuses metadata across byte updates and when a socket closes.
+// Rule edits only apply to new sockets, even if the same app keeps sending traffic.
+const originalLines = new WeakMap<IConnectionsItem['metadata'], string | undefined>()
+
+export function rememberConnectionLine(row: IConnectionsItem, lineId?: string) {
+  if (!originalLines.has(row.metadata)) originalLines.set(row.metadata, lineId)
+}
+
+export function predatesBinding(row: IConnectionsItem, lineId: string) {
+  return originalLines.has(row.metadata) && originalLines.get(row.metadata) !== lineId
+}
+
 export function connectionPort({ inboundName }: IConnectionsItem['metadata']) {
   return /^AnchorIP_In_(\d+)$/.exec(inboundName ?? '')?.[1]
 }

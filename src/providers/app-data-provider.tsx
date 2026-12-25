@@ -11,6 +11,7 @@ import { useVerge } from '@/hooks/use-verge'
 import { getProxyView, getSystemProxy } from '@/services/cmds'
 import { useQuery } from '@/services/query-client'
 import { useRunState } from '@/store/app-store-context'
+import { useGuardActive } from '@/store/guard-probes'
 import { resolveDisplayedMixedPort } from '@/utils/mixed-port'
 
 import {
@@ -52,6 +53,7 @@ export const AppDataProvider = ({
   children: React.ReactNode
 }) => {
   const { verge } = useVerge()
+  const guarding = useGuardActive()
   const { data: runtimeConfig } = useRuntimeConfig()
   const { clashInfo } = useClashInfo()
   const [proxyViewConsumers, setProxyViewConsumers] = useState(0)
@@ -69,7 +71,7 @@ export const AppDataProvider = ({
     queryKey: ['getProxyView'],
     queryFn: getProxyView,
     refetchInterval: proxyViewConsumers > 0 ? 15000 : false,
-    refetchIntervalInBackground: false,
+    refetchIntervalInBackground: guarding,
     ...TQ_MIHOMO,
   })
 

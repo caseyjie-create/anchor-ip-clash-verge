@@ -6,6 +6,7 @@ import { Outlet, useNavigate } from 'react-router'
 
 import { BaseErrorBoundary } from '@/components/base'
 import { EntryHistoryMonitor } from '@/components/fixed-ip/first-hop-history'
+import { GuardProvider } from '@/components/fixed-ip/guard-provider'
 import { ExitMonitors } from '@/components/fixed-ip/local-ports'
 import { LayoutNotices } from '@/components/layout/layout-notices'
 import { LayoutSidebar } from '@/components/layout/layout-sidebar'
@@ -229,7 +230,9 @@ const Layout = () => {
               />
               <div className="page-outlet">
                 <BaseErrorBoundary>
-                  <Outlet />
+                  <GuardProvider>
+                    <Outlet />
+                  </GuardProvider>
                 </BaseErrorBoundary>
               </div>
               <TrafficBar />

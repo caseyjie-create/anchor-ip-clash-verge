@@ -713,8 +713,8 @@ const TrafficLedgerPage = () => {
                   sx={{ display: 'block', mb: 1.5 }}
                 >
                   {bi(
-                    '用量最高的 15 个域名。省流排除优先于应用绑定，新连接改用主专线的订阅入口。无安全入口时阻断。',
-                    'Top 15 domains. Data-saver bypass overrides app bindings and routes via the main transit entry (blocks if no safe entry exists).',
+                    '用量最高的 15 个域名。独立端口和进程绑定优先于省流排除。命中排除规则的新连接改用主专线的订阅入口，无安全入口时阻断。',
+                    'Top 15 domains. Dedicated ports and process bindings take priority over exclusions. New connections matching an exclusion use the main transit entry or are blocked if no safe entry exists.',
                   )}
                 </Typography>
 

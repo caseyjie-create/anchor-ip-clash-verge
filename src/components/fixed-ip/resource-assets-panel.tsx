@@ -46,7 +46,7 @@ import { openExternalUrl } from '@/utils/open-external-url'
 
 interface ResourceAssetsPanelProps {
   config?: FixedIpConfig
-  onCompareProviders?: (kind: ResourceAssetKind) => void
+  onCompareProviders?: (kind: Exclude<ResourceAssetKind, 'airport'>) => void
 }
 
 const EMPTY_FORM: Omit<UserResourceAsset, 'id'> & { id?: string } = {
@@ -337,7 +337,8 @@ export function ResourceAssetsPanel({
           ) : (
             <Stack spacing={1}>
               {summary.items.map((item) => {
-                const kindMeta = kindMetaMap[item.kind]
+                const { kind } = item
+                const kindMeta = kindMetaMap[kind]
                 const isUrgent =
                   item.urgency === 'expired' ||
                   item.urgency === 'day1' ||
@@ -422,11 +423,11 @@ export function ResourceAssetsPanel({
                             {bi('续费/管理', 'Renew / Manage')}
                           </Button>
                         )}
-                        {onCompareProviders && isUrgent && (
+                        {onCompareProviders && isUrgent && kind !== 'airport' && (
                           <Button
                             size="small"
                             color="secondary"
-                            onClick={() => onCompareProviders(item.kind)}
+                            onClick={() => onCompareProviders(kind)}
                           >
                             {bi('查看替代（含推广）', 'Alternatives (Partner)')}
                           </Button>

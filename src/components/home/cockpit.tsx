@@ -37,7 +37,7 @@ import {
   Stack,
   Typography,
 } from '@mui/material'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import useSWR, { useSWRConfig } from 'swr'
 
@@ -52,7 +52,6 @@ import {
 import { ExitFamilyCheck } from '@/components/fixed-ip/exit-family-check'
 import {
   buildBrowserCheckUrl,
-  canAutoResumeLock,
   evaluateExitLock,
   lockModeShortLabel,
   regionDisplayName,
@@ -67,20 +66,16 @@ import {
   probeFreshnessLabel,
   resolveLinePinnedIp,
   type ExitTruthContext,
-  type ExitTruthState,
 } from '@/components/fixed-ip/exit-truth'
+import { useGuard } from '@/components/fixed-ip/guard-context'
 import { protectionLabel } from '@/components/fixed-ip/line-evidence'
 import { recordLineHealthSample } from '@/components/fixed-ip/line-health-history'
 import {
   autoEntry,
   entryDialerTarget,
-  entryMatchesTarget,
   memberName,
   nextProbeId,
   reportExitLatencyMs,
-  sampleEntry,
-  useBlockedLines,
-  useExitRoutes,
   useLineVerdict,
   useSampleExpired,
   useLinePath,
@@ -106,7 +101,6 @@ import {
   invalidateCachedPurity,
   isPuritySnapshotValidForLine,
   lineEndpointFingerprint,
-  PURITY_BASELINE_MAX_AGE_MS,
   saveCachedPurity,
   useAllCachedPurities,
   useCachedPurity,
@@ -117,8 +111,6 @@ import {
 } from '@/components/fixed-ip/resource-assets'
 import { useExitReference } from '@/components/fixed-ip/use-exit-reference'
 import {
-  reportLockEnforcementFailure,
-  updateFixedIpLockPause,
   useFixedIpLockPauses,
   useLockEnforcementFailures,
 } from '@/components/fixed-ip/use-lock-pauses'
@@ -171,6 +163,8 @@ import { version as appVersion } from '@root/package.json'
 import { DispatchIcon } from './application-dispatch'
 import { LinePower } from './fixed-ip-status-card'
 import { GlobalRouteMap, type MapArcItem } from './global-route-map'
+import { GuardSummary } from './guard-summary'
+import { LiveAppExits, type LiveExitRow } from './live-app-exits'
 import type { RouteDemo } from './route-demo'
 import {
   inferPlace,
@@ -202,46 +196,6 @@ const readCockpitViewMode = (): CockpitViewMode => {
   }
 }
 
-const EXIT_TRUTH_SORT_RANK: Record<ExitTruthState, number> = {
-  missed: 0,
-  anomaly: 1,
-  blocked: 2,
-  unconfirmed: 3,
-  unverified: 4,
-  waiting: 5,
-  verified: 6,
-  outside: 7,
-}
-
-const EXIT_BADGE_CLASS: Record<ExitTruthState, string> = {
-  missed: 'v2-badge v2-badge-rose',
-  anomaly: 'v2-badge v2-badge-rose',
-  blocked: 'v2-badge v2-badge-rose',
-  unconfirmed: 'v2-badge v2-badge-orange',
-  unverified: 'v2-badge v2-badge-amber',
-  waiting: 'v2-badge v2-badge-cobalt',
-  verified: 'v2-badge v2-badge-emerald',
-  outside: 'v2-badge v2-badge-cobalt',
-}
-
-interface LiveExitRow {
-  rowKey: string
-  state: ExitTruthState
-  tone: 'bad' | 'warn' | 'ok' | 'neutral'
-  badgeLabel: string
-  appName: string
-  processName: string
-  connectionId?: string
-  lineId?: string
-  targetHost: string
-  transitText: string
-  vpsText: string
-  gatewayText: string
-  probeIpText: string
-  probeMetaText: string
-  detail: string
-  bytes: number
-}
 export function RouteTabs({
   lines,
   selected,
@@ -1230,10 +1184,6 @@ function FixedRouteHero({
   const [cockpitView, setCockpitView] = useState<CockpitViewMode>(
     readCockpitViewMode,
   )
-  const [exitFilter, setExitFilter] = useState<'all' | 'current' | 'anomaly'>(
-    'all',
-  )
-  const [showAllExitRows, setShowAllExitRows] = useState(false)
   const switchCockpitView = (next: CockpitViewMode) => {
     setCockpitView(next)
     try {
@@ -1245,43 +1195,9 @@ function FixedRouteHero({
   const { data: drift } = useExitDriftSummary(line.id)
   const { byLineId: lockPauses, mutate: mutateLockPauses } =
     useFixedIpLockPauses()
-  const { data: allRoutes } = useExitRoutes()
-  const blockedSet = useBlockedLines(lines)
-  const byLeaf = useMemo(
-    () => indexLines(enabled ? lines : []),
-    [enabled, lines],
-  )
-  const lockPauseRecord = useMemo(
-    () => Object.fromEntries(lockPauses.entries()),
-    [lockPauses],
-  )
-  const currentEntryByLine = useMemo(() => {
-    const map = new Map<string, string | undefined>()
-    for (const [leafName, item] of byLeaf) {
-      map.set(item.id, sampleEntry(leafName, allRoutes, view))
-    }
-    return map
-  }, [byLeaf, allRoutes, view])
-  const currentLineEntry = currentEntryByLine.get(line.id)
-  const lockBaselinePurity =
-    isPuritySnapshotValidForLine(rawCachedPurity, line, {
-      requireConfirmed: true,
-      maxAgeMs: PURITY_BASELINE_MAX_AGE_MS,
-    }) &&
-    (!line.useThreeHop ||
-      !currentLineEntry ||
-      (Boolean(
-        rawCachedPurity?.sampledEntry ?? rawCachedPurity?.intel?.sampledEntry,
-      ) &&
-        entryMatchesTarget(
-          rawCachedPurity?.sampledEntry ??
-            rawCachedPurity?.intel?.sampledEntry ??
-            undefined,
-          currentLineEntry,
-          view,
-        )))
-      ? rawCachedPurity
-      : null
+  const { ctx: guardCtx, report: guard } = useGuard()
+  const currentEntryByLine = guardCtx.currentEntryByLine
+  const guardLine = guard.lines.find((item) => item.line.id === line.id)
   const lockPause = lockPauses.get(line.id) ?? null
   const stability = drift
     ? evaluateLineStability(drift, { lockPaused: !!lockPause })
@@ -1317,58 +1233,9 @@ function FixedRouteHero({
     !pending &&
     !!view &&
     (ruleMode || !!line.localPort)
-  const sample = usable ? measured : undefined
-  const lastObservedSampleRef = useRef<string>('')
-  useEffect(() => {
-    if (!sample?.confirmed) return
-    const sampleStamp = `${line.id}:${sample.checkedAt ?? 0}:${sample.exitIp}`
-    if (lastObservedSampleRef.current !== sampleStamp) {
-      lastObservedSampleRef.current = sampleStamp
-      recordExitIpObservation(
-        line.id,
-        sample.exitIp,
-        sample.location ?? undefined,
-      )
-    }
-    const lockEval = evaluateExitLock(line, sample, reference.ip)
-    if (lockEval.violated) {
-      const samePaused =
-        lockPause?.observedIp === lockEval.observedIp &&
-        (lockPause?.observedRegion ?? undefined) === lockEval.observedRegion
-      if (!samePaused) {
-        void updateFixedIpLockPause({
-          profileId: line.id,
-          paused: true,
-          reason: lockEval.reason,
-          expectedIp: lockEval.expectedIp,
-          observedIp: lockEval.observedIp,
-          expectedRegion: lockEval.expectedRegion,
-          observedRegion: lockEval.observedRegion,
-        }).catch((err) => {
-          reportLockEnforcementFailure({
-            profileId: line.id,
-            reason: errorDetail(err),
-            evalKey: `pause:${line.id}:${lockEval.observedIp ?? ''}:${lockEval.observedRegion ?? ''}`,
-            retryCount: 0,
-            failedAt: Date.now(),
-            expectedIp: lockEval.expectedIp,
-            observedIp: lockEval.observedIp,
-            expectedRegion: lockEval.expectedRegion,
-            observedRegion: lockEval.observedRegion,
-          })
-        })
-      }
-    } else if (
-      lockPause &&
-      canAutoResumeLock(lockEval, sample, lockPause)
-    ) {
-      void updateFixedIpLockPause({
-        profileId: line.id,
-        paused: false,
-        expectedPausedAt: lockPause.pausedAt,
-      }).catch(() => {})
-    }
-  }, [line, lockPause, reference.ip, sample])
+  const sample = usable && measured && guardLine?.reading.checkedAt === measured.checkedAt
+    ? measured : undefined
+  const guardChecking = guardLine?.state === 'retrying' || guardLine?.state === 'checking'
   const enforcementFailures = useLockEnforcementFailures()
   const lineEnforcementError = !lockPause
     ? (enforcementFailures[line.id] ?? null)
@@ -1389,17 +1256,17 @@ function FixedRouteHero({
     sample?.confirmed && !expired
       ? evaluateExitLock(line, sample, reference.ip)
       : null
-  const verificationFailed = Boolean(error && !sample)
+  const verificationFailed = Boolean(error && !sample && !guardChecking)
   const health = protectionStatus({
     enabled: configured,
     blocked: unsafe,
     policy: policy.state,
     business: apps.business,
     sample,
-    pinned: line.lockedExitIp || reference.ip,
-    fresh: !expired,
-    checking: isValidating,
-    failed: !!error,
+    pinned: line.lockedExitIp || reference.ip || (guardLine?.state === 'drift' ? guardLine.pin : undefined),
+    fresh: !expired && fresh,
+    checking: isValidating || guardChecking,
+    failed: !!error && !guardChecking,
     ready: usable && available && reference.ready && count !== undefined,
     waiting: evidence.waiting,
     strict: line.failClosed && !line.backupProfileId,
@@ -1476,7 +1343,7 @@ function FixedRouteHero({
               '当前模式不使用专线的应用和网站规则。请在顶部切回规则模式。',
               'App and website fixed-IP rules are inactive in this mode. Switch back to Rule mode.',
             )
-          : health.reason ||
+          : guardChecking ? '' : health.reason ||
             (error &&
               (masked
                 ? biLocal('出口核验失败，请重新实测', 'Exit verification failed; re-probe')
@@ -1494,6 +1361,8 @@ function FixedRouteHero({
     const probeId = nextProbeId('purity')
     try {
       const report = await diagnoseFixedIpChain(line.id, routes?.revision)
+      if (report.exitIntel && (report.exitIntel.sampledEntry ?? undefined) !== sampleKey?.[6])
+        throw new Error(biLocal('中转入口已变更，请重新体检', 'Transit changed. Check again.'))
       const exitLatencyMs = reportExitLatencyMs(report)
       setLiveReport(report)
       if (report.exitIntel) {
@@ -1508,7 +1377,7 @@ function FixedRouteHero({
           lineEndpointFingerprint(line),
         )
         if (report.exitIntel.confirmed) {
-          recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
+          if (!guardLine?.active) recordExitIpObservation(line.id, report.exitIntel.exitIp, loc)
           const liveSample = {
             exitIp: report.exitIntel.exitIp,
             confirmed: true,
@@ -1549,65 +1418,6 @@ function FixedRouteHero({
               },
               { revalidate: false },
             )
-          }
-          if (lockEval.violated) {
-            try {
-              await updateFixedIpLockPause({
-                profileId: line.id,
-                paused: true,
-                reason: lockEval.reason,
-                expectedIp: lockEval.expectedIp,
-                observedIp: lockEval.observedIp,
-                expectedRegion: lockEval.expectedRegion,
-                observedRegion: lockEval.observedRegion,
-              })
-              recordLineHealthSample(line.id, {
-                probeId,
-                ts: checkedNow,
-                ok: false,
-                kind: 'lock_pause',
-                latencyMs: exitLatencyMs,
-                exitIp: report.exitIntel.exitIp,
-                note: lockEval.reason,
-              })
-            } catch (pauseErr) {
-              const msg = errorDetail(pauseErr)
-              reportLockEnforcementFailure({
-                profileId: line.id,
-                reason: msg,
-                evalKey: `pause:${line.id}:${lockEval.observedIp ?? ''}:${lockEval.observedRegion ?? ''}`,
-                retryCount: 0,
-                failedAt: Date.now(),
-                expectedIp: lockEval.expectedIp,
-                observedIp: lockEval.observedIp,
-                expectedRegion: lockEval.expectedRegion,
-                observedRegion: lockEval.observedRegion,
-              })
-              recordLineHealthSample(line.id, {
-                probeId,
-                ts: checkedNow,
-                ok: false,
-                kind: 'lock_pause_failed',
-                latencyMs: exitLatencyMs,
-                exitIp: report.exitIntel.exitIp,
-                note: biLocal(`阻断未生效：${msg}`, `Pause not applied: ${msg}`),
-              })
-              showNotice.error(
-                biLocal(
-                  `「${line.name}」阻断未生效：${msg}`,
-                  `"${line.name}" pause failed: ${msg}`,
-                ),
-              )
-            }
-          } else if (
-            lockPause &&
-            canAutoResumeLock(lockEval, liveSample, lockPause)
-          ) {
-            await updateFixedIpLockPause({
-              profileId: line.id,
-              paused: false,
-              expectedPausedAt: lockPause.pausedAt,
-            })
           }
         } else {
           recordLineHealthSample(line.id, {
@@ -1753,7 +1563,7 @@ function FixedRouteHero({
         ? to
         : ((locStr ? inferPlace(locStr) : undefined) ?? to)
       const itemReading = !isSelected
-        ? evaluateLineProbeReading(item, cached, {
+        ? evaluateLineProbeReading(item, guardCtx.purities?.[item.id], {
             currentEntry: currentEntryByLine.get(item.id),
             proxyView: view,
           })
@@ -1788,6 +1598,7 @@ function FixedRouteHero({
     })
   }, [
     activeLinesForMap,
+    guardCtx,
     allPurities,
     currentEntryByLine,
     enabled,
@@ -1821,11 +1632,7 @@ function FixedRouteHero({
             : sample.exitIp
           : error
             ? biLocal('未取得地址', 'Probe Failed')
-            : effectiveCachedPurity?.exitIp
-              ? masked
-                ? '•••.•••.•••.•••'
-                : effectiveCachedPurity.exitIp
-              : biLocal('尚未检测', 'Not Probed')
+            : biLocal('尚未检测', 'Not Probed')
 
   const manualAssets = useResourceAssets()
   const { profiles: allProfiles } = useProfiles()
@@ -1855,34 +1662,12 @@ function FixedRouteHero({
       target.id === line.id
         ? target.lockedExitIp?.trim() || reference.ip?.trim() || null
         : resolveLinePinnedIp(target)
-    const truthCtx: ExitTruthContext = {
-      byLeaf,
-      catalog,
-      excludedDomains: excluded,
-      purities: allPurities,
-      lockPauses: lockPauseRecord,
-      enforcementFailures,
-      blockedLines: blockedSet,
-      currentEntryByLine,
-      proxyView: view,
-      masked,
-      pinnedIpForLine,
-    }
-    const dedup = new Map<string, LiveExitRow>()
+    const truthCtx: ExitTruthContext = { ...guardCtx, masked, pinnedIpForLine }
+    const rows: LiveExitRow[] = []
     const seenProcess = new Set<string>()
-    const activeConns = fresh ? data.activeConnections : []
-
-    for (const conn of activeConns) {
-      if (conn.metadata.type === 'Inner' || isExitCheck(conn.metadata)) continue
+    for (const { conn, app, outcome, entryChanged, oldRule } of guard.routes) {
       const port = connectionPort(conn.metadata)
-      const rawName = (
-        conn.metadata.process ||
-        conn.metadata.processPath ||
-        (port ? '独立端口 ' + port : '')
-      )
-        .split(/[\\/]/)
-        .pop()
-      if (!rawName) continue
+      const rawName = app || (port ? '独立端口 ' + port : biLocal('未知进程', 'Unknown process'))
       const procKey = processKey(rawName)
       seenProcess.add(procKey)
       const truth = evaluateConnectionExitTruth(conn, truthCtx)
@@ -1959,19 +1744,18 @@ function FixedRouteHero({
           ? biLocal('独立端口', 'Dedicated Port')
           : biLocal(rawName, rawName.replace(/^独立端口 /, 'Dedicated Port '))
         : rawName.replace(/\.exe$/i, '') || rawName
-      const key =
-        truth.state === 'missed' ||
-        truth.state === 'anomaly' ||
-        truth.state === 'blocked'
-          ? `conn:${conn.id}`
-          : `grp:${procKey}:${rawHost}:${truth.state}:${truth.actualOutbound}:${targetLine?.id ?? ''}`
-      const bytes = conn.upload + conn.download
-      const existing = dedup.get(key)
-      if (!existing || bytes > existing.bytes) {
-        dedup.set(key, {
-          rowKey: key,
+      rows.push({
+          rowKey: conn.id,
+          expectedLineId: truth.expectedLine?.id,
+          expectedLineName: truth.expectedLine?.name,
+          lineName: actualLine?.name,
+          scopeUnknown: outcome === 'unknown',
+          outside: outcome === 'outside',
+          routeMatched: outcome === 'hits' || outcome === 'backup',
+          previousEntry: entryChanged,
+          oldRule,
+          isBackup: truth.isBackup,
           state: truth.state,
-          tone: truth.tone,
           badgeLabel:
             truth.state === 'verified'
               ? biLocal('已核验', 'Verified')
@@ -1989,14 +1773,13 @@ function FixedRouteHero({
           probeIpText,
           probeMetaText,
           detail: truth.detail,
-          bytes,
+          bytes: conn.upload + conn.download,
         })
-      }
     }
 
     for (const item of lines) {
       if (!enabled || !item.enabled || !isLineConfigured(item)) continue
-      const reading = evaluateLineProbeReading(item, allPurities?.[item.id], {
+      const reading = evaluateLineProbeReading(item, guardCtx.purities?.[item.id], {
         currentEntry: currentEntryByLine.get(item.id),
         proxyView: view,
         masked,
@@ -2010,10 +1793,10 @@ function FixedRouteHero({
         if (seenProcess.has(pKey)) continue
         seenProcess.add(pKey)
         const waitKey = `wait:${item.id}:${pKey}`
-        dedup.set(waitKey, {
+        rows.push({
           rowKey: waitKey,
+          lineName: item.name,
           state: 'waiting',
-          tone: 'neutral',
           badgeLabel: biLocal('等待连接', 'Waiting'),
           appName: clean.replace(/\.exe$/i, '') || clean,
           processName: clean,
@@ -2055,67 +1838,40 @@ function FixedRouteHero({
       }
     }
 
-    return [...dedup.values()].sort(
-      (a, b) =>
-        EXIT_TRUTH_SORT_RANK[a.state] - EXIT_TRUTH_SORT_RANK[b.state] ||
-        b.bytes - a.bytes ||
-        a.appName.localeCompare(b.appName),
-    )
-  }, [
-    allPurities,
-    biLocal,
-    blockedSet,
-    byLeaf,
-    catalog,
-    currentEntryByLine,
-    data.activeConnections,
-    enabled,
-    enforcementFailures,
-    excluded,
-    fresh,
-    line.id,
-    lines,
-    lockPauseRecord,
-    masked,
-    reference.ip,
-    view,
-  ])
+    return rows
+  }, [guard, guardCtx, biLocal, currentEntryByLine, enabled, line.id, lines, masked, reference.ip, view])
 
-  const anomalyExitRows = useMemo(
-    () =>
-      liveExitRows.filter(
-        (r) =>
-          r.state === 'missed' ||
-          r.state === 'anomaly' ||
-          r.state === 'blocked' ||
-          r.state === 'unconfirmed' ||
-          r.state === 'unverified',
-      ),
-    [liveExitRows],
+  const referenceSample = sample?.confirmed && !expired && !isValidating &&
+    guardLine?.reading.freshConfirmed ? guardLine.reading : undefined
+  const guardControls = configured && (
+    <Stack
+      direction="row"
+      spacing={0.5}
+      sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+    >
+      <MonitorToggle port={line.localPort} profileId={primary ? undefined : line.id} compact />
+      <ReferenceControl
+        line={line}
+        reference={reference}
+        sampleIp={referenceSample?.exitIp}
+        sampleLocation={referenceSample?.location || undefined}
+      />
+    </Stack>
   )
-  const firstMissedRow = useMemo(
-    () =>
-      liveExitRows.find(
-        (r) =>
-          r.state === 'missed' ||
-          r.state === 'anomaly' ||
-          r.state === 'blocked',
-      ),
-    [liveExitRows],
-  )
-  const filteredExitRows = useMemo(() => {
-    if (exitFilter === 'anomaly') return anomalyExitRows
-    if (exitFilter === 'current') {
-      return liveExitRows.filter((r) => r.lineId === line.id)
-    }
-    return liveExitRows
-  }, [anomalyExitRows, exitFilter, line.id, liveExitRows])
-  const visibleExitRows = showAllExitRows
-    ? filteredExitRows
-    : filteredExitRows.slice(0, cockpitView === 'monitor' ? 14 : 6)
 
   return (
     <section aria-label={biLocal('固定专线驾驶舱', 'Fixed IP Cockpit')}>
+      <GuardSummary
+        guard={guard}
+        selected={line.id}
+        select={select}
+        openApp={openApp}
+        check={() => void check().catch(() => {})}
+        checking={isValidating || runningPurity}
+        available={configured && usable && available}
+        masked={masked}
+        showLines={showLines}
+      />
       {lockPause && (
         <Alert
           severity="error"
@@ -2203,7 +1959,7 @@ function FixedRouteHero({
           void check().catch(() => {})
         }}
       />
-      {!lockPause && reason && (
+      {!lockPause && reason && !apps.business.misses && (
         <div className="line-note" role="status" style={{ marginTop: 0, marginBottom: 10 }}>
           <span>
             {masked && verdict.fallback
@@ -2295,33 +2051,6 @@ function FixedRouteHero({
                 : biLocal('按规则 / 独立端口保护', 'Protected via rules / port')}
             </Typography>
           )}
-          {(apps.business.misses > 0 || firstMissedRow) && (
-            <Chip
-              size="small"
-              color="error"
-              label={
-                apps.business.misses > 0
-                  ? biLocal(
-                      `${apps.business.misses} 条连接未命中`,
-                      `${apps.business.misses} Missed`,
-                    )
-                  : biLocal(
-                      `${anomalyExitRows.length} 项出口异常`,
-                      `${anomalyExitRows.length} Alert(s)`,
-                    )
-              }
-              onClick={() =>
-                firstMissedRow
-                  ? openApp({
-                      processName: firstMissedRow.processName,
-                      connectionId: firstMissedRow.connectionId,
-                      lineId: firstMissedRow.lineId,
-                    })
-                  : openApp()
-              }
-              sx={{ height: 20, fontSize: 11, cursor: 'pointer', fontWeight: 700 }}
-            />
-          )}
           {(assetExpirySummary.expiredCount > 0 ||
             assetExpirySummary.expiringCount > 0) && (
             <Chip
@@ -2364,22 +2093,6 @@ function FixedRouteHero({
               {biLocal('出口监控', 'Monitor')}
             </button>
           </div>
-          <Typography variant="caption" color="text.secondary">
-            {sample?.checkedAt
-              ? biLocal(
-                  `实测于 ${new Date(sample.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
-                  `Probed ${new Date(sample.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`,
-                )
-              : cachedPurity?.checkedAt
-                ? biLocal(
-                    `上次体检 ${new Date(cachedPurity.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-                    `Last check ${new Date(cachedPurity.checkedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
-                  )
-                : biLocal('尚未实测', 'Not probed yet')}
-          </Typography>
-          <span className="line-health" data-tone={health.tone}>
-            {health.label}
-          </span>
         </Stack>
       </div>
 
@@ -2617,7 +2330,7 @@ function FixedRouteHero({
                 size="small"
                 fullWidth
                 loading={isValidating}
-                disabled={!configured || !usable || !available}
+                disabled={!configured || !usable || !available || runningPurity}
                 onClick={() => void check().catch(() => {})}
               >
                 {sample ? biLocal('重新实测', 'Re-probe') : biLocal('实测出口 IP', 'Probe Exit IP')}
@@ -2627,7 +2340,7 @@ function FixedRouteHero({
                 size="small"
                 fullWidth
                 loading={runningPurity}
-                disabled={!configured || !usable || !available}
+                disabled={!configured || !usable || !available || isValidating}
                 onClick={() => void handleRunPurityCheck()}
               >
                 {biLocal('五项体检', 'Purity Check')}
@@ -2636,41 +2349,7 @@ function FixedRouteHero({
 
             {configured && (
               <Stack spacing={0.5}>
-                <Stack
-                  direction="row"
-                  spacing={0.5}
-                  sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
-                >
-                  <MonitorToggle
-                    port={line.localPort}
-                    profileId={primary ? undefined : line.id}
-                    compact
-                  />
-                  {(() => {
-                    const useFreshSampleForRef = Boolean(
-                      sample?.confirmed &&
-                        !expired &&
-                        (policy.state === 'primary' || !!lockPause) &&
-                        !isValidating,
-                    )
-                    return (
-                      <ReferenceControl
-                        line={line}
-                        reference={reference}
-                        sampleIp={
-                          useFreshSampleForRef
-                            ? sample!.exitIp
-                            : lockBaselinePurity?.exitIp
-                        }
-                        sampleLocation={
-                          useFreshSampleForRef
-                            ? sample!.location || undefined
-                            : lockBaselinePurity?.location
-                        }
-                      />
-                    )
-                  })()}
-                </Stack>
+                {guardControls}
                 <Button
                   size="small"
                   variant="text"
@@ -2710,198 +2389,8 @@ function FixedRouteHero({
       </div>
       )}
 
-      {/* C1 LIVE PER-APP EXIT TRUTH PANEL (Above the fold on 1280x800 / 1440x900) */}
-      <div
-        className="v2-live-exit-panel"
-        aria-label={biLocal('实时应用出口列表', 'Live Per-App Exit List')}
-      >
-        <div className="v2-live-exit-header">
-          <Stack
-            direction="row"
-            spacing={0.85}
-            useFlexGap
-            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-          >
-            <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
-              {biLocal('实时应用出口', 'Live App Exits')}
-            </Typography>
-            <Chip
-              size="small"
-              clickable
-              variant={exitFilter === 'all' ? 'filled' : 'outlined'}
-              color={exitFilter === 'all' ? 'primary' : 'default'}
-              label={biLocal(`全部 (${liveExitRows.length})`, `All (${liveExitRows.length})`)}
-              onClick={() => setExitFilter('all')}
-              sx={{ height: 22, fontSize: 11 }}
-            />
-            <Chip
-              size="small"
-              clickable
-              variant={exitFilter === 'current' ? 'filled' : 'outlined'}
-              color={exitFilter === 'current' ? 'primary' : 'default'}
-              label={biLocal(
-                `本专线 (${liveExitRows.filter((r) => r.lineId === line.id).length})`,
-                `This Line (${liveExitRows.filter((r) => r.lineId === line.id).length})`,
-              )}
-              onClick={() => setExitFilter('current')}
-              sx={{ height: 22, fontSize: 11 }}
-            />
-            <Chip
-              size="small"
-              clickable
-              variant={exitFilter === 'anomaly' ? 'filled' : 'outlined'}
-              color={
-                anomalyExitRows.length > 0
-                  ? 'error'
-                  : exitFilter === 'anomaly'
-                    ? 'primary'
-                    : 'default'
-              }
-              label={biLocal(
-                `异常 / 待核验 (${anomalyExitRows.length})`,
-                `Alerts / Unverified (${anomalyExitRows.length})`,
-              )}
-              onClick={() => setExitFilter('anomaly')}
-              sx={{ height: 22, fontSize: 11, fontWeight: anomalyExitRows.length > 0 ? 700 : 500 }}
-            />
-          </Stack>
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            {cockpitView === 'monitor' && (
-              <Button
-                size="small"
-                variant="outlined"
-                loading={isValidating}
-                disabled={!configured || !usable || !available}
-                onClick={() => void check().catch(() => {})}
-              >
-                {biLocal('实测当前出口', 'Probe Current Exit')}
-              </Button>
-            )}
-            <Button size="small" onClick={() => openApp()}>
-              {biLocal('打开应用调度 ›', 'Open App Dispatch ›')}
-            </Button>
-          </Stack>
-        </div>
-        {visibleExitRows.length > 0 ? (
-          <div className="v2-live-exit-list">
-            {visibleExitRows.map((item) => (
-              <button
-                key={item.rowKey}
-                type="button"
-                className="v2-live-exit-row"
-                data-tone={item.tone}
-                title={masked ? maskIpsInText(item.detail) : item.detail}
-                onClick={() =>
-                  openApp({
-                    processName: item.processName,
-                    connectionId: item.connectionId,
-                    lineId: item.lineId,
-                  })
-                }
-              >
-                <span className={EXIT_BADGE_CLASS[item.state]}>
-                  {item.badgeLabel}
-                </span>
-                <span className="v2-live-exit-cell">
-                  <strong>{item.appName}</strong>
-                  <small>{item.targetHost}</small>
-                </span>
-                <span className="v2-live-exit-cell v2-live-exit-hops">
-                  <strong>
-                    {biLocal('中转：', 'Transit: ')}
-                    {item.transitText}
-                    {item.vpsText !== '—' ? ` · ${item.vpsText}` : ''}
-                  </strong>
-                  <small>{item.gatewayText}</small>
-                </span>
-                <span className="v2-live-exit-cell v2-live-exit-probe">
-                  <span className="v2-live-exit-mono">{item.probeIpText}</span>
-                  <small>{item.probeMetaText}</small>
-                </span>
-                <ChevronRightRounded fontSize="small" color="action" />
-              </button>
-            ))}
-            {filteredExitRows.length >
-              (cockpitView === 'monitor' ? 14 : 6) && (
-              <Box
-                sx={{
-                  px: 1.5,
-                  py: 0.65,
-                  display: 'flex',
-                  justifyContent: 'center',
-                  borderTop: 1,
-                  borderColor: 'divider',
-                }}
-              >
-                <Button
-                  size="small"
-                  onClick={() => setShowAllExitRows((v) => !v)}
-                >
-                  {showAllExitRows
-                    ? biLocal('收起列表', 'Show Less')
-                    : biLocal(
-                        `展开全部 ${filteredExitRows.length} 条记录`,
-                        `Show All ${filteredExitRows.length} Rows`,
-                      )}
-                </Button>
-              </Box>
-            )}
-          </div>
-        ) : (
-          <Stack
-            direction="row"
-            spacing={1.5}
-            useFlexGap
-            sx={{
-              px: 1.75,
-              py: 1.5,
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-            }}
-          >
-            <Stack spacing={0.25}>
-              <Typography variant="body2" sx={{ fontWeight: 650 }}>
-                {exitFilter === 'anomaly'
-                  ? biLocal(
-                      '当前未发现未命中或出口异常连接',
-                      'No missed or abnormal app connections right now',
-                    )
-                  : biLocal('当前暂无活动应用连接', 'No active app connections yet')}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {exitFilter === 'anomaly'
-                  ? biLocal(
-                      '可切换到「全部」查看已核验或等待连接的应用。',
-                      'Switch to "All" to inspect verified or idle bound apps.',
-                    )
-                  : biLocal(
-                      '打开目标应用发起新请求后，这里会按未命中、待核验、已核验实时展示中转节点、代理网关与专线实测公网 IP。',
-                      'Once an app initiates new requests, its transit hop, proxy gateway, and probed public exit IP appear here sorted by alert priority.',
-                    )}
-              </Typography>
-            </Stack>
-            <Stack direction="row" spacing={0.75}>
-              {exitFilter !== 'all' && (
-                <Button
-                  size="small"
-                  variant="outlined"
-                  onClick={() => setExitFilter('all')}
-                >
-                  {biLocal('查看全部', 'View All')}
-                </Button>
-              )}
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={() => void navigate('/fixed-ip?tab=apps')}
-              >
-                {biLocal('绑定受保护应用', 'Bind Protected Apps')}
-              </Button>
-            </Stack>
-          </Stack>
-        )}
-      </div>
+      {cockpitView === 'monitor' && guardControls}
+      <LiveAppExits rows={liveExitRows} lineId={line.id} masked={masked} fresh={guard.fresh} openApp={openApp} />
 
       {/* V2.3 FOUR QUICK-ACTION CARDS */}
       <div

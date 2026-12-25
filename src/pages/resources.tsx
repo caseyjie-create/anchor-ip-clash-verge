@@ -40,13 +40,7 @@ import { openExternalUrl } from '@/utils/open-external-url'
 
 import './resources.scss'
 
-type CategoryFilter =
-  | 'all'
-  | 'residential'
-  | 'vps'
-  | 'airport'
-  | 'fingerprint'
-  | 'assets'
+type CategoryFilter = 'all' | 'residential' | 'vps' | 'fingerprint' | 'assets'
 
 const recommendationTags = ['稳定', '便宜', '国内友好'] as const
 
@@ -54,7 +48,6 @@ const VALID_FILTERS = new Set<CategoryFilter>([
   'all',
   'residential',
   'vps',
-  'airport',
   'fingerprint',
   'assets',
 ])
@@ -66,13 +59,18 @@ const resolveTagColor = (style: string): 'success' | 'warning' | 'primary' => {
 }
 
 const featured: Record<string, string[]> = {
-  residential: ['cliproxy'],
+  residential: ['ipdeep', 'cliproxy'],
   vps: ['racknerd', 'bandwagonhost'],
-  airport: ['wgetcloud', 'tag-internet'],
   fingerprint: ['adspower'],
 }
 const isFeatured = (group: string, id: string) =>
   featured[group]?.includes(id) ?? false
+const featuredRank = (group: string, id: string) => {
+  const list = featured[group]
+  if (!list) return 999
+  const idx = list.indexOf(id)
+  return idx >= 0 ? idx : list.length
+}
 
 const ResourcesPage = ({
   initialCategory,
@@ -99,7 +97,6 @@ const ResourcesPage = ({
     const clean = title.replace(/^[①②③]\s*/, '')
     if (id === 'residential') return bi(clean, 'Static Residential IP')
     if (id === 'vps') return bi(clean, 'Jump VPS')
-    if (id === 'airport') return bi(clean, 'Transit Subscriptions')
     if (id === 'fingerprint') return bi(clean, 'Antidetect Browsers')
     return clean
   }
@@ -263,8 +260,7 @@ const ResourcesPage = ({
     ...category,
     providers: [...category.providers].sort(
       (a, b) =>
-        Number(isFeatured(category.id, b.id)) -
-        Number(isFeatured(category.id, a.id)),
+        featuredRank(category.id, a.id) - featuredRank(category.id, b.id),
     ),
   }))
   const tagged = categories.some((category) =>
@@ -321,22 +317,19 @@ const ResourcesPage = ({
               onReturn
                 ? onReturn()
                 : void navigate(
-                    activeFilter === 'airport'
-                      ? '/profile?import=url'
-                      : activeFilter === 'fingerprint'
-                        ? '/fixed-ip?tab=multi'
-                        : activeFilter === 'vps'
-                          ? '/fixed-ip?mode=three&step=vps'
-                          : activeFilter === 'residential'
-                            ? '/fixed-ip?step=residential'
-                            : '/fixed-ip?step=airport',
+                    activeFilter === 'fingerprint'
+                      ? '/fixed-ip?tab=multi'
+                      : activeFilter === 'vps'
+                        ? '/fixed-ip?mode=three&step=vps'
+                        : activeFilter === 'residential'
+                          ? '/fixed-ip?step=residential'
+                          : '/fixed-ip?step=airport',
                   )
             }
           >
             {onReturn
               ? bi('返回继续填写', 'Back to Setup')
               : {
-                  airport: bi('导入订阅', 'Import Sub'),
                   vps: bi('填写跳板', 'Configure VPS'),
                   residential: bi('填写住宅 IP', 'Add Static IP'),
                   fingerprint: bi('去端口池批量配置', 'Open Port Pool'),
@@ -395,9 +388,8 @@ const ResourcesPage = ({
               {(
                 [
                   ['residential', bi('静态住宅 IP', 'Static IP')],
-                  ['fingerprint', bi('指纹浏览器', 'Browsers')],
-                  ['airport', bi('机场订阅', 'Subscriptions')],
                   ['vps', bi('跳板 VPS', 'Jump VPS')],
+                  ['fingerprint', bi('指纹浏览器', 'Browsers')],
                   ['assets', bi('已购资源与到期', 'My Resources')],
                 ] as const
               ).map(([category, label]) => (
@@ -453,21 +445,17 @@ const ResourcesPage = ({
                   '多账号跨境店铺与海外社媒矩阵推荐配合独立指纹浏览器；在「端口池 · 指纹浏览器」批量生成 :18101+ 端口后一键导入。',
                   'Pair antidetect browsers with Port Pool (:18101+) for isolated multi-account sessions.',
                 ),
-                airport: bi(
-                  '已有订阅可直接导入作为固定专线第一跳入口；国内访问海外住宅代理时优先选稳定低延迟节点。',
-                  'Import an existing subscription as the first-hop transit entry for your Fixed IP line.',
-                ),
                 vps: bi(
                   '仅「三跳白名单架构」或需要自建固定跳板 IP 时按需选购，小白推荐的免 VPS 模式可跳过。',
                   'Only needed for 3-hop IP-whitelist setups; skip this if you use No-VPS Two-Hop.',
                 ),
                 assets: bi(
-                  '集中管理你的静态住宅 IP、跳板 VPS 与机场订阅到期日和月度成本；到期前自动定位受影响专线与应用，服务商推荐与实际检测数据严格分离。',
+                  '集中管理你的静态住宅 IP、跳板 VPS 与自有订阅到期日和月度成本；到期前自动定位受影响专线与应用，服务商推荐与实际检测数据严格分离。',
                   'Track renewal dates and monthly costs across IPs, VPS, and subscriptions. Partner listings stay strictly separate from live probe metrics.',
                 ),
                 all: bi(
-                  '推荐先备「机场订阅 + 静态住宅 IP」即可免 VPS 快速起跳；多账号运营可按需搭配指纹浏览器，白名单住宅再加购跳板 VPS。',
-                  'Start with a subscription + static residential IP for No-VPS Two-Hop. Add antidetect browsers or a Jump VPS only if required.',
+                  '按需选择静态住宅 IP、跳板 VPS 和指纹浏览器。已有资源可直接用于配置专线。',
+                  'Browse static residential IPs, jump VPS providers and antidetect browsers, or use your existing resources to configure a line.',
                 ),
               }[activeFilter]
             }

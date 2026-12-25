@@ -9,6 +9,7 @@ import {
   indexLines,
   isExitCheck,
   isResidentialProxy,
+  predatesBinding,
 } from './connection-route'
 import { processKey } from './process-bindings'
 
@@ -191,6 +192,15 @@ export function ruleDomain(raw: string) {
   return domain.includes('.') && /^[a-z0-9.-]+$/.test(domain) ? domain : ''
 }
 
+export function boundProcesses(line: FixedIpRouteProfile) {
+  return new Set(
+    line.processNames
+      .filter((raw) => !raw.trim().replace(/^"+/, '').startsWith('#'))
+      .map(processKey)
+      .filter((name) => name && !/[,\r\n]/.test(name)),
+  )
+}
+
 export function protectionRules(
   lines: ReadonlyMap<string, FixedIpRouteProfile>,
   presets: PresetDomains,
@@ -210,13 +220,10 @@ export function protectionRules(
       leaf,
       line,
       lines,
-      processes: new Set(
-        line.processNames
-          .map(processKey)
-          .filter((name) => name && !name.startsWith('#')),
-      ),
+      processes: boundProcesses(line),
     }))
   const domains = new Map<string, string>()
+  const overrides = new Map<string, string>()
   const ranges: {
     leaf: string
     bits: number
@@ -226,7 +233,12 @@ export function protectionRules(
   for (const { line, leaf } of rules) {
     const add = (raw: string) => {
       const domain = ruleDomain(raw)
-      if (domain && !domains.has(domain)) domains.set(domain, leaf)
+      if (!domain || domains.has(domain)) return
+      if (line.id === 'main' && excluded.has(domain)) return
+      domains.set(domain, leaf)
+      // The renderer emits protected children and extra-line exact claims before bypass rules.
+      if (excluded.size && matchSensitiveFamily(domain, excluded))
+        overrides.set(domain, leaf)
     }
     line.customDomains?.forEach(add)
     for (const id of line.presetIds ?? []) {
@@ -283,27 +295,26 @@ export function protectionRules(
   // undefined means outside the configured scope. null means scope is unknown.
   return (conn: IConnectionsItem) => {
     const meta = conn.metadata
-    const host = meta.host ?? ''
     const port = connectionPort(meta)
     if (port)
       return rules.find((r) => String(r.line.localPort) === port) ?? null
-    if (matchSensitiveFamily(host, excluded)) return
     const proc = processKey(meta.process || meta.processPath || '')
     const bound = rules.find((r) => r.processes.has(proc))
     if (bound) return bound
-    let leaf = matchSensitiveFamily(host, domains)
+    if (!complete && !presets.size) return null
+    const host = (meta.host ?? '').trim().replace(/^\[|\]$|\.$/g, '')
+    const literal = ipv4.isValidAddress(host) || ipv6.isValidAddress(host)
+    if (!literal && excluded.size && matchSensitiveFamily(host, excluded)) {
+      const override = matchSensitiveFamily(host, overrides)
+      return override ? rules.find((r) => r.leaf === override) : undefined
+    }
+    let leaf = literal ? null : matchSensitiveFamily(host, domains)
     if (!leaf && ranges.length) {
       const ip = meta.destinationIP || host
       leaf = ranges.find((r) => r.includes(ip))?.leaf ?? null
     }
     if (leaf) return rules.find((r) => r.leaf === leaf)
-    if (
-      !complete ||
-      !host ||
-      ipv4.isValidAddress(host) ||
-      ipv6.isValidAddress(host)
-    )
-      return null
+    if (!complete || !host || literal) return null
   }
 }
 
@@ -329,6 +340,7 @@ export const auditSensitiveConnections = (
   for (const conn of connections) {
     if (conn.metadata?.type === 'Inner' || isExitCheck(conn.metadata)) continue
     const match = expected?.(conn)
+    if (match && predatesBinding(conn, match.line.id)) continue
     const host = (conn.metadata?.host || conn.metadata?.destinationIP || '')
       .trim()
       .toLowerCase()

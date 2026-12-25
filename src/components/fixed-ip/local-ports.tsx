@@ -17,8 +17,8 @@ import {
   Typography,
 } from '@mui/material'
 import { writeText } from '@tauri-apps/plugin-clipboard-manager'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import useSWR, { useSWRConfig } from 'swr'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 
 import { useRoutePrivacy } from '@/components/home/use-route-privacy'
 import { bi, useBi } from '@/services/anchor-i18n'
@@ -31,6 +31,11 @@ import {
   type HopEndpoint,
 } from '@/services/cmds'
 import { errorDetail, showNotice } from '@/services/notice-service'
+import {
+  useGuardProbes,
+  usePublishGuardBaseline,
+  usePublishGuardProbe,
+} from '@/store/guard-probes'
 import { configuredLines, isLineConfigured } from '@/utils/connection-route'
 
 import { recordExitIpObservation } from './exit-drift-history'
@@ -50,6 +55,7 @@ import {
   useExitTarget,
 } from './line-status'
 import { formatCopiedEndpointNotice } from './port-pool-report'
+import { readExitReferenceIp } from './use-exit-reference'
 import {
   clearLockEnforcementFailure,
   LOCK_PAUSES_SWR_KEY,
@@ -61,8 +67,8 @@ import {
 
 type Line = { port?: number; profileId?: string }
 
-const monitorKey = (profileId?: string, port?: number) =>
-  'anchor_ip_monitor_' + JSON.stringify([profileId ?? null, port ?? null])
+const monitorKey = (profileId?: string) =>
+  'anchor_ip_monitor_line_' + JSON.stringify(profileId ?? 'main')
 
 const baselineKey = (
   profileId?: string,
@@ -85,25 +91,37 @@ const randomSecret = (len = 12) => {
   return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
 }
 
-const useMonitor = (profileId?: string, port?: number) => {
-  const key = monitorKey(profileId, port)
-  return useSWR(key, () => localStorage.getItem(key) === 'on', {
-    revalidateOnFocus: false,
-  })
-}
-
-const isLineActivelyMonitored = (
-  profileId: string | undefined,
-  port: number | undefined,
-  exitLockMode?: ExitLockMode,
-) => {
-  if ((exitLockMode ?? 'alertOnly') !== 'alertOnly') return true
+const readMonitorEnabled = (profileId?: string) => {
   try {
-    return localStorage.getItem(monitorKey(profileId, port)) === 'on'
+    const saved = localStorage.getItem(monitorKey(profileId))
+    if (saved !== null) return saved === 'on'
+    // An opt-out from a previous port still applies to the same line.
+    const prefix = 'anchor_ip_monitor_[' + JSON.stringify(profileId ?? null) + ','
+    return !Object.keys(localStorage).some(
+      (key) => key.startsWith(prefix) && localStorage.getItem(key) === 'off',
+    )
   } catch {
     return false
   }
 }
+
+const useMonitor = (profileId?: string) =>
+  useSWR(monitorKey(profileId), () => readMonitorEnabled(profileId), {
+    revalidateOnFocus: false,
+  })
+
+const readMonitorBaseline = (savedKey: string) => {
+  try {
+    return localStorage.getItem(savedKey)
+  } catch {
+    return null
+  }
+}
+
+const isLineActivelyMonitored = (
+  profileId: string | undefined,
+  exitLockMode?: ExitLockMode,
+) => (exitLockMode ?? 'alertOnly') !== 'alertOnly' || readMonitorEnabled(profileId)
 
 type UnverifiedBannerInfo = {
   lineId: string
@@ -112,78 +130,107 @@ type UnverifiedBannerInfo = {
   stamp: string
 }
 
-const ExitMonitor = ({
-  port,
-  profileId,
-  name,
-  residential,
-  exitLockMode,
-  lockedExitIp,
-  lockedExitRegion,
-  recheckEpoch,
-  onUnverifiedChange,
-  suppressInlineUnverified,
-}: Line & {
-  name: string
-  residential: Pick<HopEndpoint, 'server' | 'port' | 'username'>
-  exitLockMode?: ExitLockMode
-  lockedExitIp?: string
-  lockedExitRegion?: string
-  recheckEpoch: number
+type MonitorProps = {
+  line: FixedIpRouteProfile
   onUnverifiedChange: (lineId: string, info: UnverifiedBannerInfo | null) => void
   suppressInlineUnverified: boolean
+}
+
+type SampleKey = ReturnType<typeof useExitTarget>['key']
+
+// SWR applies revalidateOnMount only on the initial mount. A new path gets a
+// new poller so transient keys during a transit switch never start a request.
+const ExitProbePoller = ({
+  sampleKey,
+  interval,
+}: {
+  sampleKey: NonNullable<SampleKey>
+  interval: number
 }) => {
-  const { data: enabled } = useMonitor(profileId, port)
+  useSWR(
+    sampleKey,
+    ([, , port, , outbound, revision, entry]) =>
+      sampleExit(port, outbound, revision, undefined, entry),
+    {
+      refreshInterval: interval,
+      refreshWhenHidden: true,
+      revalidateOnMount: false,
+      revalidateOnReconnect: false,
+      revalidateOnFocus: false,
+    },
+  )
+  return null
+}
+
+const ExitMonitor = ({
+  line,
+  networkChangeAt,
+  onUnverifiedChange,
+  suppressInlineUnverified,
+}: MonitorProps & { networkChangeAt: number }) => {
+  const { id: lineId, localPort: port, residential, exitLockMode } = line
+  const profileId = lineId === 'main' ? undefined : lineId
+  const { data: enabled } = useMonitor(profileId)
   const { key: sampleKey } = useExitTarget({ port, profileId })
   const savedKey = baselineKey(profileId, port, residential)
   const lockActive = (exitLockMode ?? 'alertOnly') !== 'alertOnly'
   const active = Boolean(enabled || lockActive)
-  const lineId = profileId ?? 'main'
   useEffect(() => {
-    if (!active) onUnverifiedChange(lineId, null)
-  }, [active, lineId, onUnverifiedChange])
+    if (!lockActive) clearLockEnforcementFailure(lineId)
+  }, [lineId, lockActive])
+  const pollKey = active ? sampleKey : null
+  const path = unstable_serialize(pollKey)
+  const activatedAt = useMemo(() => (path ? Date.now() : 0), [path])
+  const [manualCheckAt, setManualCheckAt] = useState(0)
+  const recheckAt = Math.max(activatedAt, networkChangeAt, manualCheckAt)
+  const probe = usePublishGuardProbe(lineId, sampleKey, active, recheckAt)
+  const retryDelay =
+    probe.failures === 1 ? 15_000 : probe.failures === 2 ? 30_000 : 300_000
+
   return active ? (
-    <ActiveMonitor
-      key={savedKey}
-      savedKey={savedKey}
-      profileId={profileId}
-      port={port}
-      sampleKey={sampleKey}
-      name={name}
-      exitLockMode={exitLockMode}
-      lockedExitIp={lockedExitIp}
-      lockedExitRegion={lockedExitRegion}
-      recheckEpoch={recheckEpoch}
-      onUnverifiedChange={onUnverifiedChange}
-      suppressInlineUnverified={suppressInlineUnverified}
-    />
+    <>
+      {pollKey && (
+        <ExitProbePoller
+          key={path}
+          sampleKey={pollKey}
+          interval={recheckAt > (probe.result?.startedAt ?? 0) ? 500 : retryDelay}
+        />
+      )}
+      <ActiveMonitor
+        key={savedKey}
+        savedKey={savedKey}
+        line={line}
+        sampleKey={sampleKey}
+        probe={probe}
+        recheck={() => setManualCheckAt(Date.now())}
+        onUnverifiedChange={onUnverifiedChange}
+        suppressInlineUnverified={suppressInlineUnverified}
+      />
+    </>
   ) : null
 }
 
 const ActiveMonitor = ({
   savedKey,
-  profileId,
-  port,
+  line,
   sampleKey,
-  name,
-  exitLockMode,
-  lockedExitIp,
-  lockedExitRegion,
-  recheckEpoch,
+  probe,
+  recheck,
   onUnverifiedChange,
   suppressInlineUnverified,
-}: Line & {
+}: MonitorProps & {
   savedKey: string
-  name: string
-  sampleKey: ReturnType<typeof useExitTarget>['key']
-  exitLockMode?: ExitLockMode
-  lockedExitIp?: string
-  lockedExitRegion?: string
-  recheckEpoch: number
-  onUnverifiedChange: (lineId: string, info: UnverifiedBannerInfo | null) => void
-  suppressInlineUnverified: boolean
+  sampleKey: SampleKey
+  probe: ReturnType<typeof usePublishGuardProbe>
+  recheck: () => void
 }) => {
-  const lineId = profileId ?? 'main'
+  const {
+    id: lineId,
+    name,
+    exitLockMode,
+    lockedExitIp,
+    lockedExitRegion,
+  } = line
   const biLocal = useBi()
   const { masked } = useRoutePrivacy()
   const { mutate: globalMutate } = useSWRConfig()
@@ -191,75 +238,43 @@ const ActiveMonitor = ({
   const sharedEnforcementFailures = useLockEnforcementFailures()
   const activePause = pausesByLine.get(lineId)
   const sharedEnforcementError = sharedEnforcementFailures[lineId] ?? null
-  const [baseline, setBaseline] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(savedKey)
-    } catch {
-      return null
-    }
-  })
-  const [dismissedChange, setDismissedChange] = useState<string>()
-  const [dismissedError, setDismissedError] = useState<{
-    error: unknown
-    checkedAt?: number
-  }>()
+  const [acceptedBaseline, setAcceptedBaseline] = useState<string>()
   const [confirmingNewExit, setConfirmingNewExit] = useState(false)
-  const [enforcementError, setEnforcementError] = useState<{
-    reason: string
-    retryCount: number
-    evalKey: string
-  } | null>(null)
   const [retryingPause, setRetryingPause] = useState(false)
   const lastSucceededSigRef = useRef<string>('')
   const inFlightSigRef = useRef<string>('')
-  const prevEpochRef = useRef(recheckEpoch)
   const mountedRef = useRef(true)
   const retryTimerRef = useRef<number | undefined>(undefined)
   const prevObservedHealthIpRef = useRef<string | null>(null)
   const lastRecordedObsRef = useRef<string>('')
 
+  // A late rejected IPC call must not queue another pause after recovery.
+  const cancelPauseRetry = useCallback(() => {
+    if (inFlightSigRef.current.startsWith('pause:')) inFlightSigRef.current = ''
+    if (retryTimerRef.current !== undefined) {
+      window.clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = undefined
+    }
+  }, [])
+
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      if (retryTimerRef.current !== undefined) {
-        window.clearTimeout(retryTimerRef.current)
-        retryTimerRef.current = undefined
-      }
+      cancelPauseRetry()
     }
-  }, [])
+  }, [cancelPauseRetry, exitLockMode, lockedExitIp, lockedExitRegion])
 
-  const {
-    data: result,
-    isValidating,
-    mutate: recheck,
-  } = useSWR(
-    sampleKey,
-    sampleKey
-      ? () =>
-          sampleExit(port, sampleKey[4], sampleKey[5], undefined, sampleKey[6])
-      : null,
-    {
-      refreshInterval: 300000,
-      refreshWhenHidden: true,
-      errorRetryInterval: 300000,
-      errorRetryCount: Infinity,
-      revalidateOnReconnect: true,
-      revalidateOnFocus: false,
-    },
-  )
-
-  useEffect(() => {
-    if (recheckEpoch === prevEpochRef.current) return
-    prevEpochRef.current = recheckEpoch
-    if (sampleKey) {
-      void recheck()
-    }
-  }, [recheck, recheckEpoch, sampleKey])
-
+  const { result, checking: isValidating, failures } = probe
   const error = result && 'error' in result ? result.error : undefined
   const data = result && 'exitIp' in result ? result : undefined
-  const effectiveBaseline = lockedExitIp || baseline || (data?.confirmed ? data.exitIp : null)
+  const pinnedIp = lockedExitIp?.trim() || readExitReferenceIp(line)?.trim()
+  const observedBaseline = acceptedBaseline || readMonitorBaseline(savedKey)
+  const effectiveBaseline = pinnedIp || observedBaseline
+  usePublishGuardBaseline(
+    lineId,
+    pinnedIp ? null : observedBaseline || (data?.confirmed ? data.exitIp : null),
+  )
   const change =
     data?.confirmed && effectiveBaseline && effectiveBaseline !== data.exitIp
       ? { from: effectiveBaseline, to: data.exitIp }
@@ -292,7 +307,7 @@ const ActiveMonitor = ({
     const lockEval = evaluateExitLock(
       { exitLockMode, lockedExitIp, lockedExitRegion },
       result,
-      baseline,
+      effectiveBaseline,
     )
     const alreadyPausedForViolation =
       lockEval.violated &&
@@ -335,7 +350,6 @@ const ActiveMonitor = ({
     exitLockMode,
     lockedExitIp,
     lockedExitRegion,
-    baseline,
     effectiveBaseline,
   ])
 
@@ -345,7 +359,8 @@ const ActiveMonitor = ({
     }
     if (error || !data?.confirmed) return
     const obsStamp = `${data.checkedAt ?? 0}:${data.exitIp}`
-    if (lastRecordedObsRef.current !== obsStamp) {
+    // Dedicated line diagnostics already record the observation before publishing.
+    if (!data.probeId?.startsWith('diag:') && lastRecordedObsRef.current !== obsStamp) {
       lastRecordedObsRef.current = obsStamp
       recordExitIpObservation(
         lineId,
@@ -353,11 +368,9 @@ const ActiveMonitor = ({
         data.location ?? undefined,
       )
     }
-    if (!baseline) {
+    if (!effectiveBaseline) {
       try {
-        if (!localStorage.getItem(savedKey)) {
-          localStorage.setItem(savedKey, data.exitIp)
-        }
+        localStorage.setItem(savedKey, data.exitIp)
       } catch {
         // Ignore storage write errors.
       }
@@ -366,7 +379,7 @@ const ActiveMonitor = ({
     const evaluation = evaluateExitLock(
       { exitLockMode, lockedExitIp, lockedExitRegion },
       data,
-      baseline,
+      effectiveBaseline,
     )
 
     if (evaluation.violated) {
@@ -376,6 +389,7 @@ const ActiveMonitor = ({
         activePause?.observedIp === evaluation.observedIp &&
         (activePause?.observedRegion ?? undefined) === evaluation.observedRegion
       if (alreadyPausedSame) {
+        cancelPauseRetry()
         return
       }
       const attemptKey = `${sig}:${sampleStamp}`
@@ -387,6 +401,7 @@ const ActiveMonitor = ({
         lastSucceededSigRef.current !== sig &&
         inFlightSigRef.current !== attemptKey
       ) {
+        cancelPauseRetry()
         const executePause = (attempt: number) => {
           if (!mountedRef.current) return
           inFlightSigRef.current = attemptKey
@@ -405,7 +420,6 @@ const ActiveMonitor = ({
               if (inFlightSigRef.current === attemptKey) {
                 inFlightSigRef.current = ''
               }
-              setEnforcementError(null)
               recordLineHealthSample(lineId, {
                 probeId,
                 ts: data.checkedAt,
@@ -423,19 +437,13 @@ const ActiveMonitor = ({
               )
             })
             .catch((err) => {
-              if (!mountedRef.current) return
+              if (!mountedRef.current || inFlightSigRef.current !== attemptKey)
+                return
               if (lastSucceededSigRef.current === sig) {
                 lastSucceededSigRef.current = ''
               }
-              if (inFlightSigRef.current === attemptKey) {
-                inFlightSigRef.current = ''
-              }
+              inFlightSigRef.current = ''
               const msg = errorDetail(err)
-              setEnforcementError({
-                reason: msg,
-                retryCount: attempt,
-                evalKey: sig,
-              })
               reportLockEnforcementFailure({
                 profileId: lineId,
                 reason: msg,
@@ -477,8 +485,8 @@ const ActiveMonitor = ({
         }
         executePause(0)
       }
-    } else {
-      clearLockEnforcementFailure(lineId)
+    } else if (evaluation.status === 'compliant') {
+      cancelPauseRetry()
       if (activePause && canAutoResumeLock(evaluation, data, activePause)) {
         const sig = `resume:${lineId}:${activePause.pausedAt}:${data.checkedAt}:${data.exitIp}`
         if (lastSucceededSigRef.current !== sig && inFlightSigRef.current !== sig) {
@@ -494,7 +502,6 @@ const ActiveMonitor = ({
               if (inFlightSigRef.current === sig) {
                 inFlightSigRef.current = ''
               }
-              setEnforcementError(null)
               showNotice.success(
                 bi(
                   `「${name}」实测出口已恢复一致，专线已自动解除暂停`,
@@ -511,16 +518,10 @@ const ActiveMonitor = ({
         }
       }
     }
-
-    return () => {
-      if (retryTimerRef.current !== undefined) {
-        window.clearTimeout(retryTimerRef.current)
-        retryTimerRef.current = undefined
-      }
-    }
   }, [
     activePause,
-    baseline,
+    cancelPauseRetry,
+    effectiveBaseline,
     data,
     error,
     exitLockMode,
@@ -574,8 +575,7 @@ const ActiveMonitor = ({
     } catch {
       // Ignore storage write errors.
     }
-    setBaseline(newIp)
-    setDismissedChange(undefined)
+    setAcceptedBaseline(newIp)
   }
 
   const handleRetryPause = async () => {
@@ -583,18 +583,17 @@ const ActiveMonitor = ({
     const evaluation = evaluateExitLock(
       { exitLockMode, lockedExitIp, lockedExitRegion },
       data,
-      baseline,
+      effectiveBaseline,
     )
-    if (!evaluation.violated) {
-      setEnforcementError(null)
-      clearLockEnforcementFailure(lineId)
-      return
-    }
+    if (!evaluation.violated || inFlightSigRef.current) return
     const probeId =
       'probeId' in data && typeof data.probeId === 'string'
         ? data.probeId
         : `mon:ok:${lineId}:${data.checkedAt ?? 0}:${data.exitIp}`
     const sig = `pause:${lineId}:${evaluation.observedIp}:${evaluation.observedRegion ?? ''}`
+    const attemptKey = `${sig}:manual:${data.checkedAt}`
+    cancelPauseRetry()
+    inFlightSigRef.current = attemptKey
     setRetryingPause(true)
     try {
       await updateFixedIpLockPause({
@@ -607,7 +606,6 @@ const ActiveMonitor = ({
         observedRegion: evaluation.observedRegion,
       })
       lastSucceededSigRef.current = sig
-      setEnforcementError(null)
       recordLineHealthSample(lineId, {
         probeId,
         ts: data.checkedAt,
@@ -624,13 +622,9 @@ const ActiveMonitor = ({
         ),
       )
     } catch (err) {
+      if (!mountedRef.current || inFlightSigRef.current !== attemptKey) return
       const msg = errorDetail(err)
-      const nextRetry = (enforcementError?.retryCount ?? 0) + 1
-      setEnforcementError({
-        reason: msg,
-        retryCount: nextRetry,
-        evalKey: sig,
-      })
+      const nextRetry = (sharedEnforcementError?.retryCount ?? 0) + 1
       reportLockEnforcementFailure({
         profileId: lineId,
         reason: msg,
@@ -655,6 +649,7 @@ const ActiveMonitor = ({
         bi(`阻断仍未生效：${msg}`, `Pause still not applied: ${msg}`),
       )
     } finally {
+      if (inFlightSigRef.current === attemptKey) inFlightSigRef.current = ''
       setRetryingPause(false)
     }
   }
@@ -664,51 +659,26 @@ const ActiveMonitor = ({
       ? evaluateExitLock(
           { exitLockMode, lockedExitIp, lockedExitRegion },
           data,
-          baseline,
+          effectiveBaseline,
         )
       : null
-  const combinedEnforcementError = enforcementError ?? sharedEnforcementError
+  const verifiedRecovery =
+    !!sharedEnforcementError &&
+    liveLockEval?.status === 'compliant' &&
+    (data?.startedAt ?? 0) >= sharedEnforcementError.failedAt
+  useEffect(() => {
+    if (verifiedRecovery) clearLockEnforcementFailure(lineId)
+  }, [lineId, verifiedRecovery])
   const activeEnforcementError =
-    combinedEnforcementError &&
-    !activePause &&
-    (exitLockMode ?? 'alertOnly') !== 'alertOnly' &&
-    (!liveLockEval ||
-      (liveLockEval.violated &&
-        combinedEnforcementError.evalKey ===
-          `pause:${lineId}:${liveLockEval.observedIp}:${liveLockEval.observedRegion ?? ''}`))
-      ? combinedEnforcementError
+    !activePause && (exitLockMode ?? 'alertOnly') !== 'alertOnly' && !verifiedRecovery
+      ? sharedEnforcementError
       : null
 
-  const errorDismissed =
-    !!error &&
-    dismissedError?.error === error &&
-    dismissedError?.checkedAt === result?.checkedAt
-
-  useEffect(() => {
-    if (!activeEnforcementError && !activePause && error && !errorDismissed) {
-      onUnverifiedChange(lineId, {
-        lineId,
-        name,
-        port,
-        stamp: `${result?.checkedAt ?? 0}:${String(error)}`,
-      })
-    } else {
-      onUnverifiedChange(lineId, null)
-    }
-    return () => onUnverifiedChange(lineId, null)
-  }, [
-    activeEnforcementError,
-    activePause,
-    error,
-    errorDismissed,
-    lineId,
-    name,
-    onUnverifiedChange,
-    port,
-    result?.checkedAt,
-  ])
-
   if (activeEnforcementError) {
+    const canRetryPause =
+      liveLockEval?.violated &&
+      activeEnforcementError.evalKey ===
+        `pause:${lineId}:${liveLockEval.observedIp}:${liveLockEval.observedRegion ?? ''}`
     return (
       <Alert
         severity="error"
@@ -718,12 +688,14 @@ const ActiveMonitor = ({
             size="small"
             color="inherit"
             variant="outlined"
-            disabled={retryingPause}
-            onClick={() => void handleRetryPause()}
+            disabled={retryingPause || (!canRetryPause && (!sampleKey || isValidating))}
+            onClick={canRetryPause ? () => void handleRetryPause() : recheck}
           >
             {retryingPause
               ? biLocal('正在重试…', 'Retrying…')
-              : biLocal('立即重试阻断', 'Retry Pause Now')}
+              : canRetryPause
+                ? biLocal('立即重试阻断', 'Retry Pause Now')
+                : biLocal('重新检测', 'Re-probe')}
           </Button>
         }
       >
@@ -746,8 +718,8 @@ const ActiveMonitor = ({
               <Button
                 size="small"
                 color="inherit"
-                disabled={isValidating}
-                onClick={() => void recheck()}
+                disabled={!sampleKey || isValidating}
+                onClick={recheck}
               >
                 {biLocal('重新检测', 'Re-probe')}
               </Button>
@@ -794,42 +766,75 @@ const ActiveMonitor = ({
           masked={masked}
           onClose={() => setSwapResumeOpen(false)}
           onResumed={() => {
-            setDismissedChange(undefined)
             void globalMutate(LOCK_PAUSES_SWR_KEY)
-            void recheck()
+            recheck()
           }}
         />
       </>
     )
   }
 
-  if (error ? errorDismissed || suppressInlineUnverified : !change || dismissedChange === changeId)
-    return null
+  if (!result || (!change && (failures < 3 || data?.confirmed))) return null
+  return (
+    <MonitorWarning
+      key={changeId ?? 'unverified'}
+      line={line}
+      change={change}
+      onAccept={
+        change && !pinnedIp && (exitLockMode ?? 'alertOnly') === 'alertOnly'
+          ? acceptNewBaseline
+          : undefined
+      }
+      onUnverifiedChange={onUnverifiedChange}
+      suppressInlineUnverified={suppressInlineUnverified}
+    />
+  )
+}
+
+const MonitorWarning = ({
+  line,
+  change,
+  onAccept,
+  onUnverifiedChange,
+  suppressInlineUnverified,
+}: MonitorProps & {
+  change?: { from: string; to: string }
+  onAccept?: () => void
+}) => {
+  const biLocal = useBi()
+  const { masked } = useRoutePrivacy()
+  const { id: lineId, localPort: port, name } = line
+  const [dismissed, setDismissed] = useState(false)
+  const warningId = useId()
+  const unverified = !change
+  useEffect(() => {
+    if (!unverified || dismissed) return
+    onUnverifiedChange(lineId, { lineId, name, port, stamp: warningId })
+    return () => onUnverifiedChange(lineId, null)
+  }, [dismissed, lineId, name, onUnverifiedChange, port, warningId, unverified])
+
+  if (dismissed || (unverified && suppressInlineUnverified)) return null
   return (
     <Alert
       severity="warning"
       sx={{ py: 0 }}
       action={
-        change ? (
-          <Button size="small" color="inherit" onClick={() => void acceptNewBaseline()}>
-            {biLocal('设为新基准', 'Set as New Baseline')}
+        onAccept ? (
+          <Button size="small" color="inherit" onClick={onAccept}>
+            {biLocal('更新监控对比 IP', 'Update Monitor Baseline')}
           </Button>
         ) : undefined
       }
-      onClose={() =>
-        error
-          ? setDismissedError({ error, checkedAt: result?.checkedAt })
-          : setDismissedChange(changeId)
-      }
+      onClose={() => setDismissed(true)}
     >
       {name} ·{' '}
       {masked
         ? biLocal('指定线路', 'Dedicated line')
         : (port ?? biLocal('指定线路', 'Dedicated line'))}{' '}
-      {error
+      {unverified
         ? biLocal(
-            '本次出口无法核实，请重新实测',
-            'Could not verify exit in this check; please re-probe',
+            '连续多次无法双源核实出口，请检查网络并重新实测',
+            'Repeated checks could not confirm the exit with two sources. Check the network and retry.',
           )
         : masked
           ? biLocal('出口已变更', 'Exit IP changed')
@@ -850,7 +855,7 @@ export const ExitMonitors = () => {
   const biLocal = useBi()
   const { data } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const { masked } = useRoutePrivacy()
-  const [recheckEpoch, setRecheckEpoch] = useState(0)
+  const [networkChangeAt, setNetworkChangeAt] = useState(0)
   const [unverifiedMap, setUnverifiedMap] = useState<
     Record<string, UnverifiedBannerInfo>
   >({})
@@ -886,6 +891,7 @@ export const ExitMonitors = () => {
   useEffect(() => {
     if (!data?.enabled) return
     const scheduleRecheck = (triggerLabel: string) => {
+      const triggeredAt = Date.now()
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current)
       }
@@ -894,7 +900,7 @@ export const ExitMonitors = () => {
         let monitoredCount = 0
         if (
           isLineConfigured(data) &&
-          isLineActivelyMonitored(undefined, data.localPort, data.exitLockMode)
+          isLineActivelyMonitored(undefined, data.exitLockMode)
         ) {
           monitoredCount++
         }
@@ -902,13 +908,13 @@ export const ExitMonitors = () => {
           if (
             p.enabled &&
             isLineConfigured(p) &&
-            isLineActivelyMonitored(p.id, p.localPort, p.exitLockMode)
+            isLineActivelyMonitored(p.id, p.exitLockMode)
           ) {
             monitoredCount++
           }
         }
         if (monitoredCount === 0) return
-        setRecheckEpoch((n) => n + 1)
+        setNetworkChangeAt(triggeredAt)
         showNotice.info(
           bi(
             `${triggerLabel}，正在自动复检 ${monitoredCount} 条固定专线出口`,
@@ -984,13 +990,13 @@ export const ExitMonitors = () => {
           onClose={() => setDismissedMergedSig(mergedSig)}
         >
           {biLocal(
-            `${unverifiedList.length} 条专线本次出口无法核实（${unverifiedList
+            `${unverifiedList.length} 条专线连续多次无法双源核实出口（${unverifiedList
               .slice(0, 3)
               .map((item) =>
                 masked || !item.port ? item.name : `${item.name} · ${item.port}`,
               )
               .join('、')}${unverifiedList.length > 3 ? ' 等' : ''}），请检查网络后重新实测`,
-            `${unverifiedList.length} line(s) could not be verified (${unverifiedList
+            `Repeated checks could not verify ${unverifiedList.length} line(s) with two sources (${unverifiedList
               .slice(0, 3)
               .map((item) =>
                 masked || !item.port ? item.name : `${item.name} · ${item.port}`,
@@ -999,34 +1005,14 @@ export const ExitMonitors = () => {
           )}
         </Alert>
       )}
-      {isLineConfigured(data) && (
-        <ExitMonitor
-          port={data.localPort}
-          name={biLocal('主专线', 'Primary Line')}
-          residential={data.residential}
-          exitLockMode={data.exitLockMode}
-          lockedExitIp={data.lockedExitIp}
-          lockedExitRegion={data.lockedExitRegion}
-          recheckEpoch={recheckEpoch}
-          onUnverifiedChange={handleUnverifiedChange}
-          suppressInlineUnverified={mergeUnverified}
-          key={monitorKey(undefined, data.localPort)}
-        />
-      )}
-      {data.extraProfiles.map(
-        (p) =>
-          p.enabled &&
-          isLineConfigured(p) && (
+      {configuredLines(data).map(
+        (line) =>
+          line.enabled &&
+          isLineConfigured(line) && (
             <ExitMonitor
-              key={monitorKey(p.id, p.localPort)}
-              profileId={p.id}
-              port={p.localPort}
-              name={p.name}
-              residential={p.residential}
-              exitLockMode={p.exitLockMode}
-              lockedExitIp={p.lockedExitIp}
-              lockedExitRegion={p.lockedExitRegion}
-              recheckEpoch={recheckEpoch}
+              key={line.id}
+              line={line}
+              networkChangeAt={networkChangeAt}
               onUnverifiedChange={handleUnverifiedChange}
               suppressInlineUnverified={mergeUnverified}
             />
@@ -1042,7 +1028,7 @@ export function MonitorToggle({
   compact,
 }: Line & { compact?: boolean }) {
   const biLocal = useBi()
-  const { data: enabled, mutate: toggle } = useMonitor(profileId, port)
+  const { data: enabled, mutate: toggle } = useMonitor(profileId)
   const { blocked } = useExitTarget({ port, profileId })
   const { data: config } = useSWR('getFixedIpConfig', getFixedIpConfig)
   const line = profileId
@@ -1050,18 +1036,25 @@ export function MonitorToggle({
     : config
   const residential = line?.residential
   const lockActive = (line?.exitLockMode ?? 'alertOnly') !== 'alertOnly'
+  const preference = enabled
+    ? biLocal('开启', 'on')
+    : biLocal('关闭', 'off')
+  const description = biLocal(
+    '启动、切换中转、网络恢复、唤醒及每 5 分钟通过此专线访问外部 IP 查询服务。未获双源确认时最多快速重试两次。',
+    'Queries external IP services through this line at startup, after transit changes, on reconnect or wake, and every 5 minutes. Retries up to twice if two sources cannot confirm the result.',
+  )
   return (
     <FormControlLabel
       control={
         <Checkbox
           size="small"
           checked={lockActive || !!enabled}
-          disabled={lockActive || (blocked && !enabled)}
+          disabled={lockActive || enabled === undefined}
           onChange={(_, checked) => {
             if (lockActive) return
             try {
               localStorage.setItem(
-                monitorKey(profileId, port),
+                monitorKey(profileId),
                 checked ? 'on' : 'off',
               )
               if (!checked)
@@ -1079,31 +1072,32 @@ export function MonitorToggle({
       }
       sx={{ '.MuiFormControlLabel-label': { fontSize: 13 } }}
       title={
-        lockActive
+        description + ' ' +
+        (lockActive
           ? biLocal(
-              '已开启出口锁定（精确 IP / 地区锁定），系统会在每 5 分钟及网络恢复/唤醒时自动核对出口。切回「仅提醒」后可关闭自动检测。',
-              'Exit lock (Exact IP / Region Lock) is active. Automatically verifies exits every 5 minutes and on network recovery or wake. Switch back to Alert Only to disable.',
+              `锁定期间始终检测。切回「仅提醒」后恢复当前选择（${preference}）。`,
+              `Checking is required while locked. Alert Only restores your preference (${preference}).`,
             )
           : biLocal(
-              '开启后立即、切换中转后及每 5 分钟通过多个查询服务核对公网 IP。本机仅保留上次 IP 用于比较，关闭监控后清除。',
-              'Verifies public IP via multiple sources immediately, after transit changes, and every 5 minutes. Only the previous IP is kept locally for comparison and cleared when disabled.',
-            )
+              `当前选择为${preference}，仅对此专线生效。`,
+              `Your preference is ${preference} for this line only.`,
+            ))
       }
       label={
-        blocked
-          ? biLocal('入口受阻，监控暂停', 'Transit blocked, monitoring paused')
+        blocked && (lockActive || enabled)
+          ? biLocal('入口受阻，自动检测暂停', 'Transit blocked, auto-check paused')
           : lockActive
             ? compact
-              ? biLocal('锁定期间自动检测', 'Auto-probe while locked')
+              ? biLocal('锁定中 · 每 5 分钟核验出口', 'Locked · IP check every 5 min')
               : biLocal(
-                  '锁定期间自动每 5 分钟及切网核对公网 IP',
-                  'Auto-verify exit every 5 min and on network change while locked',
+                  '锁定期间每 5 分钟通过外部服务核对公网 IP',
+                  'Check public IP with external services every 5 min while locked',
                 )
             : compact
-              ? biLocal('每 5 分钟自动检测', 'Auto-probe every 5 min')
+              ? biLocal('每 5 分钟自动核验出口', 'Auto-check IP every 5 min')
               : biLocal(
-                  '每 5 分钟通过此专线查询公网 IP，变化时提醒',
-                  'Probe public IP via this line every 5 min and alert on drift',
+                  '每 5 分钟通过此专线访问外部 IP 查询服务，变化时提醒',
+                  'Check public IP with external services via this line every 5 min and alert on changes',
                 )
       }
     />
@@ -1122,36 +1116,44 @@ const ExitControls = ({ port, profileId }: Line) => {
   } = useExitSample({ port, profileId })
   const expired = useSampleExpired(data?.checkedAt)
   const { masked } = useRoutePrivacy()
+  const lineId = profileId ?? 'main'
+  const guard = useGuardProbes().get(lineId)
+  const retrying = guard?.active && guard.failures > 0 && guard.failures < 3
+  const checking = isValidating || (guard?.active && guard.checking)
+  const progress = checking
+    ? biLocal('正在核验出口…', 'Checking exit…')
+    : retrying
+      ? biLocal(
+          '出口暂未核实，将自动重试',
+          'Exit unconfirmed. Retrying automatically.',
+        )
+      : null
 
-  const lastExitCtrlObsRef = useRef<string>('')
-  useEffect(() => {
-    if (data?.confirmed) {
-      const obsKey = `${data.checkedAt ?? 0}:${data.exitIp}`
-      if (lastExitCtrlObsRef.current === obsKey) return
-      lastExitCtrlObsRef.current = obsKey
-      recordExitIpObservation(
-        profileId ?? 'main',
-        data.exitIp,
-        data.location ?? undefined,
-      )
+  const checkSavedLine = async () => {
+    const result = await check()
+    if (!guard?.active && result && 'exitIp' in result && result.confirmed) {
+      recordExitIpObservation(lineId, result.exitIp, result.location ?? undefined)
     }
-  }, [data, profileId])
+  }
 
   return (
     <>
       <Button
         size="small"
         disabled={!available}
-        loading={isValidating}
-        onClick={() => void check().catch(() => {})}
+        loading={checking}
+        onClick={() => void checkSavedLine().catch(() => {})}
       >
         {biLocal('检测已保存专线', 'Probe Saved Line')}
       </Button>
       <MonitorToggle port={port} profileId={profileId} />
-      <Typography variant="caption" color={error ? 'error' : 'text.secondary'}>
+      <Typography
+        variant="caption"
+        color={error && !progress ? 'error' : 'text.secondary'}
+      >
         {blocked
           ? biLocal('请先重选订阅中转入口', 'Select a valid transit node first')
-          : error
+          : progress ?? (error
             ? biLocal(
                 '检测失败，请检查规则模式和线路可用性',
                 'Probe failed; check Rule mode and line availability',
@@ -1168,7 +1170,7 @@ const ExitControls = ({ port, profileId }: Line) => {
                   : biLocal(
                       '通过已保存的专线查询公网 IP，无需设置独立端口',
                       'Probes public IP through the saved line without a dedicated port',
-                    )}
+                    ))}
       </Typography>
     </>
   )
@@ -1309,7 +1311,7 @@ export const LocalPortField = ({
         )}
         {saved ? (
           <ExitControls
-            key={monitorKey(profileId, port)}
+            key={JSON.stringify([profileId, port])}
             profileId={profileId}
             port={port}
           />

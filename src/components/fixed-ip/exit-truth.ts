@@ -7,6 +7,7 @@ import type {
 import type { ProxyViewV1 } from '@/types/proxy-view'
 import {
   connectionOutbound,
+  predatesBinding,
   recordedEntry,
   residentialLine,
 } from '@/utils/connection-route'
@@ -14,9 +15,9 @@ import { protectionRules } from '@/utils/traffic-classifier'
 
 import { evaluateExitLock } from './exit-lock'
 import { entryMatchesTarget } from './line-status'
-import { businessMatcher } from './protection-scope'
+import { businessOutcome } from './protection-scope'
 import {
-  type CachedPuritySnapshot,
+  type ExitProbeSnapshot,
   PURITY_BASELINE_MAX_AGE_MS,
   isPuritySnapshotValidForLine,
 } from './purity-cache'
@@ -40,6 +41,7 @@ export type ProbeFreshness =
   | 'single_source'
   | 'expired'
   | 'entry_changed'
+  | 'entry_unknown'
   | 'missing'
 
 export type ExitBaselineStatus = 'aligned' | 'unconfirmed' | 'drifted'
@@ -93,10 +95,11 @@ export interface AppExitTruth {
 }
 
 export interface ExitTruthContext {
+  rules?: ReturnType<typeof buildRuleLookup>
   byLeaf: ReadonlyMap<string, FixedIpRouteProfile>
   catalog?: PresetCatalogResponse
   excludedDomains?: string[]
-  purities?: Record<string, CachedPuritySnapshot>
+  purities?: Record<string, ExitProbeSnapshot>
   lockPauses?: Record<string, FixedIpLockPause>
   enforcementFailures?: Record<string, LockEnforcementFailure>
   blockedLines?: ReadonlySet<string>
@@ -120,14 +123,14 @@ const IPV6_TEXT_RE = /\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b/g
 export const maskIpsInText = (text: string): string =>
   text.replace(IPV4_TEXT_RE, '••••••').replace(IPV6_TEXT_RE, '••••••')
 
+const clockFormat = new Intl.DateTimeFormat([], {
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+})
+
 export const formatProbeClock = (ts?: number): string => {
   if (!ts || !Number.isFinite(ts)) return ''
   try {
-    return new Date(ts).toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
+    return clockFormat.format(ts)
   } catch {
     return ''
   }
@@ -149,7 +152,7 @@ export const resolveLinePinnedIp = (
 
 const evaluateProbeBaseline = (
   line: FixedIpRouteProfile,
-  snap: CachedPuritySnapshot,
+  snap: ExitProbeSnapshot,
   pinnedIp: string | null,
 ): { baselineStatus: ExitBaselineStatus; configuredIsIp: boolean } => {
   const exitIp = snap.exitIp.trim()
@@ -166,6 +169,9 @@ const evaluateProbeBaseline = (
       configuredIsIp,
     }
   }
+
+  if (snap.observedBaseline && snap.observedBaseline !== exitIp)
+    return { baselineStatus: 'drifted', configuredIsIp }
 
   // Without a confirmed baseline, dual-source consistency alone does not guarantee
   // the egress IP matches what the user expects: compare against configured host/ipMatched.
@@ -191,7 +197,7 @@ const evaluateProbeBaseline = (
 
 export function evaluateLineProbeReading(
   line: FixedIpRouteProfile,
-  snap: CachedPuritySnapshot | null | undefined,
+  snap: ExitProbeSnapshot | null | undefined,
   opts?: {
     recordedEntryName?: string
     currentEntry?: string
@@ -213,9 +219,10 @@ export function evaluateLineProbeReading(
       confirmed: false,
     }
   }
-  const validSnap = snap as CachedPuritySnapshot
+  const validSnap = snap as ExitProbeSnapshot
   const expired =
     !Number.isFinite(validSnap.checkedAt) ||
+    validSnap.checkedAt > nowMs ||
     nowMs - validSnap.checkedAt > maxAgeMs
   const snapEntry =
     validSnap.sampledEntry ?? validSnap.intel?.sampledEntry ?? undefined
@@ -238,14 +245,16 @@ export function evaluateLineProbeReading(
   const missingEntryProof =
     line.useThreeHop && !!opts?.currentEntry && !snapEntry
   const entryChanged =
-    snapshotVsCurrent || connVsCurrent || snapshotVsConn || missingEntryProof
+    snapshotVsCurrent || connVsCurrent || snapshotVsConn
   const freshness: ProbeFreshness = entryChanged
     ? 'entry_changed'
-    : !validSnap.confirmed
-      ? 'single_source'
-      : expired
-        ? 'expired'
-        : 'verified'
+    : missingEntryProof
+      ? 'entry_unknown'
+      : !validSnap.confirmed
+        ? 'single_source'
+        : expired
+          ? 'expired'
+          : 'verified'
   const freshConfirmed = freshness === 'verified'
   const pinnedIp =
     opts?.pinnedIp !== undefined
@@ -278,6 +287,8 @@ export function probeFreshnessLabel(freshness: ProbeFreshness): string {
       return bi('仅单源，未交叉确认', 'Single-source only')
     case 'expired':
       return bi('检测已过期（历史参考）', 'Expired (historical)')
+    case 'entry_unknown':
+      return bi('缺少检测时的入口信息', 'Probe transit not recorded')
     case 'entry_changed':
       return bi('切换入口前记录', 'Before transit change')
     case 'missing':
@@ -285,7 +296,7 @@ export function probeFreshnessLabel(freshness: ProbeFreshness): string {
   }
 }
 
-function buildRuleLookup(ctx: ExitTruthContext) {
+export function buildRuleLookup(ctx: ExitTruthContext) {
   const presets = new Map(
     ctx.catalog?.categories.flatMap(({ items }) =>
       items.map((item) => [item.id, item] as const),
@@ -296,12 +307,10 @@ function buildRuleLookup(ctx: ExitTruthContext) {
     presets,
     ctx.excludedDomains ?? [],
   )
-  const matchOutcome = businessMatcher(
-    ctx.byLeaf,
-    ctx.catalog,
-    ctx.excludedDomains ?? [],
+  const complete = [...ctx.byLeaf.values()].every((line) =>
+    line.presetIds.every((id) => presets.has(id)),
   )
-  return { expectedRuleOf, matchOutcome }
+  return { expectedRuleOf, complete }
 }
 
 export function evaluateConnectionExitTruth(
@@ -314,13 +323,13 @@ export function evaluateConnectionExitTruth(
 ): ConnectionExitTruth {
   const closed = !!opts?.closed
   const masked = !!ctx.masked
-  const { expectedRuleOf, matchOutcome } = buildRuleLookup(ctx)
+  const { expectedRuleOf } = ctx.rules ?? buildRuleLookup(ctx)
   const expectedMatch = expectedRuleOf(row)
   const expectedLine =
     expectedMatch && expectedMatch !== null
       ? expectedMatch.line
       : opts?.fallbackBoundLine
-  const outcome = matchOutcome(row)
+  const outcome = businessOutcome(row, expectedMatch)
   const actualOutbound = connectionOutbound(row.chains) || ''
   const actualLine = residentialLine(row, ctx.byLeaf)
   const firstHop = recordedEntry(row.chains)
@@ -382,6 +391,22 @@ export function evaluateConnectionExitTruth(
     }
   }
 
+  if (expectedLine && predatesBinding(row, expectedLine.id)) {
+    return {
+      state: 'unverified',
+      tone: 'neutral',
+      expectedLine,
+      actualOutbound,
+      actualLine,
+      firstHop: masked ? undefined : firstHop,
+      isBackup: false,
+      closed: false,
+      label: bi('规则变更前的连接', 'Previous rules'),
+      detail: bi('此连接在规则变更前已建立，请发起新连接核对当前分流。', 'This connection predates the rule change. Open a new connection to check the current route.'),
+      ruleSummary,
+    }
+  }
+
   // 3. Protected miss (DIRECT or unauthorized outbound, including wrong line):
   // NEVER substitute expectedLine's IP as this connection's exit!
   if (outcome === 'misses') {
@@ -389,7 +414,7 @@ export function evaluateConnectionExitTruth(
       ? actualLine.name
       : isDirectOutbound(actualOutbound)
         ? bi('DIRECT 本地直连', 'DIRECT (Local)')
-        : actualOutbound || bi('未知出站', 'Unknown')
+        : masked ? bi('其他出口', 'Other route') : actualOutbound || bi('未知出站', 'Unknown')
     return {
       state: 'missed',
       tone: 'bad',
@@ -569,8 +594,7 @@ export function evaluateConnectionExitTruth(
       },
       pinnedIp,
     )
-    const pinnedDrift = !!pinnedIp && pinnedIp !== snap.exitIp
-    if (lockEval.status === 'violated' || pinnedDrift) {
+    if (lockEval.status === 'violated' || probe.baselineStatus === 'drifted') {
       return {
         state: 'anomaly',
         tone: 'bad',
@@ -587,10 +611,9 @@ export function evaluateConnectionExitTruth(
               '最新双源实测出口与锁定基准不一致（IP 已隐藏），请核验后处理。',
               'Latest dual-source exit differs from the locked baseline (IP masked).',
             )
-          : lockEval.reason ||
-            bi(
-              '最新双源实测 IP 与已确认固定基准不一致，请核验后处理。',
-              'Latest dual-source exit IP differs from the pinned baseline.',
+          : bi(
+              '最新双源实测偏离已确认的出口或锁定地区，请核验后处理。',
+              'Latest dual-source exit differs from the pinned IP or locked region.',
             ),
         ruleSummary,
       }
@@ -740,8 +763,10 @@ export function evaluateAppExitTruth(
   }
 
   const outbounds = new Set<string>()
+  const rules = ctx.rules ?? buildRuleLookup(ctx)
   let hitCount = 0
   let missedCount = 0
+  let missedLine: FixedIpRouteProfile | undefined
   let blockedCount = 0
   let backupCount = 0
   let anomalyCount = 0
@@ -753,14 +778,19 @@ export function evaluateAppExitTruth(
   let primaryHitProbe: LineProbeReading | undefined
 
   for (const row of activeConnections) {
-    const truth = evaluateConnectionExitTruth(row, ctx, {
+    const truth = evaluateConnectionExitTruth(row, { ...ctx, rules }, {
       closed: false,
       fallbackBoundLine: expectedBoundLine,
     })
     outbounds.add(truth.actualOutbound || '未知出站')
     if (truth.actualLine && truth.state !== 'missed') {
       hitCount++
-      if (!primaryHitLine) {
+      if (
+        !primaryHitLine ||
+        (truth.state === 'anomaly' && !anomalyCount) ||
+        (truth.state === 'unconfirmed' && !anomalyCount && !unconfirmedCount) ||
+        (truth.state === 'unverified' && !anomalyCount && !unconfirmedCount && !unverifiedCount)
+      ) {
         primaryHitLine = truth.actualLine
         primaryHitProbe = truth.probe
       }
@@ -768,6 +798,8 @@ export function evaluateAppExitTruth(
     if (truth.isBackup) backupCount++
     switch (truth.state) {
       case 'missed':
+        if (!missedCount) missedLine = truth.expectedLine
+        else if (missedLine?.id !== truth.expectedLine?.id) missedLine = undefined
         missedCount++
         break
       case 'blocked':
@@ -800,7 +832,7 @@ export function evaluateAppExitTruth(
     return {
       state: 'missed',
       tone: 'bad',
-      expectedLine: expectedBoundLine,
+      expectedLine: missedLine,
       primaryHitLine,
       primaryHitProbe,
       hitCount,
@@ -817,10 +849,10 @@ export function evaluateAppExitTruth(
         hitCount === 0
           ? bi('未命中 · 出口未知', 'Missed · Exit Unknown')
           : bi(`${missedCount} 条未命中 · 需核对`, `${missedCount} missed · Check`),
-      detail: expectedBoundLine
+      detail: missedLine
         ? bi(
-            `存在 ${missedCount} 条受保护连接未命中「${expectedBoundLine.name}」，不会套用预期专线 IP。`,
-            `${missedCount} protected connection(s) missed "${expectedBoundLine.name}"; expected line IP is not applied.`,
+            `存在 ${missedCount} 条受保护连接未命中「${missedLine.name}」，不会套用预期专线 IP。`,
+            `${missedCount} protected connection(s) missed "${missedLine.name}"; expected line IP is not applied.`,
           )
         : bi(
             `存在 ${missedCount} 条受保护连接未命中预期专线。`,
@@ -857,6 +889,7 @@ export function evaluateAppExitTruth(
   }
 
   if (blockedCount > 0 && hitCount === 0) {
+    const allBlocked = blockedCount === activeConnections.length
     return {
       state: 'blocked',
       tone: 'warn',
@@ -871,17 +904,19 @@ export function evaluateAppExitTruth(
       unverifiedCount,
       outsideCount,
       mixedExits,
-      badgeLabel: bi('已拦截 · 无外网出口', 'Blocked · No External Exit'),
+      badgeLabel: allBlocked
+        ? bi('已拦截 · 无外网出口', 'Blocked · No External Exit')
+        : bi(`${blockedCount} 条请求已拦截`, `${blockedCount} blocked requests`),
       detail: bi(
-        `当前 ${blockedCount} 条连接均被 REJECT 拦截，没有产生外网出口。`,
-        `All ${blockedCount} connection(s) matched REJECT with no external exit.`,
+        `共 ${activeConnections.length} 条连接，其中 ${blockedCount} 条被拦截。`,
+        `${blockedCount} of ${activeConnections.length} connections were blocked.`,
       ),
     }
   }
 
   if (hitCount === 0) {
     return {
-      state: outsideCount > 0 ? 'outside' : 'unverified',
+      state: outsideCount > 0 && !unverifiedCount ? 'outside' : 'unverified',
       tone: 'neutral',
       expectedLine: expectedBoundLine,
       hitCount,
@@ -895,9 +930,9 @@ export function evaluateAppExitTruth(
       outsideCount,
       mixedExits,
       badgeLabel:
-        outsideCount > 0
+        outsideCount > 0 && !unverifiedCount
           ? bi('常规分流（未触发固定专线）', 'Split Tunnel (No Fixed Line)')
-          : bi('未命中固定专线', 'No Fixed IP Hit'),
+          : bi('保护范围或出站待确认', 'Scope or route unclear'),
       detail: bi(
         '当前活动连接均未命中固定住宅专线，不展示专线 IP。',
         'No active connections routed through a Fixed IP line.',
@@ -952,13 +987,17 @@ export function evaluateAppExitTruth(
       outsideCount,
       mixedExits,
       badgeLabel:
-        primaryHitLine && primaryHitProbe?.historicalOnly && !masked
+        unverifiedCount && primaryHitProbe?.freshConfirmed
+          ? bi('部分连接范围或出站待确认', 'Some routes need clarification')
+          : primaryHitLine && primaryHitProbe?.historicalOnly && !masked
           ? bi(
               `${primaryHitLine.name} · 待核验（历史 ${primaryHitProbe.displayIp}）`,
               `${primaryHitLine.name} · Unverified (prev ${primaryHitProbe.displayIp})`,
             )
           : `${primaryHitLine?.name ?? bi('固定专线', 'Fixed Line')} · ${bi('待核验', 'Unverified')}`,
-      detail: primaryHitProbe?.historicalOnly
+      detail: unverifiedCount && primaryHitProbe?.freshConfirmed
+        ? bi('专线核验通过，另有连接缺少目标或实际出站信息。', 'Line verified. Some destinations or routes are unknown.')
+        : primaryHitProbe?.historicalOnly
         ? bi(
             `${probeFreshnessLabel(primaryHitProbe.freshness)}${clock ? `（${clock}）` : ''}，仅作历史参考，请重新检测。`,
             `${probeFreshnessLabel(primaryHitProbe.freshness)}${clock ? ` (${clock})` : ''}; historical only, re-probe to verify.`,
@@ -973,7 +1012,7 @@ export function evaluateAppExitTruth(
   const labelIp = masked ? undefined : primaryHitProbe.displayIp
   return {
     state: 'verified',
-    tone: backupCount > 0 || mixedExits ? 'warn' : 'ok',
+    tone: backupCount > 0 ? 'warn' : 'ok',
     expectedLine: expectedBoundLine,
     primaryHitLine,
     primaryHitProbe,
@@ -991,7 +1030,7 @@ export function evaluateAppExitTruth(
       backupCount > 0
         ? `${primaryHitLine?.name ?? bi('备用专线', 'Backup Line')}${bi('（备用）', ' (Backup)')}${labelIp ? ` · ${labelIp}` : ''}`
         : mixedExits
-          ? `${primaryHitLine?.name ?? bi('固定专线', 'Fixed Line')} · ${bi('存在其他分流', 'Mixed Routes')}${labelIp ? ` · ${labelIp}` : ''}`
+          ? `${primaryHitLine?.name ?? bi('固定专线', 'Fixed Line')} · ${bi('已核验，其他按规则分流', 'Verified with split routing')}${labelIp ? ` · ${labelIp}` : ''}`
           : labelIp
             ? `${bi('已核验', 'Verified')} · ${labelIp}`
             : `${primaryHitLine?.name ?? bi('固定专线', 'Fixed Line')} · ${bi('已核验', 'Verified')}`,

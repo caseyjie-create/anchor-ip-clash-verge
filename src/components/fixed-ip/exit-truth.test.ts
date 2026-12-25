@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import type { FixedIpRouteProfile, PresetCatalogResponse } from '@/services/cmds'
-import { indexLines } from '@/utils/connection-route'
+import { indexLines, rememberConnectionLine } from '@/utils/connection-route'
 
 import {
   evaluateAppExitTruth,
   evaluateConnectionExitTruth,
   type ExitTruthContext,
 } from './exit-truth'
+import { guardReport } from './guard-report'
 import { lineEndpointFingerprint, type CachedPuritySnapshot } from './purity-cache'
 
 const makeLine = (
@@ -246,6 +247,7 @@ describe('A1 unified exit truth', () => {
     // Allowed direct + protected hit should NOT raise business miss alarm.
     const okMixed = evaluateAppExitTruth([normalDirect, protectedHit], undefined, ctx)
     expect(okMixed.state).toBe('verified')
+    expect(okMixed.tone).toBe('ok')
     expect(okMixed.missedCount).toBe(0)
     expect(okMixed.outsideCount).toBe(1)
 
@@ -253,6 +255,92 @@ describe('A1 unified exit truth', () => {
     const badMixed = evaluateAppExitTruth([normalDirect, protectedMiss], undefined, ctx)
     expect(badMixed.state).toBe('missed')
     expect(badMixed.missedCount).toBe(1)
+  })
+
+  it.each(['Codex.exe', 'Claude.exe', 'Mail.exe'])(
+    'checks protected requests independently in %s and ignores stale feeds',
+    (app) => {
+      const main = { ...usMain, processNames: [], customDomains: ['service.test'] }
+      const ctx = baseCtx({ byLeaf: indexLines([main]) })
+      const normal = makeConn('1', 'qq.com', ['DIRECT'], app)
+      const hit = makeConn('2', 'service.test', ['Tokyo-01', 'Residential_ISP'], app)
+      const blocked = makeConn('3', 'service.test', ['REJECT'], app)
+      const miss = makeConn('4', 'api.service.test', ['DIRECT'], app)
+      const inspect = (connections: IConnectionsItem[], fresh = true) =>
+        guardReport({ ctx, connections, probes: new Map(), ready: true, fresh, mode: 'rule' })
+      expect(inspect([normal, hit, blocked])).toMatchObject({ issues: [], blocked: 1 })
+      expect(inspect([normal, hit, miss]).issues).toEqual([
+        { app, kind: 'miss', lineId: 'main', target: 'api.service.test', observedAt: Date.parse(miss.start) },
+      ])
+      expect(inspect([miss], false).issues).toEqual([])
+      const partial = evaluateAppExitTruth([normal, blocked], undefined, ctx)
+      expect(partial.badgeLabel).not.toContain('无外网出口')
+    },
+  )
+
+  it('only applies a new binding to new sockets and preserves closed history', () => {
+    const old = makeConn('old', 'qq.com', ['DIRECT'])
+    rememberConnectionLine(old)
+    const updated = { ...old, upload: 400 }
+    const fresh = makeConn('new', 'qq.com', ['DIRECT'])
+    const ctx = baseCtx()
+    const result = guardReport({
+      ctx, connections: [updated, fresh], probes: new Map(),
+      fresh: true, ready: true, mode: 'rule',
+    })
+    expect(result.beforeBinding).toBe(1)
+    expect(result.issues).toHaveLength(1)
+    expect(evaluateConnectionExitTruth(updated, ctx).tone).toBe('neutral')
+    expect(evaluateConnectionExitTruth(updated, ctx, { closed: true }).state).not.toBe('missed')
+    expect(evaluateConnectionExitTruth(fresh, ctx).state).toBe('missed')
+  })
+
+  it('reports the dedicated port target even when the app is bound to another line', () => {
+    const row = makeConn('p', 'qq.com', ['Residential_ISP'])
+    row.metadata.inboundName = 'AnchorIP_In_18102'
+    const app = evaluateAppExitTruth([row], usMain, baseCtx())
+    expect(app.detail).toContain(jpExtra.name)
+    expect(app.expectedLine?.id).toBe(jpExtra.id)
+  })
+
+  it('avoids assigning a destination to the wrong line while presets load', () => {
+    const ctx = baseCtx({
+      byLeaf: indexLines([
+        { ...usMain, processNames: [], customDomains: ['service.test'] },
+        { ...jpExtra, presetIds: ['pending'] },
+      ]),
+    })
+    const report = guardReport({
+      ctx,
+      connections: [makeConn('1', 'service.test', ['Tokyo-01', 'AnchorIP_ISP_jp'])],
+      probes: new Map(),
+      fresh: true,
+      ready: false,
+      mode: 'rule',
+    })
+    expect(report.rulesComplete).toBe(false)
+    expect(report.routes[0].outcome).toBe('unknown')
+    expect(report.issues).toEqual([])
+  })
+
+  it('identifies the affected line when one app uses two protected routes', () => {
+    const ctx = baseCtx({
+      byLeaf: indexLines([
+        { ...usMain, processNames: [], customDomains: ['one.test'] },
+        { ...jpExtra, customDomains: ['two.test'] },
+      ]),
+      purities: {
+        main: makeSnap(usMain),
+        jp: makeSnap(jpExtra, { exitIp: '198.51.100.45' }),
+      },
+    })
+    const rows = [
+      makeConn('1', 'one.test', ['Tokyo-01', 'Residential_ISP']),
+      makeConn('2', 'two.test', ['Tokyo-01', 'AnchorIP_ISP_jp']),
+    ]
+    const app = evaluateAppExitTruth(rows, undefined, ctx)
+    expect(app.state).toBe('anomaly')
+    expect(app.badgeLabel).toContain(jpExtra.name)
   })
 
   it('keeps 3-day-old single-source, pre-switch, closed, and masked samples strictly honest', () => {
@@ -361,7 +449,7 @@ describe('A1 unified exit truth', () => {
       }),
     )
     expect(untaggedTruth.state).toBe('unverified')
-    expect(untaggedTruth.probe?.freshness).toBe('entry_changed')
+    expect(untaggedTruth.probe?.freshness).toBe('entry_unknown')
   })
 
   it('scrubs raw IPs from lock-pause and drift details when screenshot privacy is enabled', () => {
@@ -432,6 +520,25 @@ describe('A1 unified exit truth', () => {
     expect(appUnconfirmed.tone).toBe('warn')
     expect(appUnconfirmed.unconfirmedCount).toBe(1)
     expect(appUnconfirmed.badgeLabel).toContain('出口待确认')
+
+    const inspect = (observedBaseline?: string, confirmed = true) =>
+      guardReport({
+        ctx: {
+          ...unpinnedCtx,
+          purities: { main: { ...mismatchSnap, observedBaseline, confirmed } },
+        },
+        probes: new Map(),
+        connections: [hitRow],
+        ready: true,
+        fresh: true,
+        mode: 'rule',
+      })
+    expect(inspect().issues).toEqual([])
+    expect(inspect('203.0.113.90', false).issues).toEqual([])
+    expect(inspect('203.0.113.90').issues).toEqual([{ kind: 'drift', lineId: 'main' }])
+    expect(inspect(mismatchSnap.exitIp).resolved).toContainEqual({
+      kind: 'drift', lineId: 'main', observedAt: mismatchSnap.checkedAt,
+    })
 
     // Case B: once the user confirms/pins 203.0.113.89 (including via lockedExitIp with default resolver), turns verified.
     const pinnedGateway = { ...alertGateway, lockedExitIp: '203.0.113.89' }
